@@ -345,6 +345,14 @@ export interface SQLServerConnectionOptions extends SQLServerConfiguration {
   name: string;
 }
 
+/**
+ * How a server that lacks sys.dm_exec_describe_first_result_set refuses it.
+ * Microsoft Fabric says "DMV (Dynamic Management View)
+ * 'dm_exec_describe_first_result_set' is not supported."
+ */
+const DESCRIBE_DMV_UNSUPPORTED =
+  /dm_exec_describe_first_result_set'? is not supported/i;
+
 export class SQLServerConnection
   extends BaseConnection
   implements Connection, StreamingConnection, PooledConnection
@@ -354,6 +362,10 @@ export class SQLServerConnection
   private readonly config: SQLServerConfiguration;
   private readonly queryOptions: QueryOptionsReader;
   private pool: mssql.ConnectionPool | undefined;
+  // Set once the server refuses sys.dm_exec_describe_first_result_set, as a
+  // Microsoft Fabric warehouse or lakehouse SQL endpoint does, so each later
+  // schema read goes straight to sp_describe_first_result_set.
+  private describeWithProcedure = false;
   private connecting: Promise<mssql.ConnectionPool> | undefined;
 
   constructor(
@@ -528,7 +540,8 @@ export class SQLServerConnection
     }
   }
 
-  // Each row is one column of sys.dm_exec_describe_first_result_set's output.
+  // Each row is one column of the statement's first result set, as
+  // describeColumns reports it.
   // An expression without an alias (COUNT(*)) is described with a NULL name;
   // Malloy has no field for it, so it is left out.
   private async fieldsFromDescribedColumns(
@@ -583,6 +596,9 @@ export class SQLServerConnection
    * object).
    */
   private async describeColumns(sql: string): Promise<QueryData | string> {
+    if (this.describeWithProcedure) {
+      return this.describeColumnsWithProcedure(sql);
+    }
     const infoQuery = `
       SELECT
         name AS column_name,
@@ -599,7 +615,38 @@ export class SQLServerConnection
       }
       return result.rows;
     } catch (error) {
+      if (DESCRIBE_DMV_UNSUPPORTED.test(error.message)) {
+        this.describeWithProcedure = true;
+        return this.describeColumnsWithProcedure(sql);
+      }
       return `0: ${error.message}`;
+    }
+  }
+
+  /**
+   * {@link describeColumns} through sp_describe_first_result_set, for a server
+   * without the DMV. The procedure describes the same columns under the same
+   * names, but raises a statement it cannot describe as an error rather than
+   * returning it as a row, so the number comes from the error that caused it.
+   */
+  private async describeColumnsWithProcedure(
+    sql: string
+  ): Promise<QueryData | string> {
+    try {
+      const result = await this.runBatch(
+        'EXEC sp_describe_first_result_set @tsql = @sql',
+        {sql}
+      );
+      return result.rows.map(r => ({
+        column_name: r['name'],
+        data_type: r['system_type_name'],
+      }));
+    } catch (error) {
+      // A statement it cannot describe raises 11529 ("every code path results
+      // in an error") after the error that says why, such as 208 for an
+      // unknown object; mssql keeps those earlier ones in precedingErrors.
+      const cause = error.precedingErrors?.[0] ?? error;
+      return `${cause.number ?? 0}: ${cause.message}`;
     }
   }
 
