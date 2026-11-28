@@ -44,13 +44,13 @@ jobs:
           key: ${{ steps.presto-image.outputs.cache-primary-key }}
       - name: Test
         run: |
-          npm run ci-presto
+          npm run dbtest presto
           ./test/presto/presto_stop.sh
         env:
           PRESTO_CATALOG: hive
           PRESTO_SCHEMA: malloytest
           PRESTO_HOST: http://localhost
-          PRESTO_PORT: 8080
+          PRESTO_PORT: 8090
           PRESTO_USER: malloy-ci
       # - name: Show docker logs
       #   if: always()

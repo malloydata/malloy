@@ -25,6 +25,7 @@ const example: DefinitionBlueprint = {
 - **`takes`** — an *ordered* map of parameter name → type. Order is the positional signature.
 - **`returns`** — the return type.
 - **`impl`** — how it compiles to SQL (below).
+- **`selector: true`** — the result is always one of the values bound to the generic the function returns, never a value computed from them (`lag`, `coalesce`, `greatest`, but not `avg_moving`). The result then keeps the granularity those arguments share, as a truncated value would. The return type can't say this, since `avg_moving` is declared generic-in, generic-out too, so a function which returns one of its arguments' values must be marked.
 - Aggregate-only options (`supportsOrderBy`, `supportsLimit`, `isSymmetric`) and analytic options exist too; see `util.ts`.
 
 A parameter or return type is a Malloy type (`'string'`, `'number'`, …) or `'any'`, optionally wrapped to constrain it: `{literal: T}`, `{constant: T}`, `{dimension: T}`, `{measure: T}`, `{calculation: T}` set the expression space; `{variadic: T}`, `{array: T}`, `{record: {…}}`, `{generic: 'T'}`, `{sql_native: '…'}` set the shape. On a parameter the space is the *maximum* accepted; on a return it's the *minimum* produced. `['string', 'number']` accepts either.
@@ -32,7 +33,7 @@ A parameter or return type is a Malloy type (`'string'`, `'number'`, …) or `'a
 ## Implementation styles
 
 - **`{function: 'NAME'}`** → `NAME(arg1, arg2, …)`. For plain wrappers.
-- **`{sql: '…'}`** → a template string. `${param}` interpolates a parameter's SQL, `${...param}` spreads a variadic (comma-separated), `${order_by:}` / `${limit:}` expand to the aggregate clauses (or empty).
+- **`{sql: '…'}`** → a template string. `${param}` interpolates a parameter's SQL, `${...param}` spreads a variadic (comma-separated), `${order_by:}` / `${limit:}` expand to the aggregate clauses (or empty). The SQL of a `${param}` is a single term (an argument such as `a + b` arrives as `(a+b)`), so a template can write an operator beside it; the elements of a `${...param}` are not parenthesized, and are only safe separated by commas.
 - **`{expr: sql\`…\`}`** → an expression tree, for when arguments need per-element wrapping. Built with the `sql`, `arg`, and `spread` helpers, e.g. `sql\`CONCAT(${spread(arg('values'), 'CAST(', ' AS VARCHAR)')})\``.
 
 ## Overloads

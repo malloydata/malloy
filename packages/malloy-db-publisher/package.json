@@ -1,6 +1,6 @@
 {
   "name": "@malloydata/db-publisher",
-  "version": "0.0.438",
+  "version": "0.0.441",
   "license": "MIT",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -9,7 +9,7 @@
     "url": "https://github.com/malloydata/malloy"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "homepage": "https://github.com/malloydata/malloy#readme",
   "scripts": {
@@ -24,10 +24,10 @@
     "generate-api-types": "openapi-generator-cli generate -i publisher-api-doc.yaml -g typescript-axios -o src/client/ && node scripts/patch-common.js"
   },
   "dependencies": {
-    "@malloydata/malloy": "0.0.438",
+    "@malloydata/malloy": "0.0.441",
     "axios": "^1.19.0"
   },
   "devDependencies": {
-    "@openapitools/openapi-generator-cli": "^2.39.1"
+    "@openapitools/openapi-generator-cli": "^2.43.0"
   }
 }

@@ -108,6 +108,7 @@ export type Expr =
   | InCompareExpr
   | InGivenExpr
   | CompositeFieldExpr
+  | ArrayQueryExpr
   | ErrorNode;
 
 export type BinaryOperator =
@@ -132,6 +133,11 @@ export interface BinaryExpr extends ExprWithKids {
   kids: {left: Expr; right: Expr};
 }
 
+/**
+ * `'()'` is written as parentheses around what it holds. The translator makes
+ * none, and one found in IR is honored: see "Grouping comes from the tree" in
+ * the CONTEXT.md beside this file.
+ */
 export type UnaryOperator = '()' | 'not' | 'unary-' | 'is-null' | 'is-not-null';
 export interface UnaryExpr extends ExprE {
   node: UnaryOperator;
@@ -269,6 +275,11 @@ function canMakeTemporal(
 ): e is Exclude<Expr, ArrayLiteralNode | RecordLiteralNode> {
   return e.node !== 'arrayLiteral' && e.node !== 'recordLiteral';
 }
+/**
+ * Labels e with its own time type; it does not convert. A node which
+ * already has a typeDef keeps it, and one without gets whatever type is
+ * passed, so passing any type but e's own makes the IR lie about e.
+ */
 export function mkTemporal(
   e: Expr,
   timeType: TemporalTypeDef | TemporalFieldType
@@ -446,6 +457,73 @@ export interface CaseExpr extends ExprWithKids {
 
 export interface CompositeFieldExpr extends ExprLeaf {
   node: 'compositeField';
+}
+
+/**
+ * A query run on the elements of an array of the current row, whose result
+ * is a value of that row: one value, `items -> { aggregate: price.sum() }`
+ * (`arrayQueryReturnsValue`), or otherwise its rows, as an array of
+ * records. `kids.array` is the array, and `pipeline` runs with its elements
+ * as the source, the way a later stage of a nest runs on the stage before
+ * it. Experimental (`##! experimental.array_queries`).
+ */
+export interface ArrayQueryExpr extends ExprWithKids {
+  node: 'arrayQuery';
+  kids: {array: Expr};
+  pipeline: PipeSegment[];
+}
+
+/**
+ * Whether a query on an array (`ArrayQueryExpr`) returns one value of the
+ * row, rather than an array of records: one stage of `aggregate:` alone,
+ * with one field, which returns exactly one row with one column.
+ */
+export function arrayQueryReturnsValue(pipeline: PipeSegment[]): boolean {
+  const [segment, ...moreSegments] = pipeline;
+  return (
+    moreSegments.length === 0 &&
+    segment?.type === 'reduce' &&
+    segment.outputStruct.fields.length === 1 &&
+    arrayQueryOnlyAggregates(segment)
+  );
+}
+
+/** Whether a stage of a query on an array has only `aggregate:` fields. */
+export function arrayQueryOnlyAggregates(segment: QuerySegment): boolean {
+  return segment.queryFields.every(
+    f =>
+      f.type !== 'fieldref' &&
+      f.type !== 'turtle' &&
+      expressionIsAggregate(f.expressionType)
+  );
+}
+
+/**
+ * Why a query on an array which returns one value cannot be computed with
+ * a dialect's array functions (`ArrayQuerySupport.value` 'lambdas'), which
+ * take one aggregate, filtered or not; undefined if it can be. What an
+ * expression in it reads is checked only when the SQL is written.
+ */
+export function arrayValueNotOneAggregate(
+  segment: QuerySegment
+): string | undefined {
+  if (
+    (segment.filterList ?? []).some(f => !expressionIsScalar(f.expressionType))
+  ) {
+    return 'it has a `having:`';
+  }
+  const [field] = segment.queryFields;
+  if (
+    field !== undefined &&
+    field.type !== 'fieldref' &&
+    hasExpression(field)
+  ) {
+    const e = field.e.node === 'filteredExpr' ? field.e.kids.e : field.e;
+    if (e.node !== 'aggregate') {
+      return `\`${field.name}\` is not one aggregate`;
+    }
+  }
+  return undefined;
 }
 
 export interface InCompareExpr extends ExprWithKids {
@@ -1343,8 +1421,18 @@ export type SegmentFieldDef = IndexFieldDef | QueryFieldDef;
  *   4) Each join path ending in an analytic funtion
  */
 
+export interface ActiveJoin {
+  path: string[];
+  /**
+   * The segment's filters keep no row in which this join is unmatched, so
+   * it may be written as an INNER join, and no row reaching an aggregate
+   * is one where it is unmatched.
+   */
+  inner?: true;
+}
+
 export interface SegmentUsageSummary {
-  activeJoins?: FieldUsage;
+  activeJoins?: ActiveJoin[];
   expandedFieldUsage?: FieldUsage;
   expandedGivenUsage?: GivenUsage;
   expandedUngroupings?: AggregateUngrouping[];
@@ -1368,8 +1456,22 @@ export function isIndexSegment(pe: PipeSegment): pe is IndexSegment {
 export interface FieldUsageEntry {
   path: string[];
   at?: DocumentLocation;
-  uniqueKeyRequirement?: UniqueKeyRequirement;
+  /**
+   * An asymmetric aggregate (`count`, `sum`, `avg`, or an aggregate function
+   * which is not symmetric) is computed at this path, so the source there
+   * needs a key.
+   */
+  uniqueKeyRequirement?: boolean;
   analyticFunctionUse?: boolean;
+  /**
+   * A weak reference, made from inside an array query (`items -> { ... }`):
+   * the last `inPlaceDepth` names of `path` are the array and the fields of
+   * its elements, which the array query reads as a column of the row. The
+   * joins on the path above the array activate as for any reference; the
+   * array, and anything below it, does not, so the reference does not fan
+   * the row out.
+   */
+  inPlaceDepth?: number;
 }
 
 /** Plural alias — most "field usage" data is a collection of entries. */
@@ -1902,6 +2004,8 @@ export interface FunctionOverloadDef {
   params: FunctionParameterDef[];
   supportsOrderBy?: boolean | 'only_default';
   supportsLimit?: boolean;
+  /** The result is one of the values bound to the generic it returns */
+  selector?: true;
   genericTypes?: {name: string; acceptibleTypes: FunctionGenericTypeDef[]}[];
   dialect: {
     [dialect: string]: {
@@ -2345,30 +2449,6 @@ export const TD = {
     return x.type === y.type;
   },
 };
-
-/**
- * Aggregate functions carry this meta data. Used to determine if
- * a function requires the existence of a unique key. This used
- * be a pair of types: UniqueKeyUse and UniqueKeyPossibleUse.
- *
- * The three states are:
- *
- * 1. undefined - not recorded, symmetric  MIN/MAX/COUNT_DISTINCT
- * 2. {isCount: true} - this is a COUNT aggregate
- * 3. {isCount: false} - this is an asymmetric aggregate, SUM or AVG
- */
-export type UniqueKeyRequirement = undefined | {isCount: boolean};
-
-export function mergeUniqueKeyRequirement(
-  existing: UniqueKeyRequirement,
-  newInfo: UniqueKeyRequirement
-): UniqueKeyRequirement {
-  if (!existing) return newInfo;
-  if (!newInfo) return existing;
-  return {
-    isCount: existing.isCount || newInfo.isCount,
-  };
-}
 
 /**
  * Entry in a BuildManifest for a persisted table.

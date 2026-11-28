@@ -202,85 +202,57 @@ check (`lang/CONTEXT.md`, "Compiler flags and experimental dialects"). Two
 runtime readers of `##! experimental.persistence` in the Foundation API are
 tracked for removal in #3112.
 
-## Field usage
+## Reference summaries and field usage
 
-Every expression in the IR records the fields it references. The translator
-collates all of it into a per-segment summary, and the compiler computes what it
-needs about joins from that summary rather than walking the expressions itself.
-Field usage is the single source of truth for "what does this query touch".
+Every expression value, and every `FieldDef`, `FilterCondition`, join `on`
+clause, `TypeDesc` and `QuerySegment`, carries a **`refSummary`**: the record
+of what it references. `RefSummary { fieldUsage, givenUsage }`
+(`malloy_types.ts`) has two parts, the fields read and the givens read, and the
+two always travel together. The translator collects summaries while it builds
+IR and, as the last pass over a finished query, expands each segment's into the
+four expanded fields below; how it does both is in `lang/CONTEXT.md`,
+"Reference summaries: collection and expansion". This section is the contract
+the compiler reads: what an entry means, what a path is rooted at, and what the
+two readers do with it. The expanded summary is the single source of truth for
+"what does this query touch"; the compiler never walks expressions to find out,
+with one exception: which arrays a filtered join's subquery reads itself (see
+"Arrays beneath a filtered join"), which no segment's summary records.
 
-### The three levels
+### Field usage entries
 
-**Per-expression — `refSummary`.** `RefSummary { fieldUsage, givenUsage }`
-(`malloy_types.ts`) hangs off anything that holds an expression: a `FieldDef`, a
-`FilterCondition`, a join's `on` clause, a `TypeDesc`. `fieldUsage` is a
-`FieldUsageEntry[]`; each entry is
+`fieldUsage` is a `FieldUsageEntry[]`; each entry is
 
 ```ts
 interface FieldUsageEntry {
   path: string[];                            // rooted where the expression is written
   at?: DocumentLocation;
-  uniqueKeyRequirement?: {isCount: boolean}; // asymmetric aggregate needs a distinct key
+  uniqueKeyRequirement?: boolean;            // asymmetric aggregate needs a distinct key
   analyticFunctionUse?: boolean;             // this is a window function
+  inPlaceDepth?: number;                     // a weak reference through an array query; see its doc comment
 }
 ```
 
-Read `refSummary` through `fieldUsageFrom` / `givenUsageFrom`; rewrite paths
-through `mapFieldUsage`; build one with `mkRefSummary`. An absent `refSummary`
-means "never set", an empty `fieldUsage` means "checked, found nothing".
+`givenUsage` is a `GivenUsageEntry[]`, each a `GivenID` and the location of the
+reference. An absent `refSummary` means "never set"; an empty `fieldUsage`
+means "checked, found nothing".
 
-**Per-segment — `SegmentUsageSummary`.** Every `QuerySegment` and `IndexSegment`
-carries four expanded fields, written by `getExpandedSegment`
-(`lang/composite-source-utils.ts`) and read by the compiler:
+### The expanded segment — `SegmentUsageSummary`
+
+Beside its collected `refSummary`, every `QuerySegment` and `IndexSegment`
+carries four expanded fields, written by the translator's expansion pass and
+read by the compiler:
 
 | Field | What it holds |
 |---|---|
 | `expandedFieldUsage` | every field the segment reaches, transitively, source-rooted |
-| `activeJoins` | the joins needed, topologically sorted (dependencies first) |
+| `activeJoins` | the joins needed, topologically sorted (dependencies first), each marked `inner` when the segment's filters require a match |
 | `expandedGivenUsage` | every `GivenID` reachable from the segment |
 | `expandedUngroupings` | `all:`/`exclude:` ungroupings, path-adjusted through nests |
 
-**Per-query.** `computeQueryGivenUsage(pipeline)` is the dedup'd union of every
+Per query, `computeQueryGivenUsage(pipeline)` is the dedup'd union of every
 segment's `expandedGivenUsage`; there is no equivalent roll-up for field usage,
 because the first segment's summary already covers the whole base join tree
 (see "Rooting", below).
-
-### How the expansion closes
-
-`QueryBase.expandRefUsage` (`lang/ast/query-elements/query-base.ts`) walks the
-pipeline calling `getExpandedSegment(segment, stageInput)` once per stage,
-feeding each stage's `outputStruct` in as the next stage's input.
-
-`getExpandedSegment` seeds the walk with three things: the segment's own
-`refSummary`, the field usage of the **input source's `where:` clauses**
-(`getFieldUsageFromFilterList`), and the input source's given usage. It also
-passes `segment.alwaysJoins` — joins that activate with no field reference at
-all.
-
-`expandRefUsage` (same file) then runs a worklist to a fixed point. Dequeueing a
-path adds:
-
-- **a computed field's own usage** — when the path resolves to an atomic def
-  with a `refSummary`, that def's paths are re-rooted onto the reference's join
-  path (`joinedFieldUsage`) and enqueued. A measure named at top level therefore
-  drags its underlying columns into the summary.
-- **an activated join's `on` clause and `where:` clauses** —
-  `getJoinFieldUsage` re-roots the two differently: a joined source's
-  `filterList` paths get the join path *including* the join name; the `on`
-  clause paths get the path *excluding* it, because an `on` is written in the
-  parent's namespace.
-- **the join-dependency edges** — an `on` clause that reaches through a sibling
-  join makes this join depend on it, which is what `findActiveJoins`
-  topologically sorts.
-
-A path activates every join it passes through, and the join it ends at when it
-carries a `uniqueKeyRequirement` — an aggregate computed over a join's rows
-traverses that join, so its `on` clause is a reference like any other. A path which
-merely names a join-typed value (grouping by an array column) does not activate
-it.
-
-Entries are deduped by path, merging `uniqueKeyRequirement` (`isCount` ORs
-together) and `analyticFunctionUse`.
 
 ### Rooting — what a path is relative to
 
@@ -325,7 +297,11 @@ Two readers. `QueryQuery.dependenciesFromFieldUsage` (`query_query.ts`), called
 from `prepare()`, builds the join tree and decides what each join needs:
 
 1. it walks `activeJoins` in order, calling `addDependantPath` →
-   `addStructToJoin`;
+   `addStructToJoin`, and sets `JoinInstance.inner` on a join marked `inner`.
+   Such a join is written `INNER JOIN`. Without a declared key it is not
+   `canBeUnmatched` either, which spares it a manufactured key; with one it
+   is, so that a row whose key is NULL is skipped however the join is
+   written;
 2. it walks `expandedFieldUsage` for `uniqueKeyRequirement` (→
    `addStructToJoin` with the requirement, which `calculateSymmetricAggregates`
    later turns into `JoinInstance.makeUniqueKey`) and for `analyticFunctionUse`
@@ -337,15 +313,15 @@ It reads no field names — each entry collapses to which join it is and whether
 that join needs a key. `QueryQuery.packedColumnsByJoin` is the reader that does
 use the names: it resolves each path to the column the innermost join on it has
 to supply, which is how a filtered join's subquery knows what to pack for each
-join below it.
+join below it. An array on a path is a column of the join above it, as a record
+is, so a path through an array, weak or not, needs the array itself.
 
-**What the compiler reaches for that no entry names** is a join's declared
-`primary_key`. It is the distinct key for a symmetric aggregate over that join
-(`generateDistinctKeyExpression`, `generateDistinctKeySQL`), so the SQL can read
-`two_0."ai"` with no expression in the query having named `ai`. When the key is
-a computed dimension the SQL reads not its name but the columns its expression
-reads, so anything deciding what a join must supply adds the primary key's own
-field usage, not the key's name.
+**What the compiler reaches for that no entry names** is a join's distinct key
+(see "Distinct keys", below), so the SQL can read `two_0."ai"` with no
+expression in the query having named `ai`. When the key is a computed
+dimension the SQL reads not its name but the columns its expression reads, so
+anything deciding what a join must supply adds the primary key's own field
+usage, not the key's name.
 
 ### Paths and join aliases
 
@@ -354,12 +330,61 @@ alias** (`two_0`), not by Malloy path, so a consumer holding usage paths has to
 cross between the two. `addDependantPath` crosses one way with
 `getFieldByName(path)`; `packedColumnFor` crosses the other by walking the
 `QueryStruct` tree a name at a time, because it needs the join *and* the member
-of it, and because a record on the path is a column of the join above it rather
-than a join of its own.
+of it, and because a record or an array on the path is a column of the join
+above it rather than a join of its own.
+
+### Arrays beneath a filtered join
+
+A join with a `where:` (on a dialect with `supportsComplexFilteredSources`) is
+written as a subquery, and every join beneath it is packed into a struct
+column of that subquery. An array beneath it is unnested **outside** the
+subquery, from the packed column of the join above it, so its element and row
+number are columns of the outer query like any other array's. The exception is
+an array the subquery reads itself, in the filtered join's own `where:` or in
+the `on` or `where:` of a join inside it: that array, and any array inside it,
+is unnested **inside**, since the filter applies there. The subquery selects
+what the outer query reads of it, named the way the outer query refers to an
+unnested array (`Dialect.sqlSelectUnnestedArray`), so the outer query reads it
+as though the array were unnested there. Read from outside, such an array has
+only the elements the filter keeps.
+
+The placement is decided once per query (`placeArraysBeneathSubqueries`,
+read through `QueryQuery.arrayPlacement`), and two places must agree with it:
+`generateSQLJoinBlock` writes each array where it is placed, and selects what
+the outer query reads of the ones placed inside; and `packedColumnFor` packs
+the array's column into the join above it. Which arrays a subquery reads is
+found by walking the filter and `on` expressions (`arrayAliasesReadIn`),
+since no reference summary records them per join.
 
 `this.firstSegment` is set in the `QueryQuery` constructor, so
 `this.firstSegment.expandedFieldUsage` is in hand in any method of the class,
 including SQL generation.
+
+## Distinct keys
+
+A symmetric aggregate needs one value per row of the source it is computed at:
+the **distinct key**. `QueryStruct.getDistinctKey` (`query_node.ts`) finds the
+field that holds it, and `generateDistinctKeySQL` (`expression_compiler.ts`)
+writes its SQL. Where the key comes from depends on the struct:
+
+- **a source or join with a `primary_key`** — that field.
+- **a source or join without one** — a manufactured UUID column,
+  `__distinct_key`, added to its SQL (`JoinInstance.makeUniqueKey`) whenever an
+  asymmetric aggregate is computed at it and it is fanned out or can be
+  unmatched.
+- **an array** — its parent's key joined to the element's row number
+  (`Dialect.sqlMakeUnnestKey`). It is never a column, so nothing can read an
+  array's key from a table or a packed struct.
+- **a record** — none of its own. A record is a column of its parent row, so it
+  has that row's grain and that row's key.
+
+The key is also how an aggregate tells a source's rows from the rows where that
+source is **unmatched** — the row of NULLs an outer join writes where nothing
+matched. An aggregate computed at a source aggregates that source's rows only,
+so where the source can be unmatched (`JoinInstance.canBeUnmatched`), `count()`
+counts the key and every other asymmetric aggregate makes its operand NULL
+where the key is NULL (`withSourceRowFilter`); a new aggregate path has to do
+the same.
 
 ## Compilation Pipeline
 
@@ -430,8 +455,8 @@ flags that `precheck` (duckdb) does not exercise: the explicit carry-forward lis
 reached **only** by Trino (`supportsSelectReplace=false`), the group_set remap **only**
 by Databricks (`hasLateralColumnAliasInSelect`), and the lateral-join-bag `GROUP BY` by
 BigQuery/standardsql and Databricks (`cantPartitionWindowFunctionsOnExpressions`). A
-green duckdb precheck says nothing about them — run `ci-trino`/`ci-databricks`/
-`ci-bigquery` (or a single-dialect connection).
+green duckdb precheck says nothing about them — run `npm run dbtest trino`/
+`databricks`/`bigquery` (or a single-dialect connection).
 
 ### 2. Expression Compiler (expression_compiler.ts)
 
@@ -461,6 +486,36 @@ keep the `COALESCE` spelling on every dialect with booleans and write the test a
 on one without. The translator refuses a boolean anywhere SQL would want a value, so the
 compiler does not look for one; the design and the list of refused uses are in
 [`doc/boolean-none.md`](../doc/boolean-none.md).
+
+**Grouping comes from the tree, never from SQL precedence.** The translator
+writes no record of the source's parentheses into the IR: the shape of the
+tree is the grouping. So the SQL for a node must be a **single term** wherever
+it is written beside other SQL: text which reads as one operand whatever is
+on either side of it, such as a name, a literal, a function call, or anything
+inside parentheses. `compileExpr` makes it so for the children of a node: it
+parenthesizes a node with `kids`, and the few others `operandNeedsParens`
+names. Everything else which writes a node's SQL into other SQL keeps the
+rule for itself:
+
+- a reference to a field, an output field, a parameter or a given writes the
+  expression it stands for as a single term;
+- `expandFunctionCall` does so for an argument substituted into a function's
+  SQL template;
+- the expression of a record is parenthesized in front of a field access;
+- a whole condition written beside `AND` — a join's `on`, each filter of a
+  joined source, a `where:` or `having:` after a `group_set` test — is
+  parenthesized there;
+- a computed field of a nested `select:` is parenthesized in the field list
+  handed to the dialect.
+
+A dialect or a function template which writes SQL around an expression can
+rely on that expression being a single term. A dialect which *returns* SQL for
+a node must return a single term, unless the node is one `compileExpr`
+parenthesizes.
+
+The `'()'` node is written as parentheses around what it holds. The compiler
+makes one around a function argument; the translator makes none; and one
+found in IR, wherever that IR came from, is honored.
 
 ### 3. Dialect System
 

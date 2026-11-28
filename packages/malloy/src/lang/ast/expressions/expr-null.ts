@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import type * as Malloy from '@malloydata/malloy-interfaces';
 import type {BinaryMalloyOperator, FieldSpace} from '..';
 import type {ExprValue} from '../types/expr-value';
 import {computedExprValue, literalExprValue} from '../types/expr-value';
@@ -50,7 +51,11 @@ export class ExprNULL extends ExpressionDef {
     if (op === '!=' || op === '=') {
       return doIsNull(fs, op, left);
     }
-    return super.apply(fs, op, left, true);
+    return super.apply(fs, op, left);
+  }
+
+  getStableLiteral(): Malloy.LiteralValue {
+    return {kind: 'null_literal'};
   }
 }
 
@@ -76,7 +81,7 @@ export class PartialIsNull extends ExpressionDef {
   }
 
   atNodeType(): ATNodeType {
-    return ATNodeType.Partial;
+    return ATNodeType.Applied;
   }
 }
 

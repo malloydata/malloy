@@ -3,32 +3,29 @@
  * SPDX-License-Identifier: MIT
  */
 
-import type {CaseExpr} from '../../../model/malloy_types';
+import type {CaseExpr, Expr} from '../../../model/malloy_types';
 
 import * as TDU from '../typedesc-utils';
+import type {BinaryMalloyOperator} from '../types/binary_operators';
 import type {ExprValue} from '../types/expr-value';
-import {computedExprValue} from '../types/expr-value';
-import {ExpressionDef} from '../types/expression-def';
+import {ATNodeType, ExpressionDef} from '../types/expression-def';
 import type {FieldSpace} from '../types/field-space';
+import type {Forms, Misfit} from '../types/forms';
+import {choose, defaultMoment, formsOf, isMisfit} from '../types/forms';
 import {MalloyElement} from '../types/malloy-element';
 import {booleanValueError, CHOICE_HINT} from './boolean-value';
+import {valueTest} from './apply-test';
 
-interface Choice {
-  pick: ExprValue;
-  when: ExprValue;
-}
-
-function typeCoalesce(ev1: ExprValue | undefined, ev2: ExprValue): ExprValue {
-  if (ev1 === undefined || ev1.type === 'null' || ev1.type === 'error') {
-    return ev2;
-  }
-  // If both are numbers but subtypes differ, strip the subtype
-  if (ev1.type === 'number' && ev2.type === 'number') {
-    if (ev1.numberType !== ev2.numberType) {
-      return {...ev1, numberType: undefined};
-    }
-  }
-  return ev1;
+/** A `CASE` of these conditions, choosing among `parts`, the last the else */
+function caseOf(whens: Expr[]): (parts: Expr[]) => CaseExpr {
+  return parts => ({
+    node: 'case',
+    kids: {
+      caseWhen: whens,
+      caseThen: parts.slice(0, whens.length),
+      caseElse: parts[whens.length],
+    },
+  });
 }
 
 export class Pick extends ExpressionDef {
@@ -41,9 +38,11 @@ export class Pick extends ExpressionDef {
     this.has({elsePick});
   }
 
+  /**
+   * A pick has a value when it has an `else`, a result in every arm, and a
+   * condition in every `when`. Any other pick is waiting for a left side.
+   */
   requestExpression(fs: FieldSpace): ExprValue | undefined {
-    // pick statements are sometimes partials which must be applied
-    // and sometimes have a value.
     if (this.elsePick === undefined) {
       return undefined;
     }
@@ -53,162 +52,155 @@ export class Pick extends ExpressionDef {
       }
       const whenResp = c.when.requestExpression(fs);
       if (whenResp === undefined || whenResp.type !== 'boolean') {
-        // If when is not a boolean, we'll treat it like a partial compare
         return undefined;
       }
     }
     return this.getExpression(fs);
   }
 
-  apply(fs: FieldSpace, op: string, expr: ExpressionDef): ExprValue {
-    const caseValue: CaseExpr = {
-      node: 'case',
-      kids: {
-        caseWhen: [],
-        caseThen: [],
-      },
-    };
-    let returnType: ExprValue | undefined;
-    const dependents: ExprValue[] = [];
+  /**
+   * With `byApplyOperator`, the left side is handed to the pick (see
+   * `applyForms`). An operator written in the source compares with the
+   * value of the pick.
+   */
+  apply(
+    fs: FieldSpace,
+    op: BinaryMalloyOperator,
+    expr: ExpressionDef,
+    byApplyOperator = false
+  ): ExprValue {
+    if (!byApplyOperator) {
+      return super.apply(fs, op, expr);
+    }
+    return defaultMoment(this.applyForms(fs, expr));
+  }
+
+  /**
+   * A pick handed a left side. A pick with a value of its own is tested:
+   * `expr` against the value it chooses. Any other pick is applied: `expr`
+   * is applied to each `when`, and the result is a choice like any other.
+   */
+  applyForms(fs: FieldSpace, expr: ExpressionDef): Forms {
+    if (this.requestExpression(fs) !== undefined) {
+      return formsOf(valueTest(fs, expr, this, this));
+    }
+    const whens: ExprValue[] = [];
     for (const choice of this.choices) {
-      const whenExpr = choice.when.apply(fs, '=', expr);
-      const thenExpr = choice.pick
-        ? choice.pick.getExpression(fs)
-        : expr.getExpression(fs);
-      dependents.push(whenExpr, thenExpr);
-      if (returnType && !TDU.typeEq(returnType, thenExpr, true)) {
-        return this.loggedErrorExpr('pick-type-does-not-match', {
-          pickType: thenExpr.type,
-          returnType: returnType.type,
-        });
+      const whenExpr = choice.when.apply(fs, '=', expr, true);
+      if (whenExpr.type !== 'boolean' && whenExpr.type !== 'error') {
+        return formsOf(
+          choice.when.loggedErrorExpr('applied-is-not-a-test', {
+            resultType: whenExpr.type,
+          })
+        );
       }
-      returnType = typeCoalesce(returnType, thenExpr);
-      caseValue.kids.caseWhen.push(whenExpr.value);
-      caseValue.kids.caseThen.push(thenExpr.value);
+      whens.push(whenExpr);
     }
-    const elseVal = this.elsePick?.getExpression(fs);
-    const exprVal = expr.getExpression(fs);
-    dependents.push(exprVal);
-    if (elseVal) dependents.push(elseVal);
-    const defaultVal = elseVal ?? exprVal;
-    const definedReturnType = typeCoalesce(returnType, defaultVal);
-    if (!TDU.typeEq(definedReturnType, defaultVal, true)) {
-      if (this.elsePick) {
-        return this.loggedErrorExpr('pick-else-type-does-not-match', {
-          elseType: defaultVal.type,
-          returnType: definedReturnType.type,
-        });
-      } else {
-        return this.loggedErrorExpr('pick-default-type-does-not-match', {
-          defaultType: defaultVal.type,
-          returnType: definedReturnType.type,
-        });
-      }
+    const results = [
+      ...this.choices.map(c => (c.pick ?? expr).getForms(fs)),
+      (this.elsePick ?? expr).getForms(fs),
+    ];
+    const chosen = choose(results, caseOf(whens.map(w => w.value)), whens);
+    if (isMisfit(chosen)) {
+      return formsOf(this.logMisfit(chosen, this));
     }
-    if (definedReturnType.type === 'filter expression') {
-      return this.loggedErrorExpr(
-        'filter-expression-error',
-        'Pick statments cannot have filter expression values'
-      );
-    }
-    const noPick = booleanValueError(
-      fs,
-      definedReturnType,
-      'as the result of a pick',
-      this,
-      CHOICE_HINT
-    );
-    if (noPick) return noPick;
-    caseValue.kids.caseElse = defaultVal.value;
-    return computedExprValue({
-      dataType: definedReturnType,
-      value: caseValue,
-      from: dependents,
-    });
+    return this.checked(fs, chosen);
+  }
+
+  atNodeType(byApplyOperator = false): ATNodeType {
+    return byApplyOperator ? ATNodeType.Applied : ATNodeType.Value;
   }
 
   protected computeExpression(fs: FieldSpace): ExprValue {
-    const pick: CaseExpr = {
-      node: 'case',
-      kids: {
-        caseWhen: [],
-        caseThen: [],
-      },
-    };
-    if (this.elsePick === undefined) {
-      return this.loggedErrorExpr(
-        'pick-missing-else',
-        "pick incomplete, missing 'else'"
-      );
-    }
+    return defaultMoment(this.computeForms(fs));
+  }
 
-    const choiceValues: Choice[] = [];
-    const dependents: ExprValue[] = [];
+  protected computeForms(fs: FieldSpace): Forms {
+    // The shapes which make this a pick waiting for a left side are reported
+    // first, as the way out of all of them is the same.
     for (const c of this.choices) {
       if (c.pick === undefined) {
-        return this.loggedErrorExpr(
-          'pick-missing-value',
-          'pick with no value can only be used with apply'
+        return formsOf(this.loggedErrorExpr('pick-missing-value', {}));
+      }
+      if (c.when.requestExpression(fs) === undefined) {
+        return formsOf(c.when.loggedErrorExpr('pick-illegal-partial', {}));
+      }
+    }
+    if (this.elsePick === undefined) {
+      return formsOf(this.loggedErrorExpr('pick-missing-else', {}));
+    }
+    // Every arm is evaluated before any is checked, so an error inside a
+    // result is reported along with a `when` of the wrong type
+    const results: Forms[] = [];
+    const whens: ExprValue[] = [];
+    for (const c of this.choices) {
+      if (c.pick === undefined) {
+        throw this.internalError(
+          'a pick with nothing to pick was already refused'
         );
       }
-      const caseWhen = c.when.requestExpression(fs);
-      if (caseWhen === undefined) {
-        this.loggedErrorExpr(
-          'pick-illegal-partial',
-          'pick with partial when can only be used with apply'
+      results.push(c.pick.getForms(fs));
+      whens.push(c.when.getExpression(fs));
+    }
+    results.push(this.elsePick.getForms(fs));
+    for (const when of whens) {
+      if (!TDU.typeEq(when, TDU.boolT)) {
+        return formsOf(
+          this.loggedErrorExpr('pick-when-must-be-boolean', {
+            whenType: when.type,
+          })
         );
       }
-      const pick = c.pick.getExpression(fs);
-      const when = c.when.getExpression(fs);
-      choiceValues.push({pick, when});
-      dependents.push(pick, when);
     }
-    let returnType: ExprValue | undefined;
-    for (const aChoice of choiceValues) {
-      if (!TDU.typeEq(aChoice.when, TDU.boolT)) {
-        return this.loggedErrorExpr('pick-when-must-be-boolean', {
-          whenType: aChoice.when.type,
-        });
-      }
-      if (returnType && !TDU.typeEq(returnType, aChoice.pick, true)) {
-        return this.loggedErrorExpr('pick-type-does-not-match', {
-          pickType: aChoice.pick.type,
-          returnType: returnType.type,
-        });
-      }
-      returnType = typeCoalesce(returnType, aChoice.pick);
-      pick.kids.caseWhen.push(aChoice.when.value);
-      pick.kids.caseThen.push(aChoice.pick.value);
+    const chosen = choose(results, caseOf(whens.map(w => w.value)), whens);
+    if (isMisfit(chosen)) {
+      return formsOf(this.logMisfit(chosen, this.elsePick));
     }
-    const defVal = this.elsePick.getExpression(fs);
-    dependents.push(defVal);
-    const definedReturnType = typeCoalesce(returnType, defVal);
-    if (!TDU.typeEq(definedReturnType, defVal, true)) {
-      return this.elsePick.loggedErrorExpr('pick-else-type-does-not-match', {
-        elseType: defVal.type,
-        returnType: definedReturnType.type,
+    return this.checked(fs, chosen);
+  }
+
+  /**
+   * The error for an arm whose type does not fit the arms before it; one
+   * about the `else` is logged at `elseAt`.
+   */
+  private logMisfit(misfit: Misfit, elseAt: MalloyElement): ExprValue {
+    if (misfit.misfitAt < this.choices.length) {
+      return this.loggedErrorExpr('pick-type-does-not-match', {
+        pickType: misfit.found,
+        returnType: misfit.expected,
       });
     }
-    if (definedReturnType.type === 'filter expression') {
-      return this.loggedErrorExpr(
-        'filter-expression-error',
-        'Pick statments cannot have filter expression values'
+    if (this.elsePick) {
+      return elseAt.loggedErrorExpr('pick-else-type-does-not-match', {
+        elseType: misfit.found,
+        returnType: misfit.expected,
+      });
+    }
+    return this.loggedErrorExpr('pick-default-type-does-not-match', {
+      defaultType: misfit.found,
+      returnType: misfit.expected,
+    });
+  }
+
+  /** The choice, or the error for a result a pick cannot have */
+  private checked(fs: FieldSpace, chosen: Forms): Forms {
+    const value = defaultMoment(chosen);
+    if (value.type === 'filter expression') {
+      return formsOf(
+        this.loggedErrorExpr(
+          'filter-expression-error',
+          'Pick statments cannot have filter expression values'
+        )
       );
     }
     const noPick = booleanValueError(
       fs,
-      definedReturnType,
+      value,
       'as the result of a pick',
       this,
       CHOICE_HINT
     );
-    if (noPick) return noPick;
-    pick.kids.caseElse = defVal.value;
-    return computedExprValue({
-      dataType: definedReturnType,
-      value: pick,
-      from: dependents,
-    });
+    return noPick ? formsOf(noPick) : chosen;
   }
 }
 

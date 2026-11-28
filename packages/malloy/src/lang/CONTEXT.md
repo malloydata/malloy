@@ -33,6 +33,13 @@ The grammar uses `#labelName` in grammar rules to create type-safe visitor metho
 - A list is written `X (COMMA? X)* COMMA?`, the form the existing list rules use. The more compact `X (COMMA | X)*` looks equivalent and is not (it admits consecutive commas).
 - Annotations are not allowed between `is` and the value. `isDefine` accepts them in the grammar only so the AST builder can report that case with a targeted error (`malloy-to-ast.ts` does this for `given:`); a new statement either uses plain `IS` or does the same.
 
+**Custom syntax-error messages:** `syntax-errors/malloy-parser-error-listener.ts`
+rewrites the parser's message for an input that fails to parse; it never
+changes what parses. Each case matches the rule being parsed and the tokens
+around the offending one, and the first case that matches wins. Where the
+tokens cannot tell two mistakes apart (an unnamed `group_by:` arrow, or a stage
+missing its `}`), the message names both.
+
 **Building the parser:**
 When modifying grammar files, regenerate the parser:
 ```bash
@@ -106,9 +113,9 @@ The AST is a tree of `MalloyElement` objects that represents the semantic struct
 Two methods anchor how AST nodes plug into the translator's drivers. They're distinct from the `visitX`/`getX` parse-tree-builder conventions above and from the `structShapeFieldDef()`/`getX(parameterSpace)` IR-shaped accessor conventions.
 
 - **`DocStatement.execute(doc: Document): void`** — the interface declared at `malloy-element.ts:377`. `Document.compile()` (in the same file, ~`:588`) walks its `DocStatementList` via `executeList(doc)`, which iterates `this.elements` and for each non-list element calls `el.needs(doc)` first and `el.execute(doc)` only if `needs` returned undefined. Implementers: `ImportStatement`, `DefineSource`, `DefineGivens`, `ModelAnnotation`, `ExperimentalExperiment`, and others under `ast/statements/`.
-- **`ExpressionDef.getExpression(fs: FieldSpace): ExprValue`** — the concrete, sealed method at `expression-def.ts:89`. `ExpressionDef` is the base class for all expression-shaped AST nodes; operators recursively call `getExpression` on their operand `ExpressionDef`s to obtain the IR value + type for that subtree. Representative call sites: `expressions/case.ts`, `expressions/expr-cast.ts`, `expressions/pick-when.ts`, `expressions/apply.ts`. This is the integration point for expression evaluation, separate from the AST-element-wide naming conventions.
+- **`ExpressionDef.getExpression(fs: FieldSpace): ExprValue`** — `ExpressionDef` is the base class for all expression-shaped AST nodes; operators recursively call `getExpression` on their operand `ExpressionDef`s to obtain the IR value + type for that subtree. Representative call sites: `expressions/case.ts`, `expressions/expr-cast.ts`, `expressions/pick-when.ts`, `expressions/expr-not.ts`. This is the integration point for expression evaluation, separate from the AST-element-wide naming conventions. The few places which can use more than a node's plain value ask for its forms instead (`getForms`); see [ast/expressions/CONTEXT.md](ast/expressions/CONTEXT.md).
 
-  **Nodes do not override `getExpression`.** They implement the abstract `computeExpression(fs)` instead; `getExpression` is the one funnel every evaluation passes through, and it memoizes the result against the field space and its generation. Evaluating a node twice therefore returns the *same object*, so **an `ExprValue` must be treated as immutable by whoever receives it** — deriving a new value from one means building a new one. Overriding `getExpression` bypasses the memo, which for `+`/`-` chains is the difference between linear and exponential compile time.
+  **Nodes do not override `getExpression` or `getForms`.** They implement the abstract `computeExpression(fs)`, and also `computeForms(fs)` when they have more than one form; `getForms` is the one funnel every evaluation passes through, and it memoizes the result against the field space and its generation. `getExpression` reads the plain value out of it. Evaluating a node twice therefore returns the *same object*, so **an `ExprValue` must be treated as immutable by whoever receives it** — deriving a new value from one means building a new one. Overriding either bypasses the memo, which for `+`/`-` chains is the difference between linear and exponential compile time.
 
 ### 3. Translator (`parse-malloy.ts`)
 
@@ -117,6 +124,14 @@ The translator defines the interface for transforming AST into IR.
 **FieldSpace:**
 - Used by translator to construct and comprehend `StructDef` objects
 - Manages namespace and field resolution during translation
+- A query's input space (`QueryInputSpace`) is built from the `structDef` of
+  the space the query runs on. When a name is not found, it asks that space
+  first (`SourceFieldSpace.explainMissing`, optional), so a space which knows
+  why can say so: the elements of an array query report a field of the row or
+  a parameter of the source as such.
+- A nest's view (`NestFieldDeclaration`) is built against the query's input
+  space whichever space asks for it, the output space included (a `having:`
+  which names the nest), and the definition is built once and kept.
 
 #### Steps
 
@@ -167,16 +182,51 @@ The translator produces **Intermediate Representation (IR)** - a serializable, d
 
 For detailed information about IR structure and types, see [../model/CONTEXT.md](../model/CONTEXT.md).
 
-## Field usage
+## Reference summaries: collection and expansion
 
-Expressions record the fields they reference (`refSummary`), and the translator
-collates that into a per-segment summary the compiler reads instead of walking
-expressions itself. The translator side is `composite-source-utils.ts`
-(`getExpandedSegment` / `expandRefUsage`), driven per pipeline stage by
-`QueryBase.expandRefUsage` in `ast/query-elements/query-base.ts`. The whole
-chain — entry shape, how the expansion closes over joins and computed fields,
-what each path is rooted at, and what the compiler does with the result — is
-documented in [../model/CONTEXT.md](../model/CONTEXT.md#field-usage).
+A `refSummary` (`RefSummary { fieldUsage, givenUsage }`,
+`model/malloy_types.ts`) is the record of the fields and givens a piece of IR
+references. The translator builds it in three steps:
+
+1. **Collection.** A node's summary is the merge of its children's
+   (`computedExprValue`, `ast/types/expr-value.ts`), and a segment's is the
+   merge of every expression it holds: its fields, its filters, and the view it
+   refines (`ast/field-space/query-spaces.ts`). A summary is always handled
+   whole: `mergeRefSummaries` to combine, `mapFieldUsage` to re-root paths and
+   keep the rest, `mkRefSummary` to build one. `fieldUsageFrom` /
+   `givenUsageFrom` split one apart and belong only to the readers at the end.
+2. **Expansion.** Once a query's IR is complete, `QueryBase.expandRefUsage`
+   (`ast/query-elements/query-base.ts`) runs `getExpandedSegment`
+   (`composite-source-utils.ts`) over each stage as a last pass. Starting from
+   the segment's summary and the input source's `where:`, it follows every
+   reference to what it depends on, a computed field's own references and an
+   activated join's `on` and `where:`, until the tree closes.
+3. **Derivation.** From the closed tree it writes the segment's four expanded
+   fields for the compiler: `expandedFieldUsage`, `activeJoins` (which joins
+   are active, in dependency order), `expandedGivenUsage` and
+   `expandedUngroupings`. A distinct-key requirement or window-function use
+   on an entry survives into `expandedFieldUsage` for the compiler to read.
+   An active join is marked `inner` when the segment's filters and its input
+   source's `where:` keep no row in which it is unmatched (`inner-joins.ts`). That is proved only from
+   operations which pass a NULL through; anything else proves nothing, and
+   the join stays a left join.
+
+The expanded fields are a summary of finished IR and are correct only after
+step 2. Nothing in the translator should read one while it is still building
+IR, and no node should compute a closure of its own; a node that forwards
+another node's references takes its `refSummary` through `mapFieldUsage`.
+
+A query on an array (`ExprArrayQuery`, `array -> { ... }`) is the one node that
+holds a whole query: the query on the elements is finished IR when the node is
+built, and is expanded there against the elements. The node's field usage is
+its first stage's `refSummary` re-rooted through the array with
+`mapFieldUsage`, each path weak (`inPlaceDepth`). Its given usage is that of
+the expanded query, every stage and nest (`computeQueryGivenUsage`), as for
+any query.
+
+What an entry means, what a path is rooted at, and what the compiler does with
+the four fields are the contract in
+[../model/CONTEXT.md](../model/CONTEXT.md#reference-summaries-and-field-usage).
 
 ## Givens — translator side
 
@@ -201,12 +251,12 @@ Six constructs are rejected when the flag is set. Each rejection lives at the co
 | `##!` annotation | `ModelAnnotation` (`ast/types/annotation-elements.ts`) | `execute(doc)`, per-note |
 | `connection.table(...)` | `TableMethodSource` (`ast/source-elements/table-source.ts`) | `getTableInfo()` |
 | `connection.sql(...)` | `SQLSource` (`ast/source-elements/sql-source.ts`) | `getSourceDef()` |
-| `name!type(args)` raw-SQL function | `ExprFunc` with `isRaw === true` (`ast/expressions/expr-func.ts`) | `getExpression(fs)` |
-| `sql_number / sql_string / sql_date / sql_timestamp / sql_boolean` | `ExprFunc` whose resolved `func.name` is in `SQL_FUNCTION_NAMES` | `getPropsExpression(fs)`, in the existing sql_* branch |
+| `name!type(args)` raw-SQL function | `ExprFunc` with `isRaw === true` (`ast/expressions/expr-func.ts`) | `computeForms(fs)` |
+| `sql_number / sql_string / sql_date / sql_timestamp / sql_boolean` | `ExprFunc` whose resolved `func.name` is in `SQL_FUNCTION_NAMES` | `getPropsForms(fs)`, in the existing sql_* branch |
 
-The two `ExprFunc` rejections cover the two raw-SQL escape hatches in the language: the `!type(args)` syntactic form and the named `sql_*` function family. Both end up emitting user-supplied SQL into the query if allowed. The two checks fire at slightly different points — `isRaw` is decidable from the AST node alone, while the `sql_*` check needs the resolved `FunctionDef` and so lives alongside the existing `experimental.sql_functions` gate inside `getPropsExpression`.
+The two `ExprFunc` rejections cover the two raw-SQL escape hatches in the language: the `!type(args)` syntactic form and the named `sql_*` function family. Both end up emitting user-supplied SQL into the query if allowed. The two checks fire at slightly different points — `isRaw` is decidable from the AST node alone, while the `sql_*` check needs the resolved `FunctionDef` and so lives alongside the existing `experimental.sql_functions` gate inside `getPropsForms`.
 
-The rejections fire at integration time (`execute` / `getSourceDef` / `getExpression`) — not during AST build — so a single compile collects all violations rather than stopping at the first. `ASTStep`'s `hasErrors()` short-circuit doesn't trip because none of these sites have logged yet.
+The rejections fire at integration time (`execute` / `getSourceDef` / `computeForms`) — not during AST build — so a single compile collects all violations rather than stopping at the first. `ASTStep`'s `hasErrors()` short-circuit doesn't trip because none of these sites have logged yet.
 
 A `given:` in restricted text gets a `GivenID` built from the text's own URL, so references in the trusted model keep theirs, and its `Given` is marked `restricted`, which `refuseFileValuesForRestrictedGivens` and the no-value error read. A name the model surfaces is the usual `Cannot redefine`. A name in `MalloyTranslator.finalizedGivens`, which `loadRestrictedQuery` fills from the runtime's `finalizeGivens`, logs `restricted-construct-forbidden`, and the given still registers so its uses add no errors.
 
