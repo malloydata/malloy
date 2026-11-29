@@ -97,6 +97,11 @@ type MessageParameterTypes = {
   'array-query-not-scalar': string;
   'array-query-not-supported': string;
   'array-query-not-in-place': string;
+  'join-query-not-supported': string;
+  'join-query-join-type': string;
+  'join-query-on': string;
+  'join-query-shape': string;
+  'join-query-no-rows': string;
   'experimental-dialect-not-enabled': {dialect: string};
   'nesting-unsupported': {dialect: string};
   'boolean-value-unsupported': {dialect: string; where: string; hint: string};

@@ -37,6 +37,7 @@ import type {LookupError} from '../types/lookup-result';
 import {ExpressionDef} from '../types/expression-def';
 import type {View} from '../view-elements/view';
 import type {ExprIdReference} from './expr-id-reference';
+import {joinQueryTarget, joinQueryValue} from './expr-join-query';
 
 /**
  * `items -> { aggregate: price.sum() }`: a query run on the elements of an
@@ -60,14 +61,6 @@ export class ExprArrayQuery extends ExpressionDef {
   }
 
   protected computeExpression(fs: FieldSpace): ExprValue {
-    const dialect = fs.dialectObj();
-    const support = dialect?.arrayQueries;
-    if (dialect !== undefined && support === undefined) {
-      return this.loggedErrorExpr(
-        'array-query-not-supported',
-        `The ${dialect.name} dialect cannot query an array with ->`
-      );
-    }
     const lookup = this.array.fieldReference.getField(fs);
     if (lookup.found === undefined) {
       // Reports that the name is not defined, once.
@@ -76,7 +69,21 @@ export class ExprArrayQuery extends ExpressionDef {
     if (lookup.isOutputField) {
       return this.loggedErrorExpr(
         'array-query-not-array',
-        `'${this.array.refString}' is an output field of this query; only an array of the source can be queried with ->`
+        `'${this.array.refString}' is an output field of this query; only an array or a join of the source can be queried with ->`
+      );
+    }
+    // A query on a join is a hidden join of the source, which every
+    // dialect can compile.
+    const joinTarget = joinQueryTarget(lookup.found);
+    if (joinTarget !== undefined) {
+      return joinQueryValue(this, fs, this.array, joinTarget, this.view);
+    }
+    const dialect = fs.dialectObj();
+    const support = dialect?.arrayQueries;
+    if (dialect !== undefined && support === undefined) {
+      return this.loggedErrorExpr(
+        'array-query-not-supported',
+        `The ${dialect.name} dialect cannot query an array with ->`
       );
     }
     const entry = lookup.found;
@@ -85,7 +92,7 @@ export class ExprArrayQuery extends ExpressionDef {
     if (arrayDef?.type !== 'array') {
       return this.loggedErrorExpr(
         'array-query-not-array',
-        `'${this.array.refString}' is not an array; only an array can be queried with ->`
+        `'${this.array.refString}' is not an array or a join; only an array, a join_many or a join_cross can be queried with ->`
       );
     }
     const arrayValue = this.array.getExpression(fs);

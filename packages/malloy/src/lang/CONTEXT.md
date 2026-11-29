@@ -224,6 +224,42 @@ its first stage's `refSummary` re-rooted through the array with
 the expanded query, every stage and nest (`computeQueryGivenUsage`), as for
 any query.
 
+A query on a join (`join -> { ... }`, and `exists join -> { where: ... }`,
+both in `expressions/expr-join-query.ts`) holds a query too, but leaves none in
+its node. The translator turns it into ordinary hidden joins of the source
+(`field-space/join-query-join.ts`), `join_one`s to queries on the joined source,
+joined back on the join's key. The arrow's value is a path through a hidden
+join, so expansion activates the hidden join, never the `join_many` itself, and
+the row is never fanned out. The compiler sees joins and columns, and nothing
+new.
+
+- **The key** comes from the join's `on:`, which must be equalities joined by
+  `and`, each with one side reading only the joined source. A `join_cross`
+  with no `on:` has no key, and its query is one row.
+- **One value, shared** (`JoinQueryJoin`): one stage of `aggregate:` with one
+  field, and `exists`, are columns of one hidden join per join, per
+  `DynamicSpace` (`DynamicSpace.hiddenJoin`), grouped by the key, so they cost
+  one scan; each query's `where:` becomes a `filteredExpr` around its own
+  aggregate. A row which matches nothing gets the query's value on no rows,
+  computed by `emptyValue` (a count and Malloy's `sum` are 0, anything else
+  NULL), inside a `case` on whether the hidden join matched.
+- **Anything else is a nest** (`PipelineJoinQuery`): rows, which return an
+  array of records, or a value `emptyValue` cannot compute, such as one with
+  `all()`. Its hidden join's query is one stage grouped by the key with the
+  query, as written, nested in it (`perKeyStage`), so the nest applies every
+  stage's `order_by:`, `limit:`, `having:`, `all()` and `calculate:` per key. A
+  nest of more than one stage streams where the dialect needs it
+  (`streamedNests`), as a query's does. A value is a field of the nest's one
+  record, and a row which matches nothing gets the query run on no rows
+  (`where: false`), a second hidden join `ON TRUE`; rows have NULL there. Rows
+  whose last stage has only aggregates get a `select:` of its fields after it,
+  so they are an array, as an array query's are.
+- **Where it can be written.** The space adds its hidden joins after its fields
+  and joins are translated and before its views, which can read them. A query
+  on a join written in a query makes its hidden joins in the query's input,
+  which lists them in `extendList`, as an `extend:` would; one written in a
+  nest is refused, since a nest's input is not the query's source.
+
 What an entry means, what a path is rooted at, and what the compiler does with
 the four fields are the contract in
 [../model/CONTEXT.md](../model/CONTEXT.md#reference-summaries-and-field-usage).

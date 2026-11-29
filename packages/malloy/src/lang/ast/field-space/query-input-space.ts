@@ -22,6 +22,7 @@ import type {
 } from '../types/field-space';
 import type {QueryOperationSpace} from './query-spaces';
 import {RefinedSpace} from './refined-space';
+import type {HiddenJoin} from './join-query-join';
 
 export class QueryInputSpace extends RefinedSpace implements QueryFieldSpace {
   extendList: string[] = [];
@@ -56,6 +57,23 @@ export class QueryInputSpace extends RefinedSpace implements QueryFieldSpace {
     } else {
       this.extendList.push(extendField.defineName);
     }
+  }
+
+  /**
+   * A query on a join written in the query itself makes its hidden joins in
+   * the query's input, as an `extend:` would, so the query's source has them.
+   */
+  hiddenJoin<T extends HiddenJoin>(
+    key: unknown,
+    make: (freshName: (base: string) => string) => T
+  ): T | undefined {
+    const made = super.hiddenJoin(key, make);
+    for (const name of made?.names() ?? []) {
+      if (!this.extendList.includes(name)) {
+        this.extendList.push(name);
+      }
+    }
+    return made;
   }
 
   isQueryFieldSpace(): this is QueryFieldSpace {

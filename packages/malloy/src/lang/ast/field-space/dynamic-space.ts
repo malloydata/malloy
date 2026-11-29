@@ -19,6 +19,7 @@ import {StructSpaceFieldBase} from './struct-space-field-base';
 import {ParameterSpace} from './parameter-space';
 import type {SourceDef} from '../../../model/malloy_types';
 import type {SourceFieldSpace} from '../types/field-space';
+import type {HiddenJoin} from './join-query-join';
 
 export abstract class DynamicSpace
   extends StaticSpace
@@ -31,6 +32,8 @@ export abstract class DynamicSpace
   protected newTimezone?: string;
   protected newAccessModifiers = new Map<string, model.AccessModifierLabel>();
   protected newNotes = new Map<string, model.AnnotationsDef>();
+  private hiddenJoins = new Map<unknown, HiddenJoin>();
+  private joinQueriesAdded = false;
 
   constructor(extending: SourceDef) {
     super({...extending}, extending.dialect, extending.connection);
@@ -88,6 +91,42 @@ export abstract class DynamicSpace
     this.setEntry(nameFromDef(fd), this.defToSpaceField(fd));
   }
 
+  /**
+   * A hidden join of this source, which computes queries on one of its
+   * joins (`orders -> { aggregate: ... }`): the one registered under `key`,
+   * or else the one `make` makes, given a way to name its joins so that no
+   * entry of this space or other hidden join has the name. Undefined once
+   * the source's hidden joins have been added to it, when a query on a
+   * join can no longer get one.
+   */
+  hiddenJoin<T extends HiddenJoin>(
+    key: unknown,
+    make: (freshName: (base: string) => string) => T
+  ): T | undefined {
+    if (this.joinQueriesAdded) {
+      return undefined;
+    }
+    const existing = this.hiddenJoins.get(key);
+    if (existing !== undefined) {
+      return existing as T;
+    }
+    const taken = new Set([
+      ...this.entries().map(([name]) => name),
+      ...[...this.hiddenJoins.values()].flatMap(j => j.names()),
+    ]);
+    const freshName = (base: string) => {
+      let name = base;
+      for (let i = 1; taken.has(name); i += 1) {
+        name = `${base}${i}`;
+      }
+      taken.add(name);
+      return name;
+    };
+    const made = make(freshName);
+    this.hiddenJoins.set(key, made);
+    return made;
+  }
+
   setTimezone(tz: string): void {
     this.newTimezone = tz;
   }
@@ -131,9 +170,32 @@ export abstract class DynamicSpace
           fields.push([name, spaceEntry]);
         }
       }
-      const reorderFields = [...fields, ...joins, ...turtles];
       const parameterSpace = this.parameterSpace();
-      for (const [name, field] of reorderFields) {
+      // The fields and joins, translated first, make whatever hidden joins
+      // their queries on joins need; those are added before the views,
+      // which can read them.
+      const built = this.sourceDef;
+      const addJoinQueryJoins = () => {
+        this.joinQueriesAdded = true;
+        for (const hidden of this.hiddenJoins.values()) {
+          for (const joinDef of hidden.joinDefs()) {
+            fieldIndices.set(activeName(joinDef), built.fields.length);
+            built.fields.push(joinDef);
+          }
+        }
+      };
+      const reorderFields: ([string, SpaceField] | 'joinQueries')[] = [
+        ...fields,
+        ...joins,
+        'joinQueries',
+        ...turtles,
+      ];
+      for (const next of reorderFields) {
+        if (next === 'joinQueries') {
+          addJoinQueryJoins();
+          continue;
+        }
+        const [name, field] = next;
         if (field instanceof JoinSpaceField) {
           const joinStruct = field.join.getStructDef(parameterSpace);
           if (!ErrorFactory.didCreate(joinStruct)) {
