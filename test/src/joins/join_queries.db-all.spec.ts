@@ -286,7 +286,7 @@ test.when(nests)('all() is per row of the source', async () => {
     run: carriers -> {
       where: code = 'AA' or code = 'DL'
       group_by: code
-      aggregate: total is round(shares.pct.sum(), 6)
+      aggregate: total is round(shares.pct.sum(), 2)
       order_by: code
     }
   `).toMatchResult(

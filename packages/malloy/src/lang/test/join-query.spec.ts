@@ -217,15 +217,22 @@ describe('queries on joins with rows', () => {
     expect(m).toTranslate();
     const users_ = m.translator.getSourceDef('users');
     if (users_ === undefined) throw new Error('no users');
-    // Rows have no query on no rows: a row which matches nothing has NULL.
+    // A row which matches nothing gets the query on no rows: no rows.
     expect(hiddenJoins(users_).map(j => activeName(j))).toEqual([
       '__orders_query',
+      '__orders_empty',
     ]);
     const byAi = users_.fields.find(f => activeName(f) === 'by_ai');
     expect(byAi).toMatchObject({
       type: 'array',
       elementTypeDef: {type: 'record_element'},
-      e: {node: 'field', path: ['__orders_query', '__v']},
+      e: {
+        node: 'case',
+        kids: {
+          caseThen: [{node: 'field', path: ['__orders_query', '__v']}],
+          caseElse: {node: 'field', path: ['__orders_empty', '__v']},
+        },
+      },
     });
     const stage = perKeyNest(users_);
     expect(stage.queryFields.map(f => f.type)).toEqual(['string', 'turtle']);

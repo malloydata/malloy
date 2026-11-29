@@ -691,10 +691,19 @@ function pipelineValue(
     how.rows || how.resultName === undefined
       ? ['__v']
       : ['__v', how.resultName];
-  const empty =
-    !how.rows && q.keys.length > 0
-      ? expandPipeline(q.source, withNoRows(pipeline), streamed)
-      : undefined;
+  // A row which matches nothing gets the query run on no rows: a value's
+  // one row, or the rows nested in one stage with no key, which are an
+  // empty array.
+  let empty: PipeSegment[] | undefined;
+  if (q.keys.length > 0) {
+    empty = how.rows
+      ? expandPipeline(
+          q.source,
+          withNoRows([perKeyStage(q.source, [], pipeline, true)]),
+          streamed
+        )
+      : expandPipeline(q.source, withNoRows(pipeline), streamed);
+  }
   const pj = q.space.hiddenJoin(
     owner,
     freshName =>
@@ -707,7 +716,7 @@ function pipelineValue(
         perKey,
         empty,
         valuePath,
-        how.resultName === undefined ? [] : [how.resultName]
+        how.rows || how.resultName === undefined ? ['__v'] : [how.resultName]
       )
   );
   if (pj === undefined) {

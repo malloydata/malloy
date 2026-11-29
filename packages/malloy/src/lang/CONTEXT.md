@@ -250,10 +250,11 @@ new.
   stage's `order_by:`, `limit:`, `having:`, `all()` and `calculate:` per key. A
   nest of more than one stage streams where the dialect needs it
   (`streamedNests`), as a query's does. A value is a field of the nest's one
-  record, and a row which matches nothing gets the query run on no rows
-  (`where: false`), a second hidden join `ON TRUE`; rows have NULL there. Rows
-  whose last stage has only aggregates get a `select:` of its fields after it,
-  so they are an array, as an array query's are.
+  record. A row which matches nothing gets the query run on no rows
+  (`where: false`), a second hidden join `ON TRUE`: a value's one row, or an
+  empty array of rows (not NULL, which some dialects unnest as one element).
+  Rows whose last stage has only aggregates get a `select:` of its fields
+  after it, so they are an array, as an array query's are.
 - **Where it can be written.** The space adds its hidden joins after its fields
   and joins are translated and before its views, which can read them. A query
   on a join written in a query makes its hidden joins in the query's input,

@@ -255,11 +255,11 @@ export class JoinQueryJoin implements HiddenJoin {
  * functions applied per key. It is joined on the key, and the query's value
  * is at `valuePath` in it.
  *
- * For a value, `empty`, the query run on no rows, is joined `ON TRUE`, and
- * gives the value, at `emptyPath`, for a row which matches nothing, as the
- * database computes the query on no rows. Rows have no `empty`: a row which
- * matches nothing has NULL. With no key there is no `empty` either: the
- * query, run once, is the value of every row.
+ * `empty`, the query run on no rows, is joined `ON TRUE`, and gives the
+ * value, at `emptyPath`, for a row which matches nothing, as the database
+ * computes the query on no rows: a value's one row, or, for rows, an empty
+ * array. With no key there is no `empty`: the query, run once, is the value
+ * of every row.
  */
 export class PipelineJoinQuery implements HiddenJoin {
   constructor(
