@@ -1576,6 +1576,12 @@ export interface TurtleDef extends NamedObject, Pipeline {
   accessModifier?: NonDefaultAccessModifierLabel | undefined;
   refSummary?: RefSummary;
   requiredGroupBys?: string[][];
+  /**
+   * Run this nest's later stages as a query of its first stage's rows
+   * (`runsAsTailQuery`), where the dialect could run them in place; set by
+   * `##! experimental.nest_tail_queries`.
+   */
+  tailQuery?: boolean;
 }
 
 export interface TurtleDefPlusFilters extends TurtleDef, Filtered {}

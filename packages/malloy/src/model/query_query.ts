@@ -25,6 +25,7 @@ import type {
   ResultMetadataDef,
   PipeSegment,
   QuerySegment,
+  AtomicTypeDef,
   QueryFieldDef,
   SegmentFieldDef,
   FieldDef,
@@ -43,6 +44,7 @@ import {
   isRawSegment,
   isSourceDef,
   isQuerySegment,
+  mkFieldDef,
   hasExpression,
   isAtomic,
   TD,
@@ -91,7 +93,7 @@ import type * as Malloy from '@malloydata/malloy-interfaces';
 import type {CompileQueryCallback} from './sql_compiled';
 import {getCompiledSQL, persistedTableFor} from './sql_compiled';
 import {MalloyCompileError} from './malloy_compile_error';
-import {nestStrategy} from './nest-capability';
+import {nestStrategy, runsAsTailQuery} from './nest-capability';
 
 function pathToCol(path: string[]): string {
   return path.map(el => encodeURIComponent(el)).join('/');
@@ -337,6 +339,12 @@ export class QueryQuery extends QueryField {
   resultStage: string | undefined;
   stageWriter: StageWriter | undefined;
   isJoinedSubquery: boolean; // this query is a joined subquery.
+  // The columns of the last grouped stage, which a tail query's rows are
+  // put back among (generateTailQueries).
+  private streamColumns: string[] = [];
+  // For each nest whose tail ran as a query, its column in the stage which
+  // aggregates it.
+  private tailColumns = new Map<FieldInstanceResult, string>();
   // circularity breaker, we pass a lambda in to look up struct names, so
   // query_query doesn't have to include query_model because query_model
   // needs to include query_query. don't love this solution
@@ -2256,6 +2264,7 @@ export class QueryQuery extends QueryField {
 
     // generate stages for havings and limits
     this.resultStage = this.generateSQLHavingLimit(stageWriter, resultStage);
+    this.streamColumns = f.columns.map(c => c.name);
 
     this.resultStage = this.generatePipelinedStages(
       f.outputPipelinedSQL,
@@ -2410,6 +2419,7 @@ export class QueryQuery extends QueryField {
       stageWriter,
       f.columns
     );
+    this.streamColumns = f.columns.map(c => c.name);
 
     return this.resultStage;
   }
@@ -2605,6 +2615,8 @@ export class QueryQuery extends QueryField {
     // broken SQL for IR that didn't pass through the translator (cached,
     // deserialized, or query-builder IR). Same `nestStrategy` the translator
     // uses, so the two can't disagree.
+    const tail = this.tailColumns.get(resultStruct);
+    if (tail !== undefined) return tail;
     const pipeline = resultStruct.turtleDef.pipeline;
     const strategy = nestStrategy(
       pipeline[0],
@@ -3205,13 +3217,134 @@ export class QueryQuery extends QueryField {
     if (this.maxDepth > 1) {
       let i = this.maxDepth;
       while (i > 1) {
+        stageName = this.generateTailQueries(i, stageWriter, stageName);
         stageName = this.generateSQLDepthN(i, stageWriter, stageName);
         i--;
       }
     }
+    stageName = this.generateTailQueries(1, stageWriter, stageName);
 
     // nest the turtles.
     return this.genereateSQLCombineTurtles(stageWriter, stageName);
+  }
+
+  /**
+   * A nest `P1 -> P2 -> ... -> Pk` whose later stages run as a query of its
+   * first stage's rows (`runsAsTailQuery`). Just before the stage which
+   * aggregates its depth, its rows R are in the stream (its group set), its
+   * own nests already aggregated into them, each with the dimensions K of
+   * every result it is in. `R -> {group_by: K; nest: __tail is P2 -> ...}`
+   * is a query with a nest one stage shorter, compiled as any query is (in
+   * which a tail of more than one stage runs this way in turn). Its rows go
+   * back into the stream in place of R, by `UNION ALL`, K in the dimension
+   * columns, so the stage which aggregates the nest takes its one `__tail`
+   * for each row of the result it is in (`tailColumns`). Everything a later
+   * stage can say is what a nest can say, so it means what it meant.
+   */
+  generateTailQueries(
+    depth: number,
+    stageWriter: StageWriter,
+    stage: string
+  ): string {
+    const d = this.parent.dialect;
+    const q = (name: string) => d.sqlQuoteIdentifier(name);
+    const nests = this.rootResult.selectStructs(
+      [],
+      r =>
+        r.depth === depth &&
+        r.parent !== undefined &&
+        runsAsTailQuery(r.turtleDef, d)
+    );
+    for (const fi of nests) {
+      const n = fi.groupSet;
+      const dims: {column: string; type: AtomicTypeDef}[] = [];
+      for (let r = fi.parent; r !== undefined; r = r.parent) {
+        for (const [name, f] of r.allFields) {
+          if (
+            f instanceof FieldInstanceField &&
+            f.fieldUsage.type === 'result' &&
+            isScalarField(f.f)
+          ) {
+            dims.push({
+              column: q(`${name}__${r.groupSet}`),
+              type: TD.atomicDef(f.f.fieldDef),
+            });
+          }
+        }
+      }
+      const keys = dims.map((dim, i) => mkFieldDef(dim.type, `__k${i}`));
+      const fields = this.getResultStructDef(fi, false).fields;
+      const rows = stageWriter.addStage(
+        `SELECT ${[
+          ...dims.map((dim, i) => `${dim.column} as ${q(keys[i].name)}`),
+          ...fields.map(f => `${q(`${f.name}__${n}`)} as ${q(f.name)}`),
+        ].join(', ')}\nFROM ${stage}\nWHERE group_set=${n}\n`
+      );
+      const [second, ...rest] = fi.turtleDef.pipeline.slice(1);
+      if (!isQuerySegment(second)) {
+        throw new Error('Internal Error: a nest tail which is not a query');
+      }
+      const keyReads = keys.map(k => ({path: [k.name]}));
+      const source: FinalizeSourceDef = {
+        type: 'finalize',
+        name: rows,
+        dialect: d.name,
+        connection: this.parent.connectionName,
+        fields: [...keys, ...fields],
+      };
+      const tail: QuerySegment = {
+        type: 'reduce',
+        isRepeated: second.isRepeated,
+        queryFields: [
+          ...keys.map(k => ({type: 'fieldref' as const, path: [k.name]})),
+          {
+            type: 'turtle',
+            name: '__tail',
+            pipeline: [second, ...rest],
+            ...(fi.turtleDef.tailQuery && {tailQuery: true}),
+          },
+        ],
+        outputStruct: source,
+        refSummary: {
+          fieldUsage: [...(second.refSummary?.fieldUsage ?? []), ...keyReads],
+          givenUsage: second.refSummary?.givenUsage ?? [],
+        },
+        expandedFieldUsage: [...(second.expandedFieldUsage ?? []), ...keyReads],
+        activeJoins: second.activeJoins,
+        expandedUngroupings: (second.expandedUngroupings ?? []).map(u => ({
+          ...u,
+          path: ['__tail', ...u.path],
+        })),
+      };
+      const out = QueryQuery.makeQuery(
+        {type: 'turtle', name: '~tail~', pipeline: [tail]},
+        new QueryStruct(
+          source,
+          undefined,
+          {model: this.parent.getModel()},
+          this.parent.prepareResultOptions
+        ),
+        stageWriter,
+        this.isJoinedSubquery,
+        this.structRefToQueryStruct
+      ).generateSQLFromPipeline(stageWriter);
+      const column = q(`__tail__${n}`);
+      const keyOf = new Map(
+        dims.map((dim, i) => [dim.column, q(keys[i].name)])
+      );
+      const put = this.streamColumns.map(c =>
+        c === 'group_set'
+          ? `${n} as group_set`
+          : `${keyOf.get(c) ?? 'NULL'} as ${c}`
+      );
+      stage = stageWriter.addStage(
+        `SELECT ${[...this.streamColumns, `NULL as ${column}`].join(', ')} FROM ${stage} WHERE group_set<>${n}\n` +
+          `UNION ALL\nSELECT ${[...put, `${q('__tail')} as ${column}`].join(', ')} FROM ${out.lastStageName}\n`
+      );
+      this.streamColumns = [...this.streamColumns, column];
+      this.tailColumns.set(fi, d.sqlAnyValue(n, column));
+    }
+    return stage;
   }
 
   generateSQL(stageWriter: StageWriter): string {

@@ -4,7 +4,7 @@
  */
 
 import type {Dialect} from '../dialect/dialect';
-import type {PipeSegment} from './malloy_types';
+import type {PipeSegment, TurtleDef} from './malloy_types';
 import {isProjectSegment} from './malloy_types';
 
 /**
@@ -50,8 +50,14 @@ export function nestStrategy(
     return {kind: 'unsupported', reason: 'nesting-unsupported'};
   }
   // A stage with another stage after it must be materialized as a nested
-  // pipeline stage, which not every dialect can do inside a view.
-  if (hasSuccessor && !dialect.supportsPipelinesInViews) {
+  // pipeline stage, which not every dialect can do inside a view; a grouped
+  // one can instead run the stages after it as a query of its rows
+  // (`runsAsTailQuery`), which every dialect with nesting can.
+  if (
+    hasSuccessor &&
+    !dialect.supportsPipelinesInViews &&
+    segment.type !== 'reduce'
+  ) {
     return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
   }
   if (isProjectSegment(segment)) {
@@ -66,4 +72,18 @@ export function nestStrategy(
     return {kind: 'project', limit: segment.limit};
   }
   return {kind: 'reduce'};
+}
+
+/**
+ * Whether a nest's later stages run as a query of its first stage's rows
+ * (`QueryQuery.generateTailQueries`) rather than in place: a grouped first
+ * stage with stages after it, where the dialect cannot run them in place.
+ */
+export function runsAsTailQuery(turtle: TurtleDef, dialect: Dialect): boolean {
+  const [first] = turtle.pipeline;
+  return (
+    turtle.pipeline.length > 1 &&
+    first.type === 'reduce' &&
+    (turtle.tailQuery === true || !dialect.supportsPipelinesInViews)
+  );
 }

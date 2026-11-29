@@ -17,6 +17,7 @@ import {
   type SourceDef,
 } from '../../../model/malloy_types';
 import {ErrorFactory} from '../error-factory';
+import {withTailQueries} from './tail-queries';
 import {MalloyElement} from '../types/malloy-element';
 import type {QueryComp} from '../types/query-comp';
 
@@ -30,8 +31,10 @@ export abstract class QueryBase extends MalloyElement {
     const ret: PipeSegment[] = [];
     let stageInput = inputSource;
 
+    const tailQueries = this.inExperiment('nest_tail_queries', true);
     for (const segment of pipeline) {
-      const newSegment = getExpandedSegment(segment, stageInput);
+      const expanded = getExpandedSegment(segment, stageInput);
+      const newSegment = tailQueries ? withTailQueries(expanded) : expanded;
       ret.push(newSegment);
       // Get the output struct for the next stage
       stageInput = newSegment.outputStruct || ErrorFactory.structDef;
