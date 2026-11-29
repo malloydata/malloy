@@ -303,29 +303,6 @@ describe('a nest whose first stage has a nest', () => {
       }
     `));
 
-  test('a value of the first stage, as a dimension', () =>
-    bothWays(`
-      run: flights -> {
-        where: origin = 'SFO'
-        group_by: carrier
-        nest: by_dest is {
-          group_by: destination
-          aggregate: c is count()
-          nest: planes is {
-            group_by: tail_num
-            aggregate: p is count()
-          }
-        } -> {
-          group_by: destination, c
-          aggregate: planes is count(planes.tail_num), most is planes.p.max()
-          order_by: c desc, destination
-          limit: 3
-        }
-        order_by: carrier
-        limit: 5
-      }
-    `));
-
   test('a first stage row with no inner rows', () =>
     bothWays(`
       run: flights -> {

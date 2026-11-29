@@ -454,16 +454,33 @@ explicit column list.
 without `supportsPipelinesInViews` runs a nest `P1 -> P2 -> … -> Pk` whose first
 stage is grouped as a query of its first stage's rows (`runsAsTailQuery`,
 `generateTailQueries`). Just before the stage that aggregates the nest's depth, its
+rows R are in the stream (its group set), its own nests already aggregated into
+them, each with the dimensions K of every result it is in. `R -> {group_by: K;
+nest: __tail is P2 -> … -> Pk}` is a query with a nest one stage shorter, compiled
+as any query is; a tail of more than one stage runs this way in turn. Its rows go
+back into the stream in place of R by `UNION ALL`, K in the dimension columns, and
+the stage that aggregates the nest takes the one `__tail` of each row
+(`tailQuerySQL`, `sqlAnyValue`). Each later stage is the first stage of a nest, so
+`all()`, windows, `limit:` and order in it are per row of K, and it reads P1's nests
+through ordinary array joins with symmetric aggregates. A `select:` stage with
+stages after it, at any position, becomes a `select:`-first nest, which such a
+dialect refuses. `##! experimental.nest_tail_queries` (`TurtleDef.forceTailQuery`)
+forces tail queries on any dialect;
+`test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` checks them against in place.** A dialect
+without `supportsPipelinesInViews` runs a nest `P1 -> P2 -> … -> Pk` whose first
+stage is grouped as a query of its first stage's rows (`runsAsTailQuery`,
+`generateTailQueries`). Just before the stage that aggregates the nest's depth, its
 rows R are in the stream (its group set), its own nests already aggregated into them,
 each with the dimensions K of every result it is in. `R -> {group_by: K; nest:
 __tail is P2 -> … -> Pk}` is a query with a nest one stage shorter, compiled as any
 query is; a tail of more than one stage runs this way in turn. Its rows go back into
 the stream in place of R by `UNION ALL`, K in the dimension columns, and the stage
-that aggregates the nest takes the one `__tail` of each row (`sqlAnyValue`). A later
+that aggregates the nest takes the one `__tail` of each row (`tailQuerySQL`, `sqlAnyValue`). A later
 stage means what it meant because it is a nest: `all()`, windows, `limit:` and order
 are per row of K, and reading P1's nests is an ordinary array join with symmetric
-aggregates. A first stage of `select:` with stages after it still runs only in place.
-`##! experimental.nest_tail_queries` (`TurtleDef.tailQuery`) forces it on any
+aggregates. A `select:` stage with stages after it, at any position, becomes a
+`select:`-first nest, which such a dialect refuses.
+`##! experimental.nest_tail_queries` (`TurtleDef.forceTailQuery`) forces it on any
 dialect; `test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` checks it against
 in place.
 

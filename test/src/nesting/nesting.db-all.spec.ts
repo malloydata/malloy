@@ -755,7 +755,9 @@ describe('nested select', () => {
           }
         `
         )
-      ).rejects.toThrow(/does not support a multi-stage pipeline/);
+      ).rejects.toThrow(
+        /does not support a stage after a 'select:' in a nested query/
+      );
     }
   );
 

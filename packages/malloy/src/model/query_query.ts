@@ -342,9 +342,9 @@ export class QueryQuery extends QueryField {
   // The columns of the last grouped stage, which a tail query's rows are
   // put back among (generateTailQueries).
   private streamColumns: string[] = [];
-  // For each nest whose tail ran as a query, its column in the stage which
-  // aggregates it.
-  private tailColumns = new Map<FieldInstanceResult, string>();
+  // For each nest whose tail ran as a query, the SQL which takes that tail
+  // in the stage which aggregates the nest.
+  private tailQuerySQL = new Map<FieldInstanceResult, string>();
   // circularity breaker, we pass a lambda in to look up struct names, so
   // query_query doesn't have to include query_model because query_model
   // needs to include query_query. don't love this solution
@@ -2615,7 +2615,7 @@ export class QueryQuery extends QueryField {
     // broken SQL for IR that didn't pass through the translator (cached,
     // deserialized, or query-builder IR). Same `nestStrategy` the translator
     // uses, so the two can't disagree.
-    const tail = this.tailColumns.get(resultStruct);
+    const tail = this.tailQuerySQL.get(resultStruct);
     if (tail !== undefined) return tail;
     const pipeline = resultStruct.turtleDef.pipeline;
     const strategy = nestStrategy(
@@ -3238,8 +3238,9 @@ export class QueryQuery extends QueryField {
    * which a tail of more than one stage runs this way in turn). Its rows go
    * back into the stream in place of R, by `UNION ALL`, K in the dimension
    * columns, so the stage which aggregates the nest takes its one `__tail`
-   * for each row of the result it is in (`tailColumns`). Everything a later
-   * stage can say is what a nest can say, so it means what it meant.
+   * for each row of the result it is in (`tailQuerySQL`). Each later stage
+   * is the first stage of a nest, so `all()`, windows, `limit:` and order
+   * in it are per row of K, as they are in place.
    */
   generateTailQueries(
     depth: number,
@@ -3285,6 +3286,16 @@ export class QueryQuery extends QueryField {
         throw new Error('Internal Error: a nest tail which is not a query');
       }
       const keyReads = keys.map(k => ({path: [k.name]}));
+      // The nest's own type, as the result it is in has it.
+      const tailType = this.getResultStructDef(
+        fi.parent,
+        fi.parent === this.rootResult
+      ).fields.find(f => f.name === fi.turtleDef.name);
+      if (tailType === undefined) {
+        throw new Error(
+          `Internal Error: no type for nest '${fi.turtleDef.name}'`
+        );
+      }
       const source: FinalizeSourceDef = {
         type: 'finalize',
         name: rows,
@@ -3301,10 +3312,13 @@ export class QueryQuery extends QueryField {
             type: 'turtle',
             name: '__tail',
             pipeline: [second, ...rest],
-            ...(fi.turtleDef.tailQuery && {tailQuery: true}),
+            ...(fi.turtleDef.forceTailQuery && {forceTailQuery: true}),
           },
         ],
-        outputStruct: source,
+        outputStruct: {
+          ...source,
+          fields: [...keys, {...tailType, name: '__tail'}],
+        },
         refSummary: {
           fieldUsage: [...(second.refSummary?.fieldUsage ?? []), ...keyReads],
           givenUsage: second.refSummary?.givenUsage ?? [],
@@ -3342,7 +3356,7 @@ export class QueryQuery extends QueryField {
           `UNION ALL\nSELECT ${[...put, `${q('__tail')} as ${column}`].join(', ')} FROM ${out.lastStageName}\n`
       );
       this.streamColumns = [...this.streamColumns, column];
-      this.tailColumns.set(fi, d.sqlAnyValue(n, column));
+      this.tailQuerySQL.set(fi, d.sqlAnyValue(n, column));
     }
     return stage;
   }

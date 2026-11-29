@@ -1581,7 +1581,7 @@ export interface TurtleDef extends NamedObject, Pipeline {
    * (`runsAsTailQuery`), where the dialect could run them in place; set by
    * `##! experimental.nest_tail_queries`.
    */
-  tailQuery?: boolean;
+  forceTailQuery?: boolean;
 }
 
 export interface TurtleDefPlusFilters extends TurtleDef, Filtered {}

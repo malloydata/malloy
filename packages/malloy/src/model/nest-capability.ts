@@ -14,7 +14,7 @@ import {isProjectSegment} from './malloy_types';
  */
 export type NestUnsupported =
   | 'nesting-unsupported'
-  | 'nested-multi-stage-unsupported'
+  | 'nested-select-pipeline-unsupported'
   | 'nested-projection-limit-unsupported';
 
 /**
@@ -58,7 +58,7 @@ export function nestStrategy(
     !dialect.supportsPipelinesInViews &&
     segment.type !== 'reduce'
   ) {
-    return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
+    return {kind: 'unsupported', reason: 'nested-select-pipeline-unsupported'};
   }
   if (isProjectSegment(segment)) {
     // A projection applies `limit:` by slicing its aggregated array; some
@@ -84,6 +84,6 @@ export function runsAsTailQuery(turtle: TurtleDef, dialect: Dialect): boolean {
   return (
     turtle.pipeline.length > 1 &&
     first.type === 'reduce' &&
-    (turtle.tailQuery === true || !dialect.supportsPipelinesInViews)
+    (turtle.forceTailQuery === true || !dialect.supportsPipelinesInViews)
   );
 }

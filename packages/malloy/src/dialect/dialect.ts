@@ -362,7 +362,11 @@ export abstract class Dialect {
     );
   }
 
-  // Snowflake can't yet support pipelines in nested views.
+  // Can a nest's later stages run in place, as a correlated subquery over
+  // its first stage's array? Where they can't, a nest whose first stage is
+  // grouped runs them as a query of its first stage's rows
+  // (`runsAsTailQuery`), and a `select:` stage with stages after it is
+  // refused.
   supportsPipelinesInViews = true;
 
   // Can the dialect apply a `limit:` to a nested `select:` (a projection
