@@ -279,6 +279,10 @@ export class PostgresDialect extends PostgresBase {
     return `SELECT JSONB_AGG(${lastStageName}) FROM ${lastStageName}\n`;
   }
 
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return `COALESCE(${arraySQL}, '[]'::JSONB)`;
+  }
+
   sqlCreateFunctionCombineLastStageRecord(lastStageName: string): string {
     return `SELECT TO_JSONB(${lastStageName}) FROM ${lastStageName}\n`;
   }

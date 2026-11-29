@@ -2729,13 +2729,14 @@ export class QueryQuery extends QueryField {
         repeatedResultType !== 'nested'
       );
 
+      const value =
+        repeatedResultType === 'nested'
+          ? this.parent.dialect.sqlArrayOrEmpty(`(${sql})`)
+          : `(${sql})`;
       if (this.parent.dialect.supportUnnestArrayAgg) {
-        ret = `(${sql})`;
+        ret = value;
       } else {
-        outputPipelinedSQL.push({
-          sqlFieldName,
-          pipelineSQL: `(${sql})`,
-        });
+        outputPipelinedSQL.push({sqlFieldName, pipelineSQL: value});
       }
     }
 
@@ -3359,7 +3360,12 @@ export class QueryQuery extends QueryField {
           `UNION ALL\nSELECT ${[...put, `${q('__tail')} as ${column}`].join(', ')} FROM ${out.lastStageName}\n`
       );
       this.streamColumns = [...this.streamColumns, column];
-      this.tailQuerySQL.set(fi, d.sqlAnyValue(n, column));
+      // A parent with no first stage rows has no tail row to take.
+      const tailValue = d.sqlAnyValue(n, column);
+      this.tailQuerySQL.set(
+        fi,
+        tailType.type === 'array' ? d.sqlArrayOrEmpty(tailValue) : tailValue
+      );
     }
     return stage;
   }

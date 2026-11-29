@@ -844,6 +844,45 @@ describe('Nested Source Table', () => {
   });
 });
 
+// A nest which is an array is never null: with no rows it is [], whether it
+// has one stage or several, and whichever stage keeps no rows.
+test.when(testDatabase.dialect.supportsNesting)(
+  'a nest with no rows is an empty array',
+  async () => {
+    const {data} = await runQuery(
+      wrapTestModel(testDatabase, '').model,
+      `
+        run: db.table('malloytest.state_facts') -> {
+          where: popular_name = 'Ava'
+          group_by: popular_name
+          nest: one_stage is { where: state = 'XX'; group_by: state }
+          nest: one_select is { where: state = 'XX'; select: state }
+          nest: empty_first is {
+            where: state = 'XX'
+            group_by: state
+            aggregate: c is count()
+          } -> {
+            group_by: state, c
+          }
+          nest: empty_later is {
+            group_by: state
+            aggregate: c is count()
+          } -> {
+            where: c > 1000
+            group_by: state, c
+          }
+        }
+      `
+    );
+    expect(data[0]).toMatchObject({
+      one_stage: [],
+      one_select: [],
+      empty_first: [],
+      empty_later: [],
+    });
+  }
+);
+
 // A nest whose last stage has no dimensions is one record, however many
 // stages it has.
 test.when(testDatabase.dialect.supportsNesting)(

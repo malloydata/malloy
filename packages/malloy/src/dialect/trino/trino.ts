@@ -244,7 +244,9 @@ export class TrinoDialect extends PostgresBase {
     const filterClause = cond ? ` FILTER (WHERE ${cond})` : '';
     const arrayAgg = `ARRAY_AGG(CAST(ROW(${expressions}) AS ROW(${definitions})) ${orderByClause})${filterClause}`;
     // SLICE(array, start, length) is 1-based; length n keeps the first n.
-    return limit !== undefined ? `SLICE(${arrayAgg}, 1, ${limit})` : arrayAgg;
+    return this.sqlArrayOrEmpty(
+      limit !== undefined ? `SLICE(${arrayAgg}, 1, ${limit})` : arrayAgg
+    );
   }
 
   sqlAnyValueTurtle(groupSet: number, fieldList: DialectFieldList): string {
@@ -403,6 +405,10 @@ ${indent(sql)}
     const definitions = this.buildTypeExpression(fieldList);
     const o = this.sqlCombineLastStageOrderBy(orderBy, fieldList);
     return `SELECT ARRAY_AGG(CAST(ROW(${fields}) as ROW(${definitions}))${o}) FROM ${lastStageName}\n`;
+  }
+
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return `COALESCE(${arraySQL}, ARRAY[])`;
   }
 
   sqlCreateFunctionCombineLastStageRecord(

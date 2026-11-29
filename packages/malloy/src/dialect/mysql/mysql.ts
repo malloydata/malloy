@@ -444,6 +444,10 @@ export class MySQLDialect extends Dialect {
     return `SELECT ARRAY((SELECT AS STRUCT * FROM ${lastStageName}))\n`;
   }
 
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return `COALESCE(${arraySQL}, JSON_ARRAY())`;
+  }
+
   sqlSelectAliasAsStruct(_alias: string, _fieldList: DialectFieldList) {
     return 'MYSQL: Implement this';
     // return `JSON_OBJECT(${physicalFieldNames

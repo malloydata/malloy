@@ -719,8 +719,8 @@ export abstract class Dialect {
   }
 
   /**
-   * An array of records from a correlated subquery, made empty rather than
-   * null where the subquery has no rows.
+   * A nest's array, made empty rather than null where it has no rows: a
+   * nest which is an array is never null.
    */
   sqlArrayOrEmpty(arraySQL: string): string {
     return arraySQL;
