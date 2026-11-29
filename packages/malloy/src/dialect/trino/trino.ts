@@ -168,6 +168,10 @@ export class TrinoDialect extends PostgresBase {
   supportsQualify = true;
   supportsSafeCast = true;
   supportsNesting = true;
+  // Trino can't run a nest's later stages in place when one of them
+  // filters (a correlated subquery with a WHERE), so a multi-stage nest runs
+  // as a tail query (`runsAsTailQuery`).
+  supportsPipelinesInViews = false;
   supportsNestedProjectionLimit = true;
   cantPartitionWindowFunctionsOnExpressions = false;
   orderByClause: OrderByClauseType = 'output_name';
@@ -797,7 +801,6 @@ export class PrestoDialect extends TrinoDialect {
     roundsWideProducts: false,
     resultType: 'DOUBLE',
   };
-  supportsPipelinesInViews = false; // what a drag...
   supportsLeftJoinUnnest = false; // we need to fix this....
 
   sqlGenerateUUID(): string {

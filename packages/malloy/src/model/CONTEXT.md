@@ -471,7 +471,9 @@ on DuckDB.
 
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is
-reached **only** by Trino (`supportsSelectReplace=false`), the group_set remap **only**
+reached only by a nest's later stages run in place on a dialect without
+`supportsSelectReplace`, which no dialect is today (Trino, the one without it, runs
+them as tail queries), the group_set remap **only**
 by Databricks (`hasLateralColumnAliasInSelect`), and the lateral-join-bag `GROUP BY` by
 BigQuery/standardsql and Databricks (`cantPartitionWindowFunctionsOnExpressions`). A
 green duckdb precheck says nothing about them — run `npm run dbtest trino`/
