@@ -5,7 +5,7 @@
 
 import {testDatabase} from '../test_database';
 import '@malloydata/malloy/test/matchers';
-import {wrapTestModel, runQuery} from '@malloydata/malloy/test';
+import {wrapTestModel, mkTestModel, runQuery} from '@malloydata/malloy/test';
 import '../util/db-jest-matchers';
 
 afterAll(() => testDatabase.shutdown());
@@ -976,4 +976,84 @@ test.when(
     expect(b.aircrafts).toBeLessThanOrEqual(baseMax3.aircrafts);
     baseMax3 = b;
   }
+});
+
+describe('measures in a nest which has its own nest', () => {
+  // Each group set's measures are read back in a later stage. A measure such
+  // as `count() ?? 99` is not NULL in the rows of other group sets, so it has
+  // to be read from the rows of its own group set.
+  const tm = mkTestModel(testDatabase, {
+    t: [
+      {k: 1, g: 'g1', a: 'x', b: 'p'},
+      {k: 2, g: 'g1', a: 'y', b: 'p'},
+      {k: 3, g: 'g1', a: 'x', b: 'q'},
+      {k: 4, g: 'g2', a: 'y', b: 'q'},
+    ],
+  });
+
+  test('a measure which is not NULL for an empty group', async () => {
+    const {data} = await runQuery(
+      tm.model,
+      `run: t -> {
+        group_by: g
+        nest: n1 is {
+          group_by: b
+          aggregate: na is count() ?? 99, nb is count()
+          nest: nn is { group_by: a; aggregate: c is count() }
+          order_by: b
+        }
+        order_by: g
+      }`
+    );
+    expect(
+      data.map(row => ({
+        g: row['g'],
+        n1: (row['n1'] as Record<string, unknown>[]).map(n => ({
+          b: n['b'],
+          na: n['na'],
+          nb: n['nb'],
+        })),
+      }))
+    ).toEqual([
+      {
+        g: 'g1',
+        n1: [
+          {b: 'p', na: 2, nb: 2},
+          {b: 'q', na: 1, nb: 1},
+        ],
+      },
+      {g: 'g2', n1: [{b: 'q', na: 1, nb: 1}]},
+    ]);
+  });
+
+  test('a measure two nests deep', async () => {
+    const {data} = await runQuery(
+      tm.model,
+      `run: t -> {
+        group_by: g
+        nest: n1 is {
+          group_by: b
+          nest: n2 is {
+            group_by: a
+            aggregate: na is count() ?? 99, nb is count()
+            nest: n3 is { group_by: k }
+            order_by: a
+          }
+          order_by: b
+        }
+        order_by: g
+      }`
+    );
+    const pairs = data.flatMap(row =>
+      (row['n1'] as Record<string, unknown>[]).flatMap(n1 =>
+        (n1['n2'] as Record<string, unknown>[]).map(n2 => [n2['na'], n2['nb']])
+      )
+    );
+    expect(pairs).toEqual([
+      [1, 1],
+      [1, 1],
+      [1, 1],
+      [1, 1],
+    ]);
+  });
 });
