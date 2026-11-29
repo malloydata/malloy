@@ -252,8 +252,14 @@ describe('limits', () => {
     expect(data[1]).toHaveProperty('values.0.weight', 24);
   });
 
+  // Where the dialect cannot run a nest's later stages in place, a last
+  // stage of `select:` with a `limit:` runs as a nested select: with a
+  // limit, which needs supportsNestedProjectionLimit (not MySQL).
   test.when(
-    testDatabase.dialect.supportsNesting && testDatabase.name !== 'trino'
+    testDatabase.dialect.supportsNesting &&
+      (testDatabase.dialect.supportsPipelinesInViews ||
+        testDatabase.dialect.supportsNestedProjectionLimit) &&
+      testDatabase.name !== 'trino'
   )('limit select - nested pipeline', async () => {
     const {data} = await runQuery(
       havinglimitTestModel,
