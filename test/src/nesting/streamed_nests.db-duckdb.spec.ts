@@ -287,6 +287,74 @@ describe('a nest run per row of the nest it is in', () => {
     `));
 });
 
+describe('a nest whose first stage has a nest', () => {
+  test('the histogram pattern', () =>
+    bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: hist is {
+          aggregate: bin_size is (max(distance) - min(distance)) / 10
+          nest: data is {
+            group_by: v is distance
+            aggregate: row_count is count()
+          }
+        } -> {
+          group_by: bin is floor(data.v / nullif(bin_size, 0))
+          aggregate: flight_count is data.row_count.sum()
+          order_by: bin
+        }
+        order_by: carrier
+      }
+    `));
+
+  test('a value of the first stage, as a dimension', () =>
+    bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: by_dest is {
+          group_by: destination
+          aggregate: c is count()
+          nest: planes is {
+            group_by: tail_num
+            aggregate: p is count()
+          }
+        } -> {
+          group_by: destination, c
+          aggregate: planes is count(planes.tail_num), most is planes.p.max()
+          order_by: c desc, destination
+          limit: 3
+        }
+        order_by: carrier
+        limit: 5
+      }
+    `));
+
+  test('a first stage row with no inner rows', () =>
+    bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: by_dest is {
+          group_by: destination
+          nest: late is {
+            where: dep_delay > 300
+            group_by: tail_num
+            aggregate: p is count()
+          }
+        } -> {
+          group_by: destination
+          aggregate: late_planes is late.count(), late_flights is late.p.sum()
+          order_by: destination
+          limit: 4
+        }
+        order_by: carrier
+        limit: 5
+      }
+    `));
+});
+
 test('a nest whose last stage has only aggregates is one record', async () => {
   // Run only streamed: in place, this shape does not yet run.
   const streamed = await runQuery(

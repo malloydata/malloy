@@ -453,12 +453,11 @@ explicit column list.
 **Streamed nests — `TurtleDef.streamedNest`.** Where a dialect cannot run a
 nest's later stages in place (`supportsPipelinesInViews` false: Presto, MySQL,
 Snowflake, Databricks), a multi-stage nest which `isStreamableNest` allows (its
-first stage grouped, with no nest of its own, and no `limit:` between its first
+first stage grouped, at most one nest in it, and no `limit:` between its first
 and last stages) never becomes an array between stages. Its first stage's rows
 are already rows of the query (its `group_set`), each carrying the dimensions of
-every result it is nested in, so `generateStreamedNests` runs the later stages on
-them just before the stage which folds that depth into the one above
-(`generateSQLDepthN`, or the combine stage for depth 1):
+every result it is nested in. Right after stage 0, before any depth is folded,
+`generateStreamedNests` runs the later stages of every such nest, deepest first:
 
 1. the rows selected out, `WHERE group_set=N`, with the dimensions as `__k0`, ...;
 2. the later stages grouped by those keys as well (`keyedLaterStages` in
@@ -468,15 +467,32 @@ them just before the stage which folds that depth into the one above
 4. the last stage's rows put back with `UNION ALL` in place of the first stage's,
    as `__s<N>_<field>` columns, the keys back in the dimension columns.
 
-The folding stage aggregates them into the nest's array as for a one-stage nest
-(`streamedNestSQL`). `streamColumns` tracks the columns of the last grouped stage,
-which both halves of the `UNION ALL` list. One scan, no join, no correlated
-subquery. The translator marks such nests (`withStreamedNests`, from
-`QueryBase.expandRefUsage`) and stops refusing them (`nest.ts`);
-`##! experimental.streamed_nests` marks them on any dialect, which is how
-`test/src/nesting/streamed_nests.db-duckdb.spec.ts` checks them against the
-in-place path on DuckDB. An empty streamed nest is `[]`, as a one-stage nest's
-is; in place it is NULL.
+The stage which folds the nest's depth (`generateSQLDepthN`, or the combine
+stage for depth 1) aggregates them into the nest's array as for a one-stage
+nest (`streamedNestSQL`); the depth stages before it carry the `__s` columns
+through as dimensions (`streamedColumns`). `streamColumns` tracks the columns of
+the stream, which both halves of each `UNION ALL` list.
+
+A first stage with a nest of its own (the histogram pattern: `aggregate:
+bin_size …; nest: data is {group_by: v …}` then `group_by: … data.v / bin_size`)
+streams when that nest is a leaf (`isLeafNest`; it may itself be streamed, which
+deepest-first puts first) and the second stage reads it only through its fields,
+with every aggregate either through it or idempotent (`readsOnlyThrough`: no
+`count()` of first stage rows, no `sum` of a first stage value). The second
+stage then reads the inner nest's rows in the stream, not an array: a window
+over the first stage row's dimensions copies its values onto each inner row
+(`MAX(CASE WHEN group_set=N …) OVER (PARTITION BY …)`), a first stage row with no
+inner rows is kept as one padding row, and `flattenNestReads` rewrites
+`data.v` to the flat column `__data_v` and `data.count()` to `sum(__data_row)`.
+The inner nest's rows are consumed, so its depth is not folded at all
+(`streamedAway`, `allStreamedAway`).
+
+One scan, no join, no correlated subquery. The translator marks such nests
+(`withStreamedNests`, from `QueryBase.expandRefUsage`) and stops refusing them
+(`nest.ts`); `##! experimental.streamed_nests` marks them on any dialect, which
+is how `test/src/nesting/streamed_nests.db-duckdb.spec.ts` checks them against
+the in-place path on DuckDB. An empty streamed nest is `[]`, as a one-stage
+nest's is; in place it is NULL.
 
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is

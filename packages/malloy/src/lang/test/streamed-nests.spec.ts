@@ -73,6 +73,64 @@ describe('streamed nests', () => {
     expect(n.streamedNest).toBeUndefined();
   });
 
+  describe('with a nest in its first stage', () => {
+    function streamsWith(second: string): boolean | undefined {
+      const m = model`
+        ##! experimental.streamed_nests
+        run: a -> {
+          group_by: astr
+          nest: n is {
+            aggregate: top is max(ai)
+            nest: d is { group_by: ai; aggregate: c is count() }
+          } -> { ${second} }
+        }
+      `;
+      expect(m).toTranslate();
+      return nests(m)[0].streamedNest;
+    }
+
+    test('read through the nest', () => {
+      expect(
+        streamsWith('group_by: b is d.ai / top; aggregate: t is d.c.sum()')
+      ).toBe(true);
+    });
+
+    test('an aggregate of the first stage which repeats is idempotent', () => {
+      expect(streamsWith('aggregate: m is top.max(), t is d.c.sum()')).toBe(
+        true
+      );
+    });
+
+    test('not a count of the first stage rows', () => {
+      expect(
+        streamsWith('aggregate: rows is count(), t is d.c.sum()')
+      ).toBeUndefined();
+    });
+
+    test('not a sum of a value of the first stage', () => {
+      expect(streamsWith('aggregate: s is top.sum()')).toBeUndefined();
+    });
+
+    test('not the nest itself', () => {
+      expect(streamsWith('select: d')).toBeUndefined();
+    });
+
+    test('not two nests', () => {
+      const m = model`
+        ##! experimental.streamed_nests
+        run: a -> {
+          group_by: astr
+          nest: n is {
+            nest: d is { group_by: ai }
+            nest: e is { group_by: ad }
+          } -> { aggregate: t is count(d.ai) }
+        }
+      `;
+      expect(m).toTranslate();
+      expect(nests(m)[0].streamedNest).toBeUndefined();
+    });
+  });
+
   test('not without the experiment, on a dialect which can nest pipelines', () => {
     const m = model`
       run: a -> {

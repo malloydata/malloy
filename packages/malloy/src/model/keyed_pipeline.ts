@@ -7,6 +7,7 @@ import type {
   AggregateUngrouping,
   AtomicTypeDef,
   Expr,
+  FieldUsage,
   OrderBy,
   PipeSegment,
   QueryFieldDef,
@@ -139,6 +140,93 @@ function keyedUngrouping(
 ): AggregateUngrouping {
   if (u.exclude) return u;
   return {...u, refFields: [...(u.refFields ?? []), ...keyNames]};
+}
+
+/**
+ * The names of the columns an inner nest's rows have in the rows a
+ * streamed nest's second stage reads (`flattenNestReads`).
+ */
+export function flatNestColumn(nest: string, field: string): string {
+  return `__${nest}_${field}`;
+}
+
+export function nestRowColumn(nest: string): string {
+  return `__${nest}_row`;
+}
+
+/**
+ * The second stage of a streamed nest whose first stage has the nest
+ * `nest`, rewritten to read that nest's rows, in the place of its array, as
+ * rows of its input: each inner row is a row, with the first stage's
+ * values, and a first stage row with no inner rows is one row whose inner
+ * fields are NULL and whose `nestRowColumn` is NULL.
+ *
+ * `nest.f` reads the column `flatNestColumn(nest, f)`; an aggregate through
+ * the nest is an aggregate of the rows, and its count is the sum of
+ * `nestRowColumn`, which is 1 on an inner row, so a row with none counts 0.
+ * `isStreamableNest` has made sure every other aggregate is one a row
+ * counted more than once does not change.
+ */
+export function flattenNestReads(
+  stage: QuerySegment,
+  nest: string,
+  fieldType: (field: string) => AtomicTypeDef
+): QuerySegment {
+  const flat = (path: string[]) =>
+    path[0] === nest && path.length > 1
+      ? [flatNestColumn(nest, path[1]), ...path.slice(2)]
+      : path;
+  const rewrite = (e: Expr): Expr => {
+    let ret = mapKids(e, rewrite);
+    if (ret.node === 'field') {
+      ret = {...ret, path: flat(ret.path)};
+    } else if (
+      (ret.node === 'aggregate' || ret.node === 'function_call') &&
+      ret.structPath?.[0] === nest
+    ) {
+      const {structPath: _structPath, ...rest} = ret;
+      ret = rest as Expr;
+      if (ret.node === 'aggregate' && ret.function === 'count') {
+        ret = {
+          node: 'aggregate',
+          function: 'sum',
+          e: {node: 'field', path: [nestRowColumn(nest)]},
+        };
+      }
+    }
+    return ret;
+  };
+  const queryFields: QueryFieldDef[] = stage.queryFields.map(f => {
+    if (f.type === 'fieldref') {
+      if (f.path[0] !== nest) return f;
+      // A dimension of the nest: the same output name, from its column.
+      const name = f.path[f.path.length - 1];
+      return {
+        ...mkFieldDef(fieldType(f.path[1]), name),
+        e: {node: 'field', path: flat(f.path)},
+        expressionType: 'scalar',
+      } as QueryFieldDef;
+    }
+    if (f.type === 'turtle' || !hasExpression(f)) return f;
+    return {...f, e: rewrite(f.e)} as QueryFieldDef;
+  });
+  const usage = (u: FieldUsage | undefined): FieldUsage => [
+    ...(u ?? [])
+      .filter(e => !(e.path[0] === nest && e.path.length === 1))
+      .map(e => ({...e, path: flat(e.path)})),
+    {path: [nestRowColumn(nest)]},
+  ];
+  return {
+    ...stage,
+    queryFields,
+    filterList: stage.filterList?.map(c => ({...c, e: rewrite(c.e)})),
+    refSummary: {
+      fieldUsage: usage(stage.refSummary?.fieldUsage),
+      givenUsage: stage.refSummary?.givenUsage ?? [],
+    },
+    expandedFieldUsage: usage(stage.expandedFieldUsage),
+    activeJoins: stage.activeJoins?.filter(j => j.path[0] !== nest),
+  };
 }
 
 /**
