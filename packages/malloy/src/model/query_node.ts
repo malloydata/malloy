@@ -802,6 +802,7 @@ export class QueryStruct {
       pipeline,
       annotations,
       location: turtleDef.location,
+      ...(turtleDef.streamedNest && {streamedNest: true}),
     };
     return flatTurtleDef;
   }

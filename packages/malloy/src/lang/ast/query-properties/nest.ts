@@ -4,7 +4,7 @@
  */
 
 import * as model from '../../../model/malloy_types';
-import {nestStrategy} from '../../../model/nest-capability';
+import {isStreamableNest, nestStrategy} from '../../../model/nest-capability';
 import type {FieldSpace} from '../types/field-space';
 import {detectAndRemovePartialStages} from '../query-utils';
 import {ViewFieldDeclaration} from '../source-properties/view-field-declaration';
@@ -51,11 +51,16 @@ export class NestFieldDeclaration
       // translator holds the whole pipeline, so it asks every stage.
       const dialect = fs.dialectObj();
       if (dialect) {
+        // A nest which can run its later stages on its first stage's rows
+        // does, where the dialect cannot run them in place
+        // (`withStreamedNests`).
+        const streamed = isStreamableNest(checkedPipeline);
         for (let i = 0; i < checkedPipeline.length; i++) {
           const strategy = nestStrategy(
             checkedPipeline[i],
             dialect,
-            i < checkedPipeline.length - 1
+            i < checkedPipeline.length - 1,
+            streamed
           );
           if (strategy.kind === 'unsupported') {
             this.logError(strategy.reason, {dialect: dialect.name});

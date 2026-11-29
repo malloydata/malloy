@@ -12,6 +12,7 @@ import type {
 } from '../dialect';
 import {exprToSQL} from './expression_compiler';
 import type {
+  AtomicTypeDef,
   DocumentLocation,
   Expr,
   FilterCondition,
@@ -57,6 +58,9 @@ import {
   isBaseTable,
   expressionIsAnalytic,
   isTemporalType,
+  expressionIsAggregate,
+  isJoined,
+  mkFieldDef,
   fieldUsageFrom,
 } from './malloy_types';
 import {
@@ -91,10 +95,58 @@ import type * as Malloy from '@malloydata/malloy-interfaces';
 import type {CompileQueryCallback} from './sql_compiled';
 import {getCompiledSQL, persistedTableFor} from './sql_compiled';
 import {MalloyCompileError} from './malloy_compile_error';
-import {nestStrategy} from './nest-capability';
+import {isStreamableNest, nestStrategy} from './nest-capability';
+import type {PipelineKey} from './keyed_pipeline';
+import {keyedLaterStages} from './keyed_pipeline';
 
 function pathToCol(path: string[]): string {
   return path.map(el => encodeURIComponent(el)).join('/');
+}
+
+/** Whether a stage has a field which is not an aggregate. */
+function lastHasDimensions(stage: QuerySegment): boolean {
+  return stage.queryFields.some(
+    f =>
+      f.type === 'fieldref' ||
+      (f.type !== 'turtle' && !expressionIsAggregate(f.expressionType))
+  );
+}
+
+/**
+ * The order of a streamed nest's last stage, by its output fields: its own
+ * `order_by:`, or the default a nest gets (`calculateDefaultOrderBy`): the
+ * first time or aggregate descending, else the first field ascending.
+ */
+function streamedOrdering(
+  stage: QuerySegment,
+  outFields: FieldDef[]
+): {name: string; dir: 'asc' | 'desc'}[] {
+  if (stage.orderBy) {
+    return stage.orderBy.flatMap(o => {
+      const f =
+        typeof o.field === 'number'
+          ? outFields[o.field - 1]
+          : outFields.find(f => f.name === o.field);
+      return f === undefined ? [] : [{name: f.name, dir: o.dir ?? 'asc'}];
+    });
+  }
+  let first: string | undefined;
+  for (let i = 0; i < stage.queryFields.length; i++) {
+    const qf = stage.queryFields[i];
+    const out = outFields[i];
+    if (out === undefined || qf.type === 'turtle' || isJoined(out)) continue;
+    if (qf.type !== 'fieldref' && expressionIsAnalytic(qf.expressionType)) {
+      continue;
+    }
+    first ??= out.name;
+    if (
+      isTemporalType(out.type) ||
+      (qf.type !== 'fieldref' && expressionIsAggregate(qf.expressionType))
+    ) {
+      return [{name: out.name, dir: 'desc'}];
+    }
+  }
+  return first === undefined ? [] : [{name: first, dir: 'asc'}];
 }
 
 /**
@@ -336,6 +388,11 @@ export class QueryQuery extends QueryField {
   private arrayPlacements: Map<JoinInstance, ArrayPlacement> | undefined;
   resultStage: string | undefined;
   stageWriter: StageWriter | undefined;
+  // The columns of the last grouped stage, stage 0 or a depth stage, which
+  // the stage after it reads (generateStreamedNests).
+  private streamColumns: string[] | undefined;
+  // For each streamed nest, its column in the stage which aggregates it.
+  private streamedNestSQL = new Map<FieldInstanceResult, string>();
   isJoinedSubquery: boolean; // this query is a joined subquery.
   // circularity breaker, we pass a lambda in to look up struct names, so
   // query_query doesn't have to include query_model because query_model
@@ -1817,6 +1874,188 @@ export class QueryQuery extends QueryField {
     return true;
   }
 
+  /**
+   * The nests at `depth` whose later stages run on their first stage's rows
+   * (`TurtleDef.streamedNest`), before the stage which aggregates that depth
+   * into the depth above it (`generateSQLDepthN`, or the combine stage for
+   * depth 1). A nest's first stage rows are the rows of its group set, each
+   * with the dimensions of every result it is nested in; its later stages
+   * run on them grouped by those dimensions as well (`keyedLaterStages`),
+   * its last stage's `limit:` is applied per row of the result it is in, and
+   * its last stage's rows take the place of its first stage's in the stage
+   * that aggregates them, by `UNION ALL`. That stage aggregates them into
+   * the nest's array as it does a one-stage nest's (`streamedNestSQL`).
+   * Nothing is joined, and the source is read once.
+   *
+   * Only a nest `isStreamableNest` allows: one whose first stage is grouped
+   * and has no nest of its own, with no `limit:` between its first and last
+   * stages. Any other nest runs in place.
+   *
+   * Returns the stage which aggregates `depth` is to read.
+   */
+  generateStreamedNests(
+    stageWriter: StageWriter,
+    lastGroupedStage: string,
+    depth: number
+  ): string {
+    const d = this.parent.dialect;
+    const q = (name: string) => d.sqlQuoteIdentifier(name);
+    const candidates: FieldInstanceResult[] = [];
+    const collect = (result: FieldInstanceResult) => {
+      for (const fi of result.structs()) {
+        if (
+          fi.depth === depth &&
+          fi.turtleDef.streamedNest === true &&
+          isStreamableNest(fi.turtleDef.pipeline) &&
+          fi.structs().length === 0
+        ) {
+          candidates.push(fi);
+        } else if (fi.depth < depth) {
+          collect(fi);
+        }
+      }
+    };
+    collect(this.rootResult);
+    if (candidates.length === 0 || this.streamColumns === undefined) {
+      return lastGroupedStage;
+    }
+    let columns = this.streamColumns;
+    let stage = lastGroupedStage;
+    for (const fi of candidates) {
+      // The dimensions of every result the nest is in, which its rows carry.
+      const dims: {column: string; type: AtomicTypeDef}[] = [];
+      for (
+        let result = fi.parent;
+        result !== undefined;
+        result = result.parent
+      ) {
+        for (const [name, f] of result.allFields) {
+          if (
+            f instanceof FieldInstanceField &&
+            f.fieldUsage.type === 'result' &&
+            isScalarField(f.f)
+          ) {
+            dims.push({
+              column: q(`${name}__${result.groupSet}`),
+              type: TD.atomicDef(f.f.fieldDef),
+            });
+          }
+        }
+      }
+      const keys: PipelineKey[] = dims.map((dim, i) => ({
+        name: `__k${i}`,
+        type: dim.type,
+      }));
+      const keyNames = new Set(keys.map(k => k.name));
+      const pipeline = fi.turtleDef.pipeline;
+      const later = keyedLaterStages(pipeline.slice(1), keys);
+      const last = pipeline[pipeline.length - 1];
+      if ('problem' in later || !isQuerySegment(last)) {
+        continue;
+      }
+      const n = fi.groupSet;
+      // The nest's first stage rows, as rows of their own.
+      const firstStage = this.getResultStructDef(fi, false);
+      const rows = stageWriter.addStage(
+        `SELECT\n${indent(
+          [
+            ...dims.map((dim, i) => `${dim.column} as ${q(`__k${i}`)}`),
+            ...firstStage.fields.map(
+              f => `${q(`${f.name}__${n}`)} as ${q(f.name)}`
+            ),
+          ].join(',\n')
+        )}\nFROM ${stage}\nWHERE group_set=${n}\n`
+      );
+      const rowsStruct: FinalizeSourceDef = {
+        type: 'finalize',
+        name: rows,
+        dialect: d.name,
+        connection: this.parent.connectionName,
+        fields: [
+          ...keys.map(k => mkFieldDef(k.type, k.name)),
+          ...firstStage.fields,
+        ],
+      };
+      const laterQuery = QueryQuery.makeQuery(
+        {type: 'turtle', name: '~streamed_nest~', pipeline: later.pipeline},
+        new QueryStruct(
+          rowsStruct,
+          undefined,
+          {model: this.parent.getModel()},
+          this.parent.prepareResultOptions
+        ),
+        stageWriter,
+        this.isJoinedSubquery,
+        this.structRefToQueryStruct
+      );
+      const out = laterQuery.generateSQLFromPipeline(stageWriter);
+      const outFields = out.outputStruct.fields.filter(
+        f => !keyNames.has(f.name)
+      );
+      const ordering = streamedOrdering(last, outFields);
+      let lastRows = out.lastStageName;
+      if (last.limit !== undefined) {
+        const over = [
+          keys.length > 0
+            ? `PARTITION BY ${keys.map(k => q(k.name)).join(', ')}`
+            : '',
+          ordering.length > 0
+            ? `ORDER BY ${ordering.map(o => `${q(o.name)} ${o.dir}`).join(', ')}`
+            : '',
+        ].join(' ');
+        const numbered = stageWriter.addStage(
+          `SELECT *, ROW_NUMBER() OVER (${over}) as __streamed_row FROM ${lastRows}`
+        );
+        lastRows = stageWriter.addStage(
+          `SELECT * FROM ${numbered} WHERE __streamed_row <= ${last.limit}`
+        );
+      }
+      // The last stage's rows, in place of the first stage's.
+      const own = outFields.map(f => ({
+        field: f,
+        column: q(`__s${n}_${f.name}`),
+      }));
+      const dimColumns = new Map(dims.map((dim, i) => [dim.column, i]));
+      const keep = [...columns, ...own.map(o => `NULL as ${o.column}`)];
+      const put = [
+        ...columns.map(c => {
+          if (c === 'group_set') return `${n} as group_set`;
+          const i = dimColumns.get(c);
+          return i === undefined ? `NULL as ${c}` : `${q(`__k${i}`)} as ${c}`;
+        }),
+        ...own.map(o => `${q(o.field.name)} as ${o.column}`),
+      ];
+      stage = stageWriter.addStage(
+        `SELECT ${keep.join(', ')} FROM ${stage} WHERE group_set <> ${n}\n` +
+          `UNION ALL\nSELECT ${put.join(', ')} FROM ${lastRows}`
+      );
+      columns = [...columns, ...own.map(o => o.column)];
+      // The nest's column in the stage which aggregates it.
+      const fieldList: DialectFieldList = own.map(o => ({
+        typeDef: TD.atomicDef(o.field),
+        sqlExpression: o.column,
+        rawName: o.field.name,
+      }));
+      const orderBy: CompiledOrderBy[] = ordering.map(o => ({
+        field: q(`__s${n}_${o.name}`),
+        structField: q(o.name),
+        dir: o.dir,
+      }));
+      this.streamedNestSQL.set(
+        fi,
+        lastHasDimensions(last)
+          ? d.sqlAggregateTurtle(
+              n,
+              fieldList,
+              orderBy.length > 0 ? orderBy : undefined
+            )
+          : d.sqlAnyValueTurtle(n, fieldList)
+      );
+    }
+    this.streamColumns = columns;
+    return stage;
+  }
+
   // This probably should be generated in a dialect independat way.
   //  but for now, it is just googleSQL.
   generatePipelinedStages(
@@ -2228,6 +2467,7 @@ export class QueryQuery extends QueryField {
       outputPipelinedSQL: [],
     };
     this.generateStage0Fields(this.rootResult, f, stageWriter);
+    this.streamColumns = f.columns.map(c => c.name);
 
     if (this.firstSegment.type === 'project') {
       throw new MalloyCompileError(
@@ -2302,12 +2542,14 @@ export class QueryQuery extends QueryField {
         if (fi.depth > depth) {
           // ignore it, we've already dealt with it.
         } else if (fi.depth === depth) {
-          const s = this.generateTurtleSQL(
-            fi,
-            stageWriter,
-            sqlFieldName,
-            output.outputPipelinedSQL
-          );
+          const s =
+            this.streamedNestSQL.get(fi) ??
+            this.generateTurtleSQL(
+              fi,
+              stageWriter,
+              sqlFieldName,
+              output.outputPipelinedSQL
+            );
           output.groupsAggregated.push({
             fromGroup: fi.groupSet,
             toGroup: resultSet.groupSet,
@@ -2410,14 +2652,20 @@ export class QueryQuery extends QueryField {
       stageWriter,
       f.columns
     );
+    this.streamColumns = f.columns.map(c => c.name);
 
     return this.resultStage;
   }
 
   genereateSQLCombineTurtles(
     stageWriter: StageWriter,
-    stage0Name: string
+    lastGroupedStage: string
   ): string {
+    const stage0Name = this.generateStreamedNests(
+      stageWriter,
+      lastGroupedStage,
+      1
+    );
     const limit =
       !isRawSegment(this.firstSegment) && this.firstSegment.limit
         ? this.firstSegment.limit
@@ -2459,7 +2707,12 @@ export class QueryQuery extends QueryField {
           }
         }
       } else if (fi instanceof FieldInstanceResult) {
-        if (fi.firstSegment.type === 'reduce') {
+        const streamedSQL = this.streamedNestSQL.get(fi);
+        if (streamedSQL !== undefined) {
+          columns.push(
+            aliasedColumn(streamedSQL, sqlName, {isDimension: false})
+          );
+        } else if (fi.firstSegment.type === 'reduce') {
           columns.push(
             aliasedColumn(
               this.generateTurtleSQL(
@@ -3205,6 +3458,7 @@ export class QueryQuery extends QueryField {
     if (this.maxDepth > 1) {
       let i = this.maxDepth;
       while (i > 1) {
+        stageName = this.generateStreamedNests(stageWriter, stageName, i);
         stageName = this.generateSQLDepthN(i, stageWriter, stageName);
         i--;
       }

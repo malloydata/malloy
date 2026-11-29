@@ -1576,6 +1576,16 @@ export interface TurtleDef extends NamedObject, Pipeline {
   accessModifier?: NonDefaultAccessModifierLabel | undefined;
   refSummary?: RefSummary;
   requiredGroupBys?: string[][];
+  /**
+   * A nest of more than one stage whose later stages run on its first
+   * stage's rows, before they are aggregated into its array, grouped by the
+   * dimensions of every result it is nested in, as stages of the query it
+   * is in (`QueryQuery.generateStreamedNests`). The translator sets it on a
+   * nest which can run this way (`isStreamableNest`) where the dialect
+   * cannot run a nest's later stages in place, or under
+   * `##! experimental.streamed_nests`.
+   */
+  streamedNest?: boolean;
 }
 
 export interface TurtleDefPlusFilters extends TurtleDef, Filtered {}

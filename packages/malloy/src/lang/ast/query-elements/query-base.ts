@@ -17,6 +17,9 @@ import {
   type SourceDef,
 } from '../../../model/malloy_types';
 import {ErrorFactory} from '../error-factory';
+import {getDialect} from '../../../dialect/dialect_map';
+import {isStreamableNest} from '../../../model/nest-capability';
+import {withStreamedNests} from './streamed-nests';
 import {MalloyElement} from '../types/malloy-element';
 import type {QueryComp} from '../types/query-comp';
 
@@ -30,8 +33,24 @@ export abstract class QueryBase extends MalloyElement {
     const ret: PipeSegment[] = [];
     let stageInput = inputSource;
 
+    // A nest of more than one stage runs its later stages on its first
+    // stage's rows where the dialect cannot run them in place, or wherever
+    // the experiment asks for it.
+    const streamAll = this.inExperiment('streamed_nests', true);
+    const streamed = (pipeline: PipeSegment[]) => {
+      if (!isStreamableNest(pipeline)) return false;
+      if (streamAll) return true;
+      try {
+        return !getDialect(stageInput.dialect).supportsPipelinesInViews;
+      } catch {
+        return false;
+      }
+    };
     for (const segment of pipeline) {
-      const newSegment = getExpandedSegment(segment, stageInput);
+      const newSegment = withStreamedNests(
+        getExpandedSegment(segment, stageInput),
+        streamed
+      );
       ret.push(newSegment);
       // Get the output struct for the next stage
       stageInput = newSegment.outputStruct || ErrorFactory.structDef;

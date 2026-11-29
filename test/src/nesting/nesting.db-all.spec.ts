@@ -253,9 +253,7 @@ describe('limits', () => {
   });
 
   test.when(
-    testDatabase.dialect.supportsNesting &&
-      testDatabase.dialect.supportsPipelinesInViews &&
-      testDatabase.name !== 'trino'
+    testDatabase.dialect.supportsNesting && testDatabase.name !== 'trino'
   )('limit select - nested pipeline', async () => {
     const {data} = await runQuery(
       havinglimitTestModel,
@@ -384,7 +382,7 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
-test.when(testDatabase.dialect.supportsPipelinesInViews)(
+test.when(testDatabase.dialect.supportsNesting)(
   'pipelined nest is in the order its last stage asked for',
   async () => {
     await expect(`
@@ -401,7 +399,7 @@ test.when(testDatabase.dialect.supportsPipelinesInViews)(
   }
 );
 
-test.when(testDatabase.dialect.supportsPipelinesInViews)(
+test.when(testDatabase.dialect.supportsNesting)(
   'pipelined nest orders by a name which needs quoting',
   async () => {
     await expect(`
@@ -433,7 +431,7 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
-test.when(testDatabase.dialect.supportsPipelinesInViews)(
+test.when(testDatabase.dialect.supportsNesting)(
   'pipelined nest orders by an output field number',
   async () => {
     await expect(`
@@ -450,7 +448,7 @@ test.when(testDatabase.dialect.supportsPipelinesInViews)(
   }
 );
 
-test.when(testDatabase.dialect.supportsPipelinesInViews)(
+test.when(testDatabase.dialect.supportsNesting)(
   'pipelined nest ending in select orders by an output field number',
   async () => {
     await expect(`
@@ -467,7 +465,7 @@ test.when(testDatabase.dialect.supportsPipelinesInViews)(
   }
 );
 
-test.when(testDatabase.dialect.supportsPipelinesInViews)(
+test.when(testDatabase.dialect.supportsNesting)(
   'pipelined nest with no order_by is largest first',
   async () => {
     await expect(`
@@ -567,7 +565,9 @@ test.when(testDatabase.dialect.supportsNesting)(
 // []), `limit:` (used to reference a column swallowed into the aggregate),
 // `where:`, and the multi-stage case. `limit:` on a projection nest is a
 // dialect capability (`supportsNestedProjectionLimit`); a multi-stage nest
-// needs `supportsPipelinesInViews`. The matchers print the generated SQL on
+// whose first stage is a projection needs `supportsPipelinesInViews`, and
+// one whose first stage is grouped runs anywhere nests do. The matchers
+// print the generated SQL on
 // failure, which is how cross-dialect issues get diagnosed.
 const tm = wrapTestModel(testDatabase, '');
 const table = "db.table('malloytest.state_facts')";
@@ -715,7 +715,7 @@ describe('nested select', () => {
       }
     `;
 
-  test.when(testDatabase.dialect.supportsPipelinesInViews)(
+  test.when(testDatabase.dialect.supportsNesting)(
     'multi-stage nest works',
     async () => {
       await expect(multiStageQuery).toMatchRows(tm, [
@@ -729,14 +729,26 @@ describe('nested select', () => {
     }
   );
 
-  test.when(!testDatabase.dialect.supportsPipelinesInViews)(
-    'multi-stage nest is rejected at compile time',
-    async () => {
-      await expect(runQuery(tm.model, multiStageQuery)).rejects.toThrow(
-        /does not support a multi-stage pipeline/
-      );
-    }
-  );
+  // A multi-stage nest whose first stage is grouped runs everywhere nests
+  // do: where the dialect cannot run its later stages in place, they run on
+  // its first stage's rows (TurtleDef.streamedNest). One whose first stage
+  // is a select: rides its parent's rows, so it cannot.
+  test.when(
+    testDatabase.dialect.supportsNesting &&
+      !testDatabase.dialect.supportsPipelinesInViews
+  )('a multi-stage nest which cannot stream is rejected', async () => {
+    await expect(
+      runQuery(
+        tm.model,
+        `
+          run: ${table} -> {
+            group_by: f1 is substr(popular_name, 1, 1)
+            nest: m is { select: popular_name } -> { select: popular_name }
+          }
+        `
+      )
+    ).rejects.toThrow(/does not support a multi-stage pipeline/);
+  });
 
   // A projection-FIRST multi-stage nest (issue #2899): the stage that
   // re-pipes the nested array must carry the prior CTE's group-set-suffixed
@@ -845,24 +857,21 @@ it('nest/unnest -basic', async () => {
   });
 });
 
-test.when(
-  testDatabase.dialect.supportsNesting &&
-    testDatabase.dialect.supportsPipelinesInViews
-)('single value to udf', async () => {
-  const testModel = wrapTestModel(testDatabase, '');
-  await expect(`
+test.when(testDatabase.dialect.supportsNesting)(
+  'single value to udf',
+  async () => {
+    const testModel = wrapTestModel(testDatabase, '');
+    await expect(`
         run: db.table('malloytest.state_facts') extend {
           view: fun is {
             aggregate: t is count()
           } -> { select: t1 is t+1 }
         } -> { nest: fun }
       `).toMatchPaths(testModel, {'fun.t1': 52});
-});
+  }
+);
 
-test.when(
-  testDatabase.dialect.supportsNesting &&
-    testDatabase.dialect.supportsPipelinesInViews
-)(
+test.when(testDatabase.dialect.supportsNesting)(
   'Multi value to udf',
 
   async () => {
@@ -881,12 +890,11 @@ test.when(
   }
 );
 
-test.when(
-  testDatabase.dialect.supportsNesting &&
-    testDatabase.dialect.supportsPipelinesInViews
-)('Multi value to udf group by', async () => {
-  const testModel = wrapTestModel(testDatabase, '');
-  await expect(`
+test.when(testDatabase.dialect.supportsNesting)(
+  'Multi value to udf group by',
+  async () => {
+    const testModel = wrapTestModel(testDatabase, '');
+    await expect(`
         run: db.table('malloytest.state_facts') extend {
           view: fun is {
             group_by: one is 1
@@ -896,16 +904,16 @@ test.when(
           nest: fun
         }
       `).toMatchPaths(testModel, {'fun.t1': 52});
-});
+  }
+);
 
-test.when(
-  testDatabase.dialect.supportsNesting &&
-    testDatabase.dialect.supportsPipelinesInViews
-)('Nested pipelines sort properly', async () => {
-  const doTrace = false; // Have to turn this on to debug this test
-  const result = await testDatabase.runtime
-    .loadQuery(
-      `
+test.when(testDatabase.dialect.supportsNesting)(
+  'Nested pipelines sort properly',
+  async () => {
+    const doTrace = false; // Have to turn this on to debug this test
+    const result = await testDatabase.runtime
+      .loadQuery(
+        `
         source: state_facts is db.table('malloytest.state_facts')
         extend {
             view: base_view is {
@@ -948,32 +956,33 @@ test.when(
         }
         run: state_facts -> sort_issue
       `
-    )
-    .run();
-  if (doTrace) console.log(result.sql);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const d: any = result.data.toObject();
-  const baseView: {state: string; airports: number}[] = d[0]['base_view'];
-  if (doTrace) console.log(baseView);
-  let baseMax = baseView[0];
-  for (const b of baseView) {
-    expect(b.airports).toBeGreaterThanOrEqual(baseMax.airports);
-    baseMax = b;
-  }
+      )
+      .run();
+    if (doTrace) console.log(result.sql);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const d: any = result.data.toObject();
+    const baseView: {state: string; airports: number}[] = d[0]['base_view'];
+    if (doTrace) console.log(baseView);
+    let baseMax = baseView[0];
+    for (const b of baseView) {
+      expect(b.airports).toBeGreaterThanOrEqual(baseMax.airports);
+      baseMax = b;
+    }
 
-  const baseView2: {state: string; aircrafts: number}[] = d[0]['base_view2'];
-  if (doTrace) console.log(baseView2);
-  let baseMax2 = baseView2[0];
-  for (const b of baseView2) {
-    expect(b.aircrafts).toBeGreaterThanOrEqual(baseMax2.aircrafts);
-    baseMax2 = b;
+    const baseView2: {state: string; aircrafts: number}[] = d[0]['base_view2'];
+    if (doTrace) console.log(baseView2);
+    let baseMax2 = baseView2[0];
+    for (const b of baseView2) {
+      expect(b.aircrafts).toBeGreaterThanOrEqual(baseMax2.aircrafts);
+      baseMax2 = b;
+    }
+    // implicit order by
+    const baseView3: {state: string; aircrafts: number}[] = d[0]['base_view3'];
+    if (doTrace) console.log(baseView3);
+    let baseMax3 = baseView3[0];
+    for (const b of baseView3) {
+      expect(b.aircrafts).toBeLessThanOrEqual(baseMax3.aircrafts);
+      baseMax3 = b;
+    }
   }
-  // implicit order by
-  const baseView3: {state: string; aircrafts: number}[] = d[0]['base_view3'];
-  if (doTrace) console.log(baseView3);
-  let baseMax3 = baseView3[0];
-  for (const b of baseView3) {
-    expect(b.aircrafts).toBeLessThanOrEqual(baseMax3.aircrafts);
-    baseMax3 = b;
-  }
-});
+);

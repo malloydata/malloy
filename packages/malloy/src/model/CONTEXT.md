@@ -450,6 +450,34 @@ correlated subquery; others (Trino) push it through `generatePipelinedStages`, w
 emits a carry-forward CTE — `SELECT * replace (…)` when `supportsSelectReplace`, else an
 explicit column list.
 
+**Streamed nests — `TurtleDef.streamedNest`.** Where a dialect cannot run a
+nest's later stages in place (`supportsPipelinesInViews` false: Presto, MySQL,
+Snowflake, Databricks), a multi-stage nest which `isStreamableNest` allows (its
+first stage grouped, with no nest of its own, and no `limit:` between its first
+and last stages) never becomes an array between stages. Its first stage's rows
+are already rows of the query (its `group_set`), each carrying the dimensions of
+every result it is nested in, so `generateStreamedNests` runs the later stages on
+them just before the stage which folds that depth into the one above
+(`generateSQLDepthN`, or the combine stage for depth 1):
+
+1. the rows selected out, `WHERE group_set=N`, with the dimensions as `__k0`, ...;
+2. the later stages grouped by those keys as well (`keyedLaterStages` in
+   `keyed_pipeline.ts`: `all()` keeps the keys, window functions are partitioned
+   by them, and each stage keeps its expanded summaries, with the keys added);
+3. the last stage's `limit:` as a `ROW_NUMBER()` partitioned by the keys;
+4. the last stage's rows put back with `UNION ALL` in place of the first stage's,
+   as `__s<N>_<field>` columns, the keys back in the dimension columns.
+
+The folding stage aggregates them into the nest's array as for a one-stage nest
+(`streamedNestSQL`). `streamColumns` tracks the columns of the last grouped stage,
+which both halves of the `UNION ALL` list. One scan, no join, no correlated
+subquery. The translator marks such nests (`withStreamedNests`, from
+`QueryBase.expandRefUsage`) and stops refusing them (`nest.ts`);
+`##! experimental.streamed_nests` marks them on any dialect, which is how
+`test/src/nesting/streamed_nests.db-duckdb.spec.ts` checks them against the
+in-place path on DuckDB. An empty streamed nest is `[]`, as a one-stage nest's
+is; in place it is NULL.
+
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is
 reached **only** by Trino (`supportsSelectReplace=false`), the group_set remap **only**

@@ -5,7 +5,7 @@
 
 import type {Dialect} from '../dialect/dialect';
 import type {PipeSegment} from './malloy_types';
-import {isProjectSegment} from './malloy_types';
+import {isProjectSegment, isQuerySegment} from './malloy_types';
 
 /**
  * Why the compiler can't emit a segment for a dialect. The translator maps each
@@ -44,14 +44,17 @@ export type NestStrategy =
 export function nestStrategy(
   segment: PipeSegment,
   dialect: Dialect,
-  hasSuccessor: boolean
+  hasSuccessor: boolean,
+  // The nest's later stages run on its first stage's rows, as stages of the
+  // query it is in (`isStreamableNest`), not in place.
+  streamed = false
 ): NestStrategy {
   if (!dialect.supportsNesting) {
     return {kind: 'unsupported', reason: 'nesting-unsupported'};
   }
   // A stage with another stage after it must be materialized as a nested
   // pipeline stage, which not every dialect can do inside a view.
-  if (hasSuccessor && !dialect.supportsPipelinesInViews) {
+  if (hasSuccessor && !dialect.supportsPipelinesInViews && !streamed) {
     return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
   }
   if (isProjectSegment(segment)) {
@@ -66,4 +69,29 @@ export function nestStrategy(
     return {kind: 'project', limit: segment.limit};
   }
   return {kind: 'reduce'};
+}
+
+/**
+ * Whether a nest of more than one stage can run its later stages on its
+ * first stage's rows (`TurtleDef.streamedNest`), which needs only grouping,
+ * window functions and `UNION ALL`, so runs on every dialect with nesting.
+ * Its first stage must be grouped (a `select:` first stage has no rows of
+ * its own: it rides its parent's), with no nest of its own, and no stage
+ * between the first and the last may have a `limit:`.
+ */
+export function isStreamableNest(pipeline: PipeSegment[]): boolean {
+  const [first, ...later] = pipeline;
+  if (
+    first === undefined ||
+    later.length === 0 ||
+    first.type !== 'reduce' ||
+    first.queryFields.some(f => f.type === 'turtle')
+  ) {
+    return false;
+  }
+  return later.every(
+    (stage, i) =>
+      isQuerySegment(stage) &&
+      (i === later.length - 1 || stage.limit === undefined)
+  );
 }
