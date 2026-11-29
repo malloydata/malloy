@@ -2064,6 +2064,55 @@ describe('number subtype propagation', () => {
       expect(getNumberType(result)).toBe('float');
     });
 
+    test('unknown + bigint has no subtype', () => {
+      // A number cast without a subtype says nothing about its values; on
+      // BigQuery `cast(x as number)` is a FLOAT64. Combining it with a
+      // bigint must not claim the result is a bigint.
+      const e = new BetaExpression('ai::number + abig');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBeUndefined();
+    });
+
+    test('bigint * unknown has no subtype', () => {
+      const e = new BetaExpression('abig * ai::number');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBeUndefined();
+    });
+
+    test('unknown + integer has no subtype', () => {
+      const e = new BetaExpression('ai::number + ai');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBeUndefined();
+    });
+
+    test('unknown + float returns float subtype', () => {
+      const e = new BetaExpression('ai::number + af');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('float');
+    });
+
+    test('on BigQuery, cast(x as number) - 1 has no subtype', () => {
+      // An integer literal is a bigint on BigQuery, and the cast is a
+      // FLOAT64 there, so the result holds whatever the cast holds.
+      const m = new TestTranslator(
+        "source: s is _bq_.table('aTable') extend { dimension: yr is astr::number - 1 }"
+      );
+      expect(m).toTranslate();
+      const yr = m.getSourceDef('s')?.fields.find(f => f.name === 'yr');
+      expect(yr?.type).toBe('number');
+      expect(
+        yr?.type === 'number' ? yr.numberType : 'not a number'
+      ).toBeUndefined();
+    });
+
     test('float + bigint returns float subtype', () => {
       const e = new BetaExpression('af + abig');
       e.compile();

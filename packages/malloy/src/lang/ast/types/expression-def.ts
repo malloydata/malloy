@@ -648,10 +648,13 @@ function compare(
 /**
  * Computes the result numberType for arithmetic operations.
  * - Division/modulo always return float
- * - Float wins over integer/bigint
+ * - Float wins over integer/bigint/unknown
+ * - Unknown (no subtype) on either side otherwise = no subtype: a number
+ *   whose subtype is unknown may hold fractions (on BigQuery,
+ *   `cast(x as number)` is a FLOAT64), so the result cannot be called a
+ *   bigint or an integer
  * - Bigint wins over integer
  * - Both integer = integer
- * - Unknown = no subtype
  */
 function mergeNumberTypes(
   lhs: ExprValue,
@@ -674,6 +677,11 @@ function mergeNumberTypes(
   // If either is float, result is float
   if (leftSubtype === 'float' || rightSubtype === 'float') {
     return {type: 'number', numberType: 'float'};
+  }
+
+  // If either subtype is unknown, so is the result's
+  if (leftSubtype === undefined || rightSubtype === undefined) {
+    return {type: 'number'};
   }
 
   // If either is bigint, result is bigint
