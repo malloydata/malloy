@@ -279,6 +279,10 @@ export class PostgresDialect extends PostgresBase {
     return `SELECT JSONB_AGG(${lastStageName}) FROM ${lastStageName}\n`;
   }
 
+  sqlCreateFunctionCombineLastStageRecord(lastStageName: string): string {
+    return `SELECT TO_JSONB(${lastStageName}) FROM ${lastStageName}\n`;
+  }
+
   sqlFinalStage(lastStageName: string, _fields: string[]): string {
     return `SELECT row_to_json(finalStage) as row FROM ${lastStageName} AS finalStage`;
   }

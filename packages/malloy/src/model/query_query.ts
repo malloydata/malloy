@@ -82,7 +82,7 @@ import {
   QueryField,
 } from './query_node';
 import {StageWriter} from './stage_writer';
-import type {FieldInstance} from './field_instance';
+import type {FieldInstance, RepeatedResultType} from './field_instance';
 import {
   FieldInstanceField,
   FieldInstanceResult,
@@ -2714,17 +2714,19 @@ export class QueryQuery extends QueryField {
       this.parent.dialect.supportsCTEinCoorelatedSubQueries,
       stageWriter
     );
-    const {structDef, pipeOut} = this.generateTurtlePipelineSQL(
-      resultStruct,
-      newStageWriter,
-      this.parent.dialect.supportUnnestArrayAgg ? ret : sqlFieldName
-    );
+    const {structDef, pipeOut, repeatedResultType} =
+      this.generateTurtlePipelineSQL(
+        resultStruct,
+        newStageWriter,
+        this.parent.dialect.supportUnnestArrayAgg ? ret : sqlFieldName
+      );
 
     // if there was a pipeline.
     if (pipeOut !== undefined) {
       const sql = newStageWriter.generateCoorelatedSubQuery(
         this.parent.dialect,
-        structDef
+        structDef,
+        repeatedResultType !== 'nested'
       );
 
       if (this.parent.dialect.supportUnnestArrayAgg) {
@@ -2787,7 +2789,7 @@ export class QueryQuery extends QueryField {
         this.structRefToQueryStruct
       );
       pipeOut = q.generateSQLFromPipeline(stageWriter);
-      outputRepeatedResultType = q.rootResult.getRepeatedResultType();
+      outputRepeatedResultType = pipeOut.repeatedResultType;
       // console.log(stageWriter.generateSQLStages());
       structDef = pipeOut.outputStruct;
     }
@@ -3199,7 +3201,7 @@ export class QueryQuery extends QueryField {
     const {outputStruct} = query.generateSQLFromPipeline(stageWriter);
     if (!returnsValue) {
       return dialect.sqlArrayOrEmpty(
-        `(${stageWriter.generateCoorelatedSubQuery(dialect, outputStruct)})`
+        `(${stageWriter.generateCoorelatedSubQuery(dialect, outputStruct, false)})`
       );
     }
     const [result] = outputStruct.fields;
@@ -3382,11 +3384,14 @@ export class QueryQuery extends QueryField {
   generateSQLFromPipeline(stageWriter: StageWriter): {
     lastStageName: string;
     outputStruct: QueryResultDef;
+    // The last stage's shape: a nest of this pipeline has its last stage's.
+    repeatedResultType: RepeatedResultType;
   } {
     this.parent.maybeEmitParameterizedSourceUsage();
     this.prepare(stageWriter);
     let lastStageName = this.generateSQL(stageWriter);
     let outputStruct = this.getResultStructDef();
+    let repeatedResultType = this.rootResult.getRepeatedResultType();
     const pipeline = [...this.fieldDef.pipeline];
     if (pipeline.length > 1) {
       // console.log(pretty(outputStruct));
@@ -3416,6 +3421,7 @@ export class QueryQuery extends QueryField {
         q.prepare(stageWriter);
         lastStageName = q.generateSQL(stageWriter);
         outputStruct = q.getResultStructDef();
+        repeatedResultType = q.rootResult.getRepeatedResultType();
         structDef = {
           ...outputStruct,
           name: lastStageName,
@@ -3423,7 +3429,7 @@ export class QueryQuery extends QueryField {
         };
       }
     }
-    return {lastStageName, outputStruct};
+    return {lastStageName, outputStruct, repeatedResultType};
   }
 }
 //  wildcards have been expanded

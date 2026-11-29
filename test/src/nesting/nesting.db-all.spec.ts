@@ -844,6 +844,44 @@ describe('Nested Source Table', () => {
   });
 });
 
+// A nest whose last stage has no dimensions is one record, however many
+// stages it has.
+test.when(testDatabase.dialect.supportsNesting)(
+  'a last stage of only aggregates is a record after any number of stages',
+  async () => {
+    const {data} = await runQuery(
+      wrapTestModel(testDatabase, '').model,
+      `
+        run: db.table('malloytest.state_facts') -> {
+          where: popular_name = 'Ava'
+          group_by: popular_name
+          nest: one is { aggregate: s is count() }
+          nest: two is {
+            group_by: state
+            aggregate: c is count()
+          } -> {
+            aggregate: s is c.sum()
+          }
+          nest: three is {
+            group_by: state, births
+            aggregate: c is count()
+          } -> {
+            group_by: state
+            aggregate: t is c.sum()
+          } -> {
+            aggregate: s is t.sum()
+          }
+        }
+      `
+    );
+    expect(data[0]).toMatchObject({
+      one: {s: 3},
+      two: {s: 3},
+      three: {s: 3},
+    });
+  }
+);
+
 // The limit cuts through a tie (Ava and Madison both have 3). Where a
 // multi-stage nest runs as a tail query, the stream is read twice; both
 // reads have to keep the same row for the nest to land on it.

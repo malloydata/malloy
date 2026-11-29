@@ -782,6 +782,20 @@ export abstract class Dialect {
     fieldList: DialectFieldList,
     orderBy: OrderBy[] | undefined
   ): string;
+  /**
+   * The one row of a nest's last stage as a record, for a nest whose last
+   * stage has no dimensions; `sqlCreateFunctionCombineLastStage` is the
+   * array of its rows otherwise. Only a dialect which runs a nest's later
+   * stages in place (`supportsPipelinesInViews`) needs it.
+   */
+  sqlCreateFunctionCombineLastStageRecord(
+    _lastStageName: string,
+    _fieldList: DialectFieldList
+  ): string {
+    throw new Error(
+      `Internal Error: '${this.name}' runs no nest's later stages in place`
+    );
+  }
   abstract sqlCreateTableAsSelect(tableName: string, sql: string): string;
 
   abstract sqlSelectAliasAsStruct(

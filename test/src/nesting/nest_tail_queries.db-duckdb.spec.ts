@@ -453,27 +453,39 @@ describe('what a later stage can say', () => {
     `));
 });
 
-test('a nest whose last stage has only aggregates is one record', async () => {
-  // Run only as a tail query: in place, this shape does not yet run.
-  const tailed = await runQuery(
-    testModel.model,
-    `##! experimental.nest_tail_queries
-    run: flights -> {
-      where: origin = 'SFO'
-      group_by: carrier
-      aggregate: flight_count
-      nest: n is {
-        group_by: destination
-        aggregate: c is count()
-      } -> {
-        aggregate: t is c.sum()
+describe('a last stage of only aggregates is one record', () => {
+  test('after two stages', () =>
+    bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: destination
+          aggregate: c is count()
+        } -> {
+          aggregate: t is c.sum(), d is count()
+        }
+        order_by: carrier
+        limit: 3
       }
-      order_by: carrier
-      limit: 3
-    }`
-  );
-  const data = JSON.parse(rows(tailed.data));
-  for (const row of data) {
-    expect(row.n.t).toEqual(row.flight_count);
-  }
+    `));
+
+  test('after three stages', () =>
+    bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: destination, tail_num
+          aggregate: c is count()
+        } -> {
+          group_by: destination
+          aggregate: t is c.sum()
+        } -> {
+          aggregate: t is t.sum(), d is count()
+        }
+        order_by: carrier
+        limit: 3
+      }
+    `));
 });

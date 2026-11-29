@@ -135,22 +135,30 @@ export class StageWriter {
     );
   }
 
-  generateCoorelatedSubQuery(dialect: Dialect, structDef: StructDef): string {
+  /**
+   * The nest whose later stages these are: its last stage's rows as an
+   * array, or, `asRecord` (a last stage with no dimensions), its one row.
+   */
+  generateCoorelatedSubQuery(
+    dialect: Dialect,
+    structDef: StructDef,
+    asRecord: boolean
+  ): string {
+    const fieldList = getDialectFieldList(structDef, dialect);
+    const combine = (lastStage: string) =>
+      asRecord
+        ? dialect.sqlCreateFunctionCombineLastStageRecord(lastStage, fieldList)
+        : dialect.sqlCreateFunctionCombineLastStage(
+            lastStage,
+            fieldList,
+            (structDef.resultMetadata as ResultStructMetadataDef)?.orderBy
+          );
     if (!this.useCTE) {
-      return dialect.sqlCreateFunctionCombineLastStage(
-        `(${this.withs[0]})`,
-        getDialectFieldList(structDef, dialect),
-        (structDef.resultMetadata as ResultStructMetadataDef)?.orderBy
-      );
-    } else {
-      return (
-        this.combineStages(true).sql +
-        dialect.sqlCreateFunctionCombineLastStage(
-          this.getName(this.withs.length - 1),
-          getDialectFieldList(structDef, dialect),
-          (structDef.resultMetadata as ResultStructMetadataDef)?.orderBy
-        )
-      );
+      return combine(`(${this.withs[0]})`);
     }
+    return (
+      this.combineStages(true).sql +
+      combine(this.getName(this.withs.length - 1))
+    );
   }
 }

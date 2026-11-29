@@ -372,6 +372,15 @@ export class DuckDBDialect extends PostgresBase {
       .join(',')})${o}) FROM ${lastStageName}\n`;
   }
 
+  sqlCreateFunctionCombineLastStageRecord(
+    lastStageName: string,
+    dialectFieldList: DialectFieldList
+  ): string {
+    return `SELECT STRUCT_PACK(${dialectFieldList
+      .map(d => this.sqlQuoteIdentifier(d.rawName))
+      .join(',')}) FROM ${lastStageName}\n`;
+  }
+
   sqlSelectAliasAsStruct(
     alias: string,
     dialectFieldList: DialectFieldList
