@@ -276,7 +276,8 @@ export class PostgresDialect extends PostgresBase {
 
   //
   sqlCreateFunctionCombineLastStage(lastStageName: string): string {
-    return `SELECT JSONB_AGG(${lastStageName}) FROM ${lastStageName}\n`;
+    const list = this.sqlArrayOrEmpty(`JSONB_AGG(${lastStageName})`);
+    return `SELECT ${list} FROM ${lastStageName}\n`;
   }
 
   sqlArrayOrEmpty(arraySQL: string): string {

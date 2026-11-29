@@ -404,7 +404,10 @@ ${indent(sql)}
     const fields = fieldList.map(f => f.sqlExpression).join(', ');
     const definitions = this.buildTypeExpression(fieldList);
     const o = this.sqlCombineLastStageOrderBy(orderBy, fieldList);
-    return `SELECT ARRAY_AGG(CAST(ROW(${fields}) as ROW(${definitions}))${o}) FROM ${lastStageName}\n`;
+    const list = this.sqlArrayOrEmpty(
+      `ARRAY_AGG(CAST(ROW(${fields}) as ROW(${definitions}))${o})`
+    );
+    return `SELECT ${list} FROM ${lastStageName}\n`;
   }
 
   sqlArrayOrEmpty(arraySQL: string): string {

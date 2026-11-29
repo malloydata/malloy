@@ -2729,14 +2729,10 @@ export class QueryQuery extends QueryField {
         repeatedResultType !== 'nested'
       );
 
-      const value =
-        repeatedResultType === 'nested'
-          ? this.parent.dialect.sqlArrayOrEmpty(`(${sql})`)
-          : `(${sql})`;
       if (this.parent.dialect.supportUnnestArrayAgg) {
-        ret = value;
+        ret = `(${sql})`;
       } else {
-        outputPipelinedSQL.push({sqlFieldName, pipelineSQL: value});
+        outputPipelinedSQL.push({sqlFieldName, pipelineSQL: `(${sql})`});
       }
     }
 
@@ -3201,9 +3197,7 @@ export class QueryQuery extends QueryField {
     );
     const {outputStruct} = query.generateSQLFromPipeline(stageWriter);
     if (!returnsValue) {
-      return dialect.sqlArrayOrEmpty(
-        `(${stageWriter.generateCoorelatedSubQuery(dialect, outputStruct, false)})`
-      );
+      return `(${stageWriter.generateCoorelatedSubQuery(dialect, outputStruct, false)})`;
     }
     const [result] = outputStruct.fields;
     if (result === undefined) {

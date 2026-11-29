@@ -367,9 +367,10 @@ export class DuckDBDialect extends PostgresBase {
     orderBy: OrderBy[] | undefined
   ): string {
     const o = this.sqlCombineLastStageOrderBy(orderBy, dialectFieldList);
-    return `SELECT LIST(STRUCT_PACK(${dialectFieldList
+    const list = `LIST(STRUCT_PACK(${dialectFieldList
       .map(d => this.sqlQuoteIdentifier(d.rawName))
-      .join(',')})${o}) FROM ${lastStageName}\n`;
+      .join(',')})${o})`;
+    return `SELECT ${this.sqlArrayOrEmpty(list)} FROM ${lastStageName}\n`;
   }
 
   sqlCreateFunctionCombineLastStageRecord(
