@@ -228,16 +228,13 @@ export class SnowflakeDialect extends Dialect {
     alias: string,
     _fieldList: DialectFieldList,
     _needDistinctKey: boolean,
-    isArray: boolean,
+    _isArray: boolean,
     _isInNestedPipeline: boolean
   ): string {
     const as = this.sqlQuoteIdentifier(alias);
-    if (isArray) {
-      return `LEFT JOIN lateral flatten(input => ${source}) as ${as}`;
-    } else {
-      // have to have a non empty row or it treats it like an inner join :barf-emoji:
-      return `LEFT JOIN LATERAL FLATTEN(INPUT => ifnull(${source},[1])) AS ${as}`;
-    }
+    // OUTER => TRUE keeps a row whose array is empty or NULL, as one row
+    // with a NULL element; without it FLATTEN drops the row.
+    return `LEFT JOIN LATERAL FLATTEN(INPUT => ${source}, OUTER => TRUE) AS ${as}`;
   }
 
   sqlSumDistinctHashedKey(sqlDistinctKey: string): string {

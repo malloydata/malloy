@@ -844,6 +844,35 @@ describe('Nested Source Table', () => {
   });
 });
 
+test.when(testDatabase.dialect.supportsNesting)(
+  'a query of an array keeps the rows whose array is empty',
+  async () => {
+    const model = wrapTestModel(testDatabase, '').model;
+    const {data} = await runQuery(
+      model,
+      `
+        run: db.table('malloytest.state_facts') -> {
+          group_by: popular_name
+          nest: ca is { where: state = 'CA'; group_by: state }
+        } -> {
+          group_by: popular_name
+          aggregate: n is count(ca.state)
+        } -> {
+          aggregate: names is count(), with_ca is n.sum()
+        }
+      `
+    );
+    const {data: all} = await runQuery(
+      model,
+      `run: db.table('malloytest.state_facts') -> {
+        aggregate: names is count(popular_name)
+      }`
+    );
+    expect(Number(data[0]['names'])).toBe(Number(all[0]['names']));
+    expect(Number(data[0]['with_ca'])).toBe(1);
+  }
+);
+
 it('nest/unnest -basic', async () => {
   // in a joined table when the joined is leafiest
   //  we need to make sure we don't count rows that
