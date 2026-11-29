@@ -1042,3 +1042,18 @@ it('turtle references joined element', async () => {
       } -> foo
     `).toMatchResult(orderByModel, {});
 });
+
+it('a computed array which reads a join is unnested after the join', async () => {
+  await expect(`
+    source: a2 is aircraft extend {
+      dimension: seats_and_one is [aircraft_models.seats, 1]
+    }
+    run: a2 -> {
+      aggregate:
+        from_array is seats_and_one.each.sum()
+        direct is source.sum(aircraft_models.seats) + count()
+    } -> {
+      select: same is from_array = direct
+    }
+  `).toMatchResult(testModel, {same: true});
+});

@@ -323,6 +323,14 @@ dimension the SQL reads not its name but the columns its expression reads, so
 anything deciding what a join must supply adds the primary key's own field
 usage, not the key's name.
 
+### Join order in the FROM
+
+`generateSQLJoins` writes a join's children in the order the join tree has
+them, which is the dependency order of the segment's `activeJoins`, except
+that an array which is a column (not computed) comes first, since a table
+join's `on` may read it. A computed array, a dimension whose expression may
+read a join, keeps its place after the joins it reads.
+
 ### Paths and join aliases
 
 `FieldInstanceResultRoot.joins` is a `Map<string, JoinInstance>` keyed by **SQL

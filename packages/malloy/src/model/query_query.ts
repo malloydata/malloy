@@ -1634,11 +1634,16 @@ export class QueryQuery extends QueryField {
       throw new Error('Internal Error, queries must start from a basetable');
     }
 
-    // Sort children to ensure array joins are processed before table joins that might reference them
-    //
+    // Array joins come before the table joins which might reference them.
+    // A computed array, a dimension whose expression may read a join, stays
+    // where the join tree put it, which is after the joins it reads (the
+    // children are in the dependency order of the segment's `activeJoins`).
+    const hoisted = (j: JoinInstance) =>
+      isArrayJoin(j) &&
+      !('e' in j.queryStruct.structDef && j.queryStruct.structDef.e);
     const sortedChildren = [...ji.children].sort((a, b) => {
-      const aIsArray = isArrayJoin(a);
-      const bIsArray = isArrayJoin(b);
+      const aIsArray = hoisted(a);
+      const bIsArray = hoisted(b);
       if (aIsArray && !bIsArray) return -1;
       if (!aIsArray && bIsArray) return 1;
       return 0;
