@@ -106,8 +106,9 @@ type MessageParameterTypes = {
     name: string;
     hint: string;
   };
-  'nested-select-pipeline-unsupported': {dialect: string};
+  'nested-multi-stage-unsupported': {dialect: string};
   'nested-projection-limit-unsupported': {dialect: string};
+  'nested-projection-calculate-unsupported': {dialect: string};
   'sql-native-not-allowed-in-expression': {
     rawType: string | undefined;
   };
@@ -485,8 +486,10 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
     `'${e.dialect}' does not support a boolean ${e.where}; ${e.hint}`,
   'wildcard-omits-boolean': e =>
     `'${e.name}' is left out of '${e.wildcard}': '${e.dialect}' does not support a boolean as a result column; ${e.hint}`,
-  'nested-select-pipeline-unsupported': e =>
-    `'${e.dialect}' does not support a stage after a 'select:' in a nested query; use 'group_by:' in that stage`,
+  'nested-multi-stage-unsupported': e =>
+    `'${e.dialect}' does not support a stage after a 'select:' stage in a nested query; write the 'select:' stage with 'group_by:' instead`,
+  'nested-projection-calculate-unsupported': e =>
+    `'${e.dialect}' does not support 'calculate:' in a nested 'select:'`,
   'nested-projection-limit-unsupported': e =>
     `'${e.dialect}' does not support 'limit:' on a nested 'select:'`,
   'pick-missing-else':

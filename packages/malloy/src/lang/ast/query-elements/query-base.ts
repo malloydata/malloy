@@ -31,7 +31,13 @@ export abstract class QueryBase extends MalloyElement {
     const ret: PipeSegment[] = [];
     let stageInput = inputSource;
 
-    const forceTail = this.inExperiment('nest_tail_queries', true);
+    // Only the named flag: a bare `##! experimental` leaves the SQL of
+    // queries which already run as it was.
+    const forceTail =
+      this.translator()
+        ?.getCompilerFlags()
+        .tag('experimental')
+        ?.has('nest_tail_queries') ?? false;
     for (const segment of pipeline) {
       const expanded = getExpandedSegment(segment, stageInput);
       const newSegment = forceTail ? forceTailQueries(expanded) : expanded;

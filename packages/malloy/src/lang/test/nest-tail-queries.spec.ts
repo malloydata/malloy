@@ -81,8 +81,20 @@ describe('nest tail queries', () => {
       }
     `).toLog(
       errorMessage(
-        /does not support a stage after a .select:. in a nested query/
+        /does not support a stage after a 'select:' stage in a nested query/
       )
+    );
+  });
+
+  test('calculate: in a nested select: is refused there', () => {
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> {
+        group_by: astr
+        nest: n is { group_by: ai } -> { select: ai; calculate: r is row_number() }
+      }
+    `).toLog(
+      errorMessage(/does not support 'calculate:' in a nested 'select:'/)
     );
   });
 });

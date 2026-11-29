@@ -5,7 +5,7 @@
 
 import type {Dialect} from '../dialect/dialect';
 import type {PipeSegment, TurtleDef} from './malloy_types';
-import {isProjectSegment} from './malloy_types';
+import {expressionIsAnalytic, isProjectSegment} from './malloy_types';
 
 /**
  * Why the compiler can't emit a segment for a dialect. The translator maps each
@@ -14,8 +14,9 @@ import {isProjectSegment} from './malloy_types';
  */
 export type NestUnsupported =
   | 'nesting-unsupported'
-  | 'nested-select-pipeline-unsupported'
-  | 'nested-projection-limit-unsupported';
+  | 'nested-multi-stage-unsupported'
+  | 'nested-projection-limit-unsupported'
+  | 'nested-projection-calculate-unsupported';
 
 /**
  * How the compiler should emit one stage of a nest's pipeline — or, if the
@@ -49,16 +50,16 @@ export function nestStrategy(
   if (!dialect.supportsNesting) {
     return {kind: 'unsupported', reason: 'nesting-unsupported'};
   }
-  // A stage with another stage after it must be materialized as a nested
-  // pipeline stage, which not every dialect can do inside a view; a grouped
-  // one can instead run the stages after it as a query of its rows
-  // (`runsAsTailQuery`), which every dialect with nesting can.
+  // A stage with another stage after it is a nested pipeline stage, which
+  // not every dialect can run inside a view. A grouped one runs the stages
+  // after it as a query of its rows instead (`runsAsTailQuery`); a `select:`
+  // can't.
   if (
     hasSuccessor &&
     !dialect.supportsPipelinesInViews &&
     segment.type !== 'reduce'
   ) {
-    return {kind: 'unsupported', reason: 'nested-select-pipeline-unsupported'};
+    return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
   }
   if (isProjectSegment(segment)) {
     // A projection applies `limit:` by slicing its aggregated array; some
@@ -67,6 +68,19 @@ export function nestStrategy(
       return {
         kind: 'unsupported',
         reason: 'nested-projection-limit-unsupported',
+      };
+    }
+    // Where a nest's later stages run as a tail query, every stage of it is
+    // a nested projection, which can't hold a window function.
+    if (
+      !dialect.supportsPipelinesInViews &&
+      segment.queryFields.some(
+        f => 'expressionType' in f && expressionIsAnalytic(f.expressionType)
+      )
+    ) {
+      return {
+        kind: 'unsupported',
+        reason: 'nested-projection-calculate-unsupported',
       };
     }
     return {kind: 'project', limit: segment.limit};

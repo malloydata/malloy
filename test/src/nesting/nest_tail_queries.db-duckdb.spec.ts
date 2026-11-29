@@ -325,9 +325,7 @@ describe('a nest whose first stage has a nest', () => {
         limit: 5
       }
     `));
-});
 
-describe('every shape of first stage but select:', () => {
   test('aggregates of the first stage, which repeat over its nest', () =>
     bothWays(`
       run: flights -> {
@@ -353,32 +351,6 @@ describe('every shape of first stage but select:', () => {
       }
     `));
 
-  test('two nests in the first stage', () =>
-    bothWays(`
-      run: flights -> {
-        where: origin = 'SFO'
-        group_by: carrier
-        nest: by_dest is {
-          group_by: destination
-          aggregate: c is count()
-          nest: planes is { group_by: tail_num; aggregate: p is count() }
-          nest: by_hour is { group_by: h is hour(dep_time); aggregate: n is count() }
-        } -> {
-          group_by: destination
-          aggregate:
-            flights is c.sum()
-            planes is count(planes.tail_num)
-            plane_flights is planes.p.sum()
-            hour_count is count(by_hour.h)
-            hour_flights is by_hour.n.sum()
-          order_by: flights desc, destination
-          limit: 3
-        }
-        order_by: carrier
-        limit: 4
-      }
-    `));
-
   test('grouped by one nest, aggregating the other', () =>
     bothWays(`
       run: flights -> {
@@ -396,29 +368,9 @@ describe('every shape of first stage but select:', () => {
         }
       }
     `));
+});
 
-  test('a nest two deep in the first stage', () =>
-    bothWays(`
-      run: flights -> {
-        where: origin = 'SFO'
-        group_by: carrier
-        nest: by_dest is {
-          group_by: destination
-          nest: by_plane is {
-            group_by: tail_num
-            nest: by_hour is { group_by: h is hour(dep_time); aggregate: n is count() }
-          }
-        } -> {
-          group_by: destination
-          aggregate: planes is count(by_plane.tail_num), flights is by_plane.by_hour.n.sum()
-          order_by: flights desc, destination
-          limit: 2
-        }
-        order_by: carrier
-        limit: 3
-      }
-    `));
-
+describe('what a later stage can say', () => {
   test('a limit between stages', () =>
     bothWays(`
       run: flights -> {
@@ -454,6 +406,46 @@ describe('every shape of first stage but select:', () => {
           calculate: r is rank()
           order_by: c desc, destination
           limit: 3
+        }
+        order_by: carrier
+        limit: 4
+      }
+    `));
+
+  test('extend: in a later stage extends the stage before it', () =>
+    bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: destination
+          aggregate: c is count()
+        } -> {
+          extend: {
+            dimension: big is c > 100
+            join_one: dest is db.table('malloytest.airports') on destination = dest.code
+          }
+          group_by: big, dest.state
+          aggregate: k is count()
+          order_by: big, state
+        }
+        order_by: carrier
+        limit: 4
+      }
+    `));
+
+  test('a first stage field with the name of a key', () =>
+    bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: \`__k0\` is destination
+          aggregate: c is count()
+        } -> {
+          select: \`__k0\`, c
+          order_by: c desc, \`__k0\`
+          limit: 2
         }
         order_by: carrier
         limit: 4

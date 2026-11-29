@@ -756,7 +756,7 @@ describe('nested select', () => {
         `
         )
       ).rejects.toThrow(
-        /does not support a stage after a 'select:' in a nested query/
+        /does not support a stage after a 'select:' stage in a nested query/
       );
     }
   );
@@ -843,6 +843,37 @@ describe('Nested Source Table', () => {
       `).toMatchResult(testModel, {});
   });
 });
+
+// The limit cuts through a tie (Ava and Madison both have 3). Where a
+// multi-stage nest runs as a tail query, the stream is read twice; both
+// reads have to keep the same row for the nest to land on it.
+test.when(testDatabase.dialect.supportsNesting)(
+  'a multi-stage nest under a limit which cuts a tie',
+  async () => {
+    const {data} = await runQuery(
+      wrapTestModel(testDatabase, '').model,
+      `
+        run: db.table('malloytest.state_facts') -> {
+          nest: least is {
+            group_by: popular_name
+            aggregate: c is count()
+            order_by: c
+            limit: 1
+            nest: n is {
+              group_by: state
+              aggregate: x is count()
+            } -> {
+              group_by: any is x > 0
+              aggregate: states is x.sum()
+            }
+          }
+        }
+      `
+    );
+    expect(data[0]['least']).toHaveLength(1);
+    expect(data[0]).toMatchObject({least: [{c: 3, n: [{states: 3}]}]});
+  }
+);
 
 test.when(testDatabase.dialect.supportsNesting)(
   'a query of an array keeps the rows whose array is empty',

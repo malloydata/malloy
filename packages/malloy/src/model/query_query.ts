@@ -3229,18 +3229,11 @@ export class QueryQuery extends QueryField {
   }
 
   /**
-   * A nest `P1 -> P2 -> ... -> Pk` whose later stages run as a query of its
-   * first stage's rows (`runsAsTailQuery`). Just before the stage which
-   * aggregates its depth, its rows R are in the stream (its group set), its
-   * own nests already aggregated into them, each with the dimensions K of
-   * every result it is in. `R -> {group_by: K; nest: __tail is P2 -> ...}`
-   * is a query with a nest one stage shorter, compiled as any query is (in
-   * which a tail of more than one stage runs this way in turn). Its rows go
-   * back into the stream in place of R, by `UNION ALL`, K in the dimension
-   * columns, so the stage which aggregates the nest takes its one `__tail`
-   * for each row of the result it is in (`tailQuerySQL`). Each later stage
-   * is the first stage of a nest, so `all()`, windows, `limit:` and order
-   * in it are per row of K, as they are in place.
+   * Runs the later stages of each nest at `depth` which `runsAsTailQuery`
+   * as a query of its first stage's rows, and returns the stream with that
+   * query's rows in place of them (see "Tail queries" in CONTEXT.md). Call
+   * it just before the stage which aggregates `depth`, which then takes
+   * each such nest's `tailQuerySQL`.
    */
   generateTailQueries(
     depth: number,
@@ -3273,8 +3266,13 @@ export class QueryQuery extends QueryField {
           }
         }
       }
-      const keys = dims.map((dim, i) => mkFieldDef(dim.type, `__k${i}`));
       const fields = this.getResultStructDef(fi, false).fields;
+      const taken = new Set(fields.map(f => f.as ?? f.name));
+      const keys = dims.map((dim, i) => {
+        let name = `__k${i}`;
+        while (taken.has(name)) name = `_${name}`;
+        return mkFieldDef(dim.type, name);
+      });
       const rows = stageWriter.addStage(
         `SELECT ${[
           ...dims.map((dim, i) => `${dim.column} as ${q(keys[i].name)}`),
@@ -3303,15 +3301,18 @@ export class QueryQuery extends QueryField {
         connection: this.parent.connectionName,
         fields: [...keys, ...fields],
       };
+      // P2's `extend:` extends its source, P1's output, which is R: the
+      // source of the tail query, not of the nest in it.
       const tail: QuerySegment = {
         type: 'reduce',
-        isRepeated: second.isRepeated,
+        isRepeated: keys.length > 0,
+        extendSource: second.extendSource,
         queryFields: [
           ...keys.map(k => ({type: 'fieldref' as const, path: [k.name]})),
           {
             type: 'turtle',
             name: '__tail',
-            pipeline: [second, ...rest],
+            pipeline: [{...second, extendSource: undefined}, ...rest],
             ...(fi.turtleDef.forceTailQuery && {forceTailQuery: true}),
           },
         ],
