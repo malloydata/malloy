@@ -345,14 +345,6 @@ export interface SQLServerConnectionOptions extends SQLServerConfiguration {
   name: string;
 }
 
-/**
- * How a server that lacks sys.dm_exec_describe_first_result_set refuses it.
- * Microsoft Fabric says "DMV (Dynamic Management View)
- * 'dm_exec_describe_first_result_set' is not supported."
- */
-const DESCRIBE_DMV_UNSUPPORTED =
-  /dm_exec_describe_first_result_set'? is not supported/i;
-
 export class SQLServerConnection
   extends BaseConnection
   implements Connection, StreamingConnection, PooledConnection
@@ -362,10 +354,6 @@ export class SQLServerConnection
   private readonly config: SQLServerConfiguration;
   private readonly queryOptions: QueryOptionsReader;
   private pool: mssql.ConnectionPool | undefined;
-  // Set once the server refuses sys.dm_exec_describe_first_result_set, as a
-  // Microsoft Fabric warehouse or lakehouse SQL endpoint does, so each later
-  // schema read goes straight to sp_describe_first_result_set.
-  private describeWithProcedure = false;
   private connecting: Promise<mssql.ConnectionPool> | undefined;
 
   constructor(
@@ -549,11 +537,11 @@ export class SQLServerConnection
     structDef: StructDef
   ): Promise<void> {
     for (const row of rows) {
-      const name = row['column_name'] as string | null;
+      const name = row['name'] as string | null;
       if (name === null) {
         continue;
       }
-      const sqlType = row['data_type'] as string;
+      const sqlType = row['system_type_name'] as string;
       const malloyType = this.dialect.sqlTypeToMalloyType(sqlType);
       structDef.fields.push({...malloyType, name});
     }
@@ -577,9 +565,9 @@ export class SQLServerConnection
     } catch (e) {
       return `Invalid table path ${tablePath}: ${e.message}`;
     }
-    // dm_exec_describe_first_result_set resolves a three-part name
-    // (database.schema.table) anywhere on the instance, so a table in another
-    // database is described without switching databases.
+    // A three-part name (database.schema.table) resolves anywhere on the
+    // instance, so a table in another database is described without switching
+    // databases.
     const described = await this.describeColumns(`SELECT * FROM ${path}`);
     if (typeof described === 'string') {
       return described.startsWith('208:')
@@ -596,55 +584,18 @@ export class SQLServerConnection
    * object).
    */
   private async describeColumns(sql: string): Promise<QueryData | string> {
-    if (this.describeWithProcedure) {
-      return this.describeColumnsWithProcedure(sql);
-    }
-    const infoQuery = `
-      SELECT
-        name AS column_name,
-        system_type_name AS data_type,
-        error_number,
-        error_message
-      FROM sys.dm_exec_describe_first_result_set(@sql, NULL, 0)
-      ORDER BY column_ordinal`;
-    try {
-      const result = await this.runBatch(infoQuery, {sql});
-      const failed = result.rows.find(r => r['error_message'] !== null);
-      if (failed) {
-        return `${failed['error_number']}: ${failed['error_message']}`;
-      }
-      return result.rows;
-    } catch (error) {
-      if (DESCRIBE_DMV_UNSUPPORTED.test(error.message)) {
-        this.describeWithProcedure = true;
-        return this.describeColumnsWithProcedure(sql);
-      }
-      return `0: ${error.message}`;
-    }
-  }
-
-  /**
-   * {@link describeColumns} through sp_describe_first_result_set, for a server
-   * without the DMV. The procedure describes the same columns under the same
-   * names, but raises a statement it cannot describe as an error rather than
-   * returning it as a row, so the number comes from the error that caused it.
-   */
-  private async describeColumnsWithProcedure(
-    sql: string
-  ): Promise<QueryData | string> {
     try {
       const result = await this.runBatch(
         'EXEC sp_describe_first_result_set @tsql = @sql',
         {sql}
       );
-      return result.rows.map(r => ({
-        column_name: r['name'],
-        data_type: r['system_type_name'],
-      }));
+      return [...result.rows].sort(
+        (a, b) => Number(a['column_ordinal']) - Number(b['column_ordinal'])
+      );
     } catch (error) {
-      // A statement it cannot describe raises 11529 ("every code path results
-      // in an error") after the error that says why, such as 208 for an
-      // unknown object; mssql keeps those earlier ones in precedingErrors.
+      // A statement it cannot describe raises 11529 after the error that says
+      // why, such as 208 for an unknown object; mssql keeps the earlier errors
+      // in precedingErrors.
       const cause = error.precedingErrors?.[0] ?? error;
       return `${cause.number ?? 0}: ${cause.message}`;
     }
