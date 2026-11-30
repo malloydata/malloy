@@ -9,7 +9,7 @@ Malloy is a modern open source language for describing data relationships and tr
 
 ## This package
 
-This package connects the `malloydata/malloy` library to Microsoft SQL Server 2017 and later, to Azure SQL Database, and to the SQL endpoint of a Microsoft Fabric warehouse or lakehouse. The dialect is experimental: a model that uses it needs `##! experimental.dialect.sqlserver`, and the section below says what it does not do yet.
+This package allows connection to a number of Microsoft SQL Server compatible databases. The dialect is experimental: a model that uses it needs `##! experimental.dialect.sqlserver`, and the section below says what it does not do yet. It should work on SQL Server 2017 or later and on Azure SQL Database, is tested against SQL Server 2017, and has also been used to connect to the SQL analytics endpoint of a Microsoft Fabric lakehouse.
 
 ## Connecting
 
@@ -36,7 +36,7 @@ The connection is encrypted by default. `trustServerCertificate` accepts a certi
 
 ### Microsoft Fabric
 
-A Fabric warehouse or lakehouse SQL analytics endpoint (`<id>.datawarehouse.fabric.microsoft.com`, port 1433) accepts only Microsoft Entra sign-in, so set `authentication` to `azure-service-principal` with `tenantId`, `clientId` and `clientSecret`, for an app registration that has at least Viewer on the Fabric workspace, and `database` to the warehouse or lakehouse name. Checked against a lakehouse endpoint: tables and SQL blocks describe, and `group_by` and `aggregate` queries return the same totals as direct SQL.
+Set `authentication` to `azure-service-principal` with `tenantId`, `clientId` and `clientSecret`, for an app registration that has at least Viewer on the Fabric workspace, and `database` to the warehouse or lakehouse name.
 
 ### The database user
 
