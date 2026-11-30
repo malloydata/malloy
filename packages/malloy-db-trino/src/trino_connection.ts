@@ -253,6 +253,7 @@ export abstract class TrinoPrestoConnection
     }
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   public canPersist(): this is PersistSQLResults {
     return true;
   }
@@ -274,6 +275,7 @@ export abstract class TrinoPrestoConnection
     return true;
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   public async manifestTemporaryTable(_sqlCommand: string): Promise<string> {
     throw new Error('not implemented 1');
   }

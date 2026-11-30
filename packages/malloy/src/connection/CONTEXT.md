@@ -287,7 +287,7 @@ For a complete end-to-end guide to adding a new database (Dialect + Connection +
 InfoConnection          — Schema reading only (name, dialectName, getDigest, fetchSchema*)
   └─ Connection         — Adds runSQL(), close(), estimateQueryCost(), type guards
        ├─ StreamingConnection  — Adds runSQLStream() (AsyncIterableIterator<QueryRecord>)
-       ├─ PersistSQLResults    — Adds manifestTemporaryTable(sql) → temp table name
+       ├─ PersistSQLResults    — Deprecated. Adds manifestTemporaryTable(sql) → temp table name
        └─ PooledConnection     — Adds drain() for releasing pool resources
 ```
 
@@ -405,11 +405,7 @@ After getting raw database types, map them to Malloy types via `dialect.sqlTypeT
 - Must respect `rowLimit` and `abortSignal` from options
 - Clean up resources (close streams, release connections) on abort or completion
 
-**Persistence** (`canPersist()` → `PersistSQLResults`):
-- Implement `manifestTemporaryTable(sql)` → returns temp table name
-- Convention: `CREATE TEMPORARY TABLE IF NOT EXISTS tt${hash} AS (${sql})`
-- Hash derived from SQL via `makeDigest()` for deterministic naming
-- BigQuery caches temp table names by SQL hash to avoid re-running identical queries
+**Persistence** (`canPersist()` → `PersistSQLResults`): deprecated, along with `ModelMaterializer.search()`, its only caller. A new connection does not implement it and leaves `canPersist()` false.
 
 **Pooling** (`isPool()` → `PooledConnection`):
 - Implement `drain()` to release all pool resources

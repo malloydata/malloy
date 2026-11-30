@@ -245,6 +245,7 @@ export class SnowflakeConnection
     return true;
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   public canPersist(): this is PersistSQLResults {
     return true;
   }
@@ -600,6 +601,7 @@ export class SnowflakeConnection
     return structDef;
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   public async manifestTemporaryTable(sqlCommand: string): Promise<string> {
     const tableName = this.getTempViewName(sqlCommand);
     const cmd = `CREATE OR REPLACE TEMP TABLE ${tableName} AS (${sqlCommand});`;

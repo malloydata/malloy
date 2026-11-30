@@ -641,6 +641,7 @@ export class BigQueryConnection
     }
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   public canPersist(): this is PersistSQLResults {
     return true;
   }
@@ -853,6 +854,7 @@ export class BigQueryConnection
    *   ok with this simple approach
    *
    */
+  /** @deprecated See `PersistSQLResults`. */
   public async manifestTemporaryTable(sqlCommand: string): Promise<string> {
     const hash = makeDigest(sqlCommand);
 

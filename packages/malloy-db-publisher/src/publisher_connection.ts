@@ -136,6 +136,7 @@ export class PublisherConnection
     return this.connectionAttributes.isPool as boolean;
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   public canPersist(): this is PersistSQLResults {
     return this.connectionAttributes.canPersist as boolean;
   }
@@ -280,6 +281,7 @@ export class PublisherConnection
     }
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   public async manifestTemporaryTable(sqlCommand: string): Promise<string> {
     let result = '';
     try {

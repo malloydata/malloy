@@ -1039,6 +1039,12 @@ export class ModelMaterializer extends FluentState<Model> {
     );
   }
 
+  /**
+   * @deprecated Builds the search index in a temporary table and reads it with
+   * a second query, which fails whenever the two run on different database
+   * sessions, as they can on any pooled connection. Will be removed. To look up
+   * values, run an `index:` query on the source and filter it on `fieldValue`.
+   */
   public async search(
     sourceName: string,
     searchTerm: string,

@@ -2288,6 +2288,7 @@ export function isValueDate(
   return field.type === 'date';
 }
 
+/** @deprecated The result of the deprecated `ModelMaterializer.search()`. */
 export interface SearchIndexResult {
   fieldName: string;
   fieldValue: string;
