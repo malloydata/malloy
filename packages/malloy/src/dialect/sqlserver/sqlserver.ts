@@ -59,7 +59,7 @@ const inSeconds: Record<string, number> = {
 };
 
 // Malloy types by SQL Server type name, spelled as sys.types and the
-// system_type_name of sys.dm_exec_describe_first_result_set spell them.
+// system_type_name of sp_describe_first_result_set spell them.
 // DECIMAL and NUMERIC are absent: their scale decides (sqlTypeToMalloyType).
 const sqlServerToMalloyTypes: {[key: string]: BasicAtomicTypeDef} = {
   // A bit is an integer: SQL Server has no boolean values

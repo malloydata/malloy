@@ -528,7 +528,8 @@ export class SQLServerConnection
     }
   }
 
-  // Each row is one column of sys.dm_exec_describe_first_result_set's output.
+  // Each row is one column of the statement's first result set, as
+  // describeColumns reports it.
   // An expression without an alias (COUNT(*)) is described with a NULL name;
   // Malloy has no field for it, so it is left out.
   private async fieldsFromDescribedColumns(
@@ -536,11 +537,11 @@ export class SQLServerConnection
     structDef: StructDef
   ): Promise<void> {
     for (const row of rows) {
-      const name = row['column_name'] as string | null;
+      const name = row['name'] as string | null;
       if (name === null) {
         continue;
       }
-      const sqlType = row['data_type'] as string;
+      const sqlType = row['system_type_name'] as string;
       const malloyType = this.dialect.sqlTypeToMalloyType(sqlType);
       structDef.fields.push({...malloyType, name});
     }
@@ -564,9 +565,9 @@ export class SQLServerConnection
     } catch (e) {
       return `Invalid table path ${tablePath}: ${e.message}`;
     }
-    // dm_exec_describe_first_result_set resolves a three-part name
-    // (database.schema.table) anywhere on the instance, so a table in another
-    // database is described without switching databases.
+    // A three-part name (database.schema.table) resolves anywhere on the
+    // instance, so a table in another database is described without switching
+    // databases.
     const described = await this.describeColumns(`SELECT * FROM ${path}`);
     if (typeof described === 'string') {
       return described.startsWith('208:')
@@ -583,23 +584,20 @@ export class SQLServerConnection
    * object).
    */
   private async describeColumns(sql: string): Promise<QueryData | string> {
-    const infoQuery = `
-      SELECT
-        name AS column_name,
-        system_type_name AS data_type,
-        error_number,
-        error_message
-      FROM sys.dm_exec_describe_first_result_set(@sql, NULL, 0)
-      ORDER BY column_ordinal`;
     try {
-      const result = await this.runBatch(infoQuery, {sql});
-      const failed = result.rows.find(r => r['error_message'] !== null);
-      if (failed) {
-        return `${failed['error_number']}: ${failed['error_message']}`;
-      }
-      return result.rows;
+      const result = await this.runBatch(
+        'EXEC sp_describe_first_result_set @tsql = @sql',
+        {sql}
+      );
+      return [...result.rows].sort(
+        (a, b) => Number(a['column_ordinal']) - Number(b['column_ordinal'])
+      );
     } catch (error) {
-      return `0: ${error.message}`;
+      // A statement it cannot describe raises 11529 after the error that says
+      // why, such as 208 for an unknown object; mssql keeps the earlier errors
+      // in precedingErrors.
+      const cause = error.precedingErrors?.[0] ?? error;
+      return `${cause.number ?? 0}: ${cause.message}`;
     }
   }
 

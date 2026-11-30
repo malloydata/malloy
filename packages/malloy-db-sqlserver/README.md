@@ -9,7 +9,7 @@ Malloy is a modern open source language for describing data relationships and tr
 
 ## This package
 
-This package connects the `malloydata/malloy` library to Microsoft SQL Server 2017 and later, and to Azure SQL Database. The dialect is experimental: a model that uses it needs `##! experimental.dialect.sqlserver`, and the section below says what it does not do yet.
+This package allows connection to a number of Microsoft SQL Server compatible databases. The dialect is experimental: a model that uses it needs `##! experimental.dialect.sqlserver`, and the section below says what it does not do yet. It should work on SQL Server 2017 or later and on Azure SQL Database, is tested against SQL Server 2017, and has also been used to connect to the SQL analytics endpoint of a Microsoft Fabric lakehouse.
 
 ## Connecting
 
@@ -33,6 +33,10 @@ The five fields most connections need, in `malloy-config.json`:
 `server` also accepts the `host,port` form SQL Server Management Studio writes. `authentication` chooses the credential kind: `sql` (default), `azure-default`, `azure-service-principal`, `azure-msi`, `azure-access-token` or `ntlm`; the `azure-*` kinds are Microsoft Entra ID through the driver. A `connectionString` may replace the structured fields, never accompany them. Named instances (`instanceName`), availability groups (`readOnlyIntent`, `multiSubnetFailover`) and a certificate issued to another name (`hostNameInCertificate`) are advanced fields.
 
 The connection is encrypted by default. `trustServerCertificate` accepts a certificate the client cannot verify, such as a local container's; leave it off for a server you do not control. A query may run for `requestTimeoutMs` (ten minutes unless set) on one of `poolMax` pooled connections (four); cancelling it goes through the driver. Kerberos and an interactive or device-code Azure sign-in are not supported. The driver is `mssql` over tedious, pure JavaScript: no ODBC driver or platform binary to install.
+
+### Microsoft Fabric
+
+Set `authentication` to `azure-service-principal` with `tenantId`, `clientId` and `clientSecret`, for an app registration that has at least Viewer on the Fabric workspace, and `database` to the warehouse or lakehouse name.
 
 ### The database user
 
