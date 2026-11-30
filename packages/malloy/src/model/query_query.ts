@@ -3351,10 +3351,10 @@ export class QueryQuery extends QueryField {
         source = this.selectOverRows(second, source, keys, stageWriter);
         [second, ...rest] = rest;
       }
-      if (!isQuerySegment(second)) {
+      const [query, after] = [second, rest];
+      if (!isQuerySegment(query)) {
         throw new Error('Internal Error: a nest tail which is not a query');
       }
-      const keyReads = keys.map(k => ({path: [k.name]}));
       // The nest's own type, as the result it is in has it.
       const tailType = this.getResultStructDef(
         fi.parent,
@@ -3365,48 +3365,56 @@ export class QueryQuery extends QueryField {
           `Internal Error: no type for nest '${fi.turtleDef.name}'`
         );
       }
-      // P2's `extend:` extends its source, P1's output, which is R: the
-      // source of the tail query, not of the nest in it.
-      const tail: QuerySegment = {
-        type: 'reduce',
-        isRepeated: keys.length > 0,
-        extendSource: second.extendSource,
-        queryFields: [
-          ...keys.map(k => ({type: 'fieldref' as const, path: [k.name]})),
-          {
-            type: 'turtle',
-            name: '__tail',
-            pipeline: [{...second, extendSource: undefined}, ...rest],
-            ...(fi.turtleDef.forceTailQuery && {forceTailQuery: true}),
+      // `from -> { group_by: keys; nest: __tail is P2 -> … }`. P2's `extend:`
+      // extends its source, P1's output, which is `from`: the source of the
+      // tail query, not of the nest in it.
+      const tailQuery = (from: FinalizeSourceDef, keys: FieldDef[]) => {
+        const keyReads = keys.map(k => ({path: [k.name]}));
+        const tail: QuerySegment = {
+          type: 'reduce',
+          isRepeated: keys.length > 0,
+          extendSource: query.extendSource,
+          queryFields: [
+            ...keys.map(k => ({type: 'fieldref' as const, path: [k.name]})),
+            {
+              type: 'turtle',
+              name: '__tail',
+              pipeline: [{...query, extendSource: undefined}, ...after],
+              ...(fi.turtleDef.forceTailQuery && {forceTailQuery: true}),
+            },
+          ],
+          outputStruct: {
+            ...from,
+            fields: [...keys, {...tailType, name: '__tail'}],
           },
-        ],
-        outputStruct: {
-          ...source,
-          fields: [...keys, {...tailType, name: '__tail'}],
-        },
-        refSummary: {
-          fieldUsage: [...(second.refSummary?.fieldUsage ?? []), ...keyReads],
-          givenUsage: second.refSummary?.givenUsage ?? [],
-        },
-        expandedFieldUsage: [...(second.expandedFieldUsage ?? []), ...keyReads],
-        activeJoins: second.activeJoins,
-        expandedUngroupings: (second.expandedUngroupings ?? []).map(u => ({
-          ...u,
-          path: ['__tail', ...u.path],
-        })),
+          refSummary: {
+            fieldUsage: [...(query.refSummary?.fieldUsage ?? []), ...keyReads],
+            givenUsage: query.refSummary?.givenUsage ?? [],
+          },
+          expandedFieldUsage: [
+            ...(query.expandedFieldUsage ?? []),
+            ...keyReads,
+          ],
+          activeJoins: query.activeJoins,
+          expandedUngroupings: (query.expandedUngroupings ?? []).map(u => ({
+            ...u,
+            path: ['__tail', ...u.path],
+          })),
+        };
+        return QueryQuery.makeQuery(
+          {type: 'turtle', name: '~tail~', pipeline: [tail]},
+          new QueryStruct(
+            from,
+            undefined,
+            {model: this.parent.getModel()},
+            this.parent.prepareResultOptions
+          ),
+          stageWriter,
+          this.isJoinedSubquery,
+          this.structRefToQueryStruct
+        ).generateSQLFromPipeline(stageWriter).lastStageName;
       };
-      const out = QueryQuery.makeQuery(
-        {type: 'turtle', name: '~tail~', pipeline: [tail]},
-        new QueryStruct(
-          source,
-          undefined,
-          {model: this.parent.getModel()},
-          this.parent.prepareResultOptions
-        ),
-        stageWriter,
-        this.isJoinedSubquery,
-        this.structRefToQueryStruct
-      ).generateSQLFromPipeline(stageWriter);
+      const out = tailQuery(source, keys);
       const column = q(`__tail__${n}`);
       const keyOf = new Map(
         dims.map((dim, i) => [dim.column, q(keys[i].name)])
@@ -3418,15 +3426,28 @@ export class QueryQuery extends QueryField {
       );
       stage = stageWriter.addStage(
         `SELECT ${[...this.streamColumns, `NULL as ${column}`].join(', ')} FROM ${stage} WHERE group_set<>${n}\n` +
-          `UNION ALL\nSELECT ${[...put, `${q('__tail')} as ${column}`].join(', ')} FROM ${out.lastStageName}\n`
+          `UNION ALL\nSELECT ${[...put, `${q('__tail')} as ${column}`].join(', ')} FROM ${out}\n`
       );
       this.streamColumns = [...this.streamColumns, column];
-      // A parent with no first stage rows has no tail row to take.
-      const tailValue = d.sqlAnyValue(n, column);
-      this.tailQuerySQL.set(
-        fi,
-        tailType.type === 'array' ? d.sqlArrayOrEmpty(tailValue) : tailValue
-      );
+      // A parent with no first stage rows has no tail row to take. Its nest
+      // is what the tail query gives over no rows: an empty array, or the
+      // record of its aggregates over no rows.
+      let tailValue = d.sqlAnyValue(n, column);
+      if (tailType.type === 'array') {
+        tailValue = d.sqlArrayOrEmpty(tailValue);
+      } else {
+        const none = tailQuery(
+          {
+            ...source,
+            name: stageWriter.addStage(
+              `SELECT * FROM ${source.name} WHERE 1=0\n`
+            ),
+          },
+          []
+        );
+        tailValue = `COALESCE(${tailValue}, (SELECT ${q('__tail')} FROM ${none}))`;
+      }
+      this.tailQuerySQL.set(fi, tailValue);
     }
     return stage;
   }

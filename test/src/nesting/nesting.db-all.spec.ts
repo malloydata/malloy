@@ -914,6 +914,42 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
+// A nest whose last stage has no dimensions is a record, never null, even
+// when a stage keeps no rows. (What its aggregates are over no rows is not
+// the same everywhere yet: 0 in place, null in a one-stage nest.)
+test.when(testDatabase.dialect.supportsNesting)(
+  'a record nest with no rows is a record',
+  async () => {
+    const {data} = await runQuery(
+      wrapTestModel(testDatabase, '').model,
+      `
+        run: db.table('malloytest.state_facts') -> {
+          where: popular_name = 'Ava'
+          group_by: popular_name
+          nest: one_stage is { where: state = 'XX'; aggregate: k is count() }
+          nest: empty_first is {
+            where: state = 'XX'
+            group_by: state
+            aggregate: c is count()
+          } -> {
+            aggregate: k is count()
+          }
+          nest: empty_later is {
+            group_by: state
+            aggregate: c is count()
+          } -> {
+            where: c > 1000
+            aggregate: k is count()
+          }
+        }
+      `
+    );
+    for (const nest of ['one_stage', 'empty_first', 'empty_later']) {
+      expect(data[0][nest]).toHaveProperty('k');
+    }
+  }
+);
+
 // A nest whose last stage has no dimensions is one record, however many
 // stages it has.
 test.when(testDatabase.dialect.supportsNesting)(

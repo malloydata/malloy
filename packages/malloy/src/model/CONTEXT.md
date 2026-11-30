@@ -460,7 +460,9 @@ nest: __tail is P2 -> … -> Pk}` is a query with a nest one stage shorter; a ta
 more than one stage runs this way in turn. P2's `extend:` goes on that query, since
 it extends P2's source, R. The rows go back into the stream in place of R by
 `UNION ALL`, K in the dimension columns, and the stage that aggregates the nest
-takes the one `__tail` of each row (`tailQuerySQL`). Each later grouped stage is the
+takes the one `__tail` of each row (`tailQuerySQL`). A row with no rows in R has
+no `__tail`: an array nest is then `[]`, and a record nest is what the tail query
+gives over no rows (the same query, keyless, over an empty R). Each later grouped stage is the
 first stage of a nest, so its `all()`, `limit:` and order are per row of K, and it
 reads P1's nests through array joins with symmetric aggregates. A later `select:`
 stage is one row per row before it, so it runs over those rows keeping K
