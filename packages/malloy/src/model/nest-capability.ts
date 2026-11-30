@@ -45,18 +45,23 @@ export type NestStrategy =
 export function nestStrategy(
   segment: PipeSegment,
   dialect: Dialect,
-  hasSuccessor: boolean
+  hasSuccessor: boolean,
+  // A later stage of a tail query is no nested stage: a `select:` there runs
+  // over the rows of the stage before it (`QueryQuery.selectOverRows`).
+  isFirstStage = true
 ): NestStrategy {
   if (!dialect.supportsNesting) {
     return {kind: 'unsupported', reason: 'nesting-unsupported'};
   }
   // A stage with another stage after it is a nested pipeline stage, which
-  // not every dialect can run inside a view. A grouped one runs the stages
-  // after it as a query of its rows instead (`runsAsTailQuery`); a `select:`
-  // can't.
+  // not every dialect can run inside a view. A grouped first stage runs the
+  // stages after it as a query of its rows instead (`runsAsTailQuery`); a
+  // `select:` first stage has no rows of its own in the stream.
+  const nested = isFirstStage || dialect.supportsPipelinesInViews;
   if (
     hasSuccessor &&
     !dialect.supportsPipelinesInViews &&
+    isFirstStage &&
     segment.type !== 'reduce'
   ) {
     return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
@@ -64,14 +69,19 @@ export function nestStrategy(
   if (isProjectSegment(segment)) {
     // A projection applies `limit:` by slicing its aggregated array; some
     // dialects can't slice an aggregate (see sqlAggregateTurtle).
-    if (segment.limit !== undefined && !dialect.supportsNestedProjectionLimit) {
+    if (
+      segment.limit !== undefined &&
+      !dialect.supportsNestedProjectionLimit &&
+      (nested || !hasSuccessor)
+    ) {
       return {
         kind: 'unsupported',
         reason: 'nested-projection-limit-unsupported',
       };
     }
-    // Where a nest's later stages run as a tail query, every stage of it is
-    // a nested projection, which can't hold a window function.
+    // Where a nest's later stages run as a tail query, a `select:` stage is a
+    // nested projection, or runs over all of the rows before it rather than
+    // per parent row: either way it can't hold a window function.
     if (
       !dialect.supportsPipelinesInViews &&
       segment.queryFields.some(

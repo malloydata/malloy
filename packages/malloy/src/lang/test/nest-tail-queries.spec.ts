@@ -72,16 +72,20 @@ describe('nest tail queries', () => {
     `).toTranslate();
   });
 
-  test('a select: with a stage after it is refused there, at any stage', () => {
+  test('a select: stage with a stage after it runs there, but not first', () => {
     expect(model`
       source: p is _presto_.table('aTable')
       run: p -> {
         group_by: astr
         nest: n is { group_by: ai } -> { select: ai; limit: 2 } -> { select: ai }
       }
+    `).toTranslate();
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> { group_by: astr; nest: n is { select: ai } -> { select: ai } }
     `).toLog(
       errorMessage(
-        /does not support a stage after a 'select:' stage in a nested query/
+        /does not support a stage after a nested query's first stage when it is a 'select:'/
       )
     );
   });

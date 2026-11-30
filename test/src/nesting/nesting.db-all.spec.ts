@@ -756,7 +756,7 @@ describe('nested select', () => {
         `
         )
       ).rejects.toThrow(
-        /does not support a stage after a 'select:' stage in a nested query/
+        /does not support a stage after a nested query's first stage when it is a 'select:'/
       );
     }
   );
@@ -843,6 +843,40 @@ describe('Nested Source Table', () => {
       `).toMatchResult(testModel, {});
   });
 });
+
+// A select: stage with stages after it keeps a row per row before it, rows
+// which are the same included, and its limit: is per row of the nest's
+// parent: 5 for each name, not 5 in all.
+test.when(testDatabase.dialect.supportsNesting)(
+  'a select: stage between stages keeps its rows and its limit per parent',
+  async () => {
+    const {data} = await runQuery(
+      wrapTestModel(testDatabase, '').model,
+      `
+        run: db.table('malloytest.state_facts') -> {
+          where: popular_name = 'Isabella' or popular_name = 'Sophia'
+          group_by: popular_name
+          nest: n is {
+            group_by: state
+            aggregate: b is births.sum()
+          } -> {
+            select: big is b > 1000000
+            order_by: big desc
+            limit: 5
+          } -> {
+            group_by: big
+            aggregate: k is count()
+          }
+          order_by: popular_name
+        }
+      `
+    );
+    expect(data).toMatchObject([
+      {popular_name: 'Isabella', n: [{big: true, k: 5}]},
+      {popular_name: 'Sophia', n: [{big: true, k: 5}]},
+    ]);
+  }
+);
 
 // A nest which is an array is never null: with no rows it is [], whether it
 // has one stage or several, and whichever stage keeps no rows.

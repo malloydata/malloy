@@ -26,6 +26,7 @@ import type {
   PipeSegment,
   QuerySegment,
   AtomicTypeDef,
+  AtomicFieldDef,
   QueryFieldDef,
   SegmentFieldDef,
   FieldDef,
@@ -44,6 +45,7 @@ import {
   isRawSegment,
   isSourceDef,
   isQuerySegment,
+  isProjectSegment,
   mkFieldDef,
   hasExpression,
   isAtomic,
@@ -3232,6 +3234,74 @@ export class QueryQuery extends QueryField {
    * it just before the stage which aggregates `depth`, which then takes
    * each such nest's `tailQuerySQL`.
    */
+  /**
+   * A `select:` stage of a tail query, over the rows of the stage before it
+   * (`source`), each keeping the keys K of the row it belongs to; its
+   * `limit:` is per row of K, as a nested stage's is. Returns its rows.
+   */
+  private selectOverRows(
+    stage: QuerySegment,
+    source: FinalizeSourceDef,
+    keys: AtomicFieldDef[],
+    stageWriter: StageWriter
+  ): FinalizeSourceDef {
+    const d = this.parent.dialect;
+    const q = (name: string) => d.sqlQuoteIdentifier(name);
+    const keyReads = keys.map(k => ({path: [k.name]}));
+    const keyed: QuerySegment = {
+      ...stage,
+      queryFields: [
+        ...stage.queryFields,
+        ...keys.map(k => ({type: 'fieldref' as const, path: [k.name]})),
+      ],
+      limit: undefined,
+      refSummary: {
+        fieldUsage: [...(stage.refSummary?.fieldUsage ?? []), ...keyReads],
+        givenUsage: stage.refSummary?.givenUsage ?? [],
+      },
+      expandedFieldUsage: [...(stage.expandedFieldUsage ?? []), ...keyReads],
+    };
+    const out = QueryQuery.makeQuery(
+      {type: 'turtle', name: '~tail_select~', pipeline: [keyed]},
+      new QueryStruct(
+        source,
+        undefined,
+        {model: this.parent.getModel()},
+        this.parent.prepareResultOptions
+      ),
+      stageWriter,
+      this.isJoinedSubquery,
+      this.structRefToQueryStruct
+    ).generateSQLFromPipeline(stageWriter);
+    const fields = out.outputStruct.fields;
+    let name = out.lastStageName;
+    if (stage.limit !== undefined) {
+      const order = (stage.orderBy ?? []).map(o => {
+        const f =
+          typeof o.field === 'number'
+            ? fields[o.field - 1]
+            : fields.find(f => f.name === o.field);
+        if (f === undefined) {
+          throw new Error(`Internal Error: no field to order by: ${o.field}`);
+        }
+        return `${q(f.name)} ${o.dir ?? 'asc'}`;
+      });
+      const over = [
+        keys.length > 0
+          ? `PARTITION BY ${keys.map(k => q(k.name)).join(', ')}`
+          : '',
+        order.length > 0 ? `ORDER BY ${order.join(', ')}` : '',
+      ].join(' ');
+      const numbered = stageWriter.addStage(
+        `SELECT *, ROW_NUMBER() OVER (${over}) as __tail_row FROM ${name}\n`
+      );
+      name = stageWriter.addStage(
+        `SELECT ${fields.map(f => q(f.name)).join(', ')} FROM ${numbered} WHERE __tail_row <= ${stage.limit}\n`
+      );
+    }
+    return {...source, name, fields};
+  }
+
   generateTailQueries(
     depth: number,
     stageWriter: StageWriter,
@@ -3276,7 +3346,21 @@ export class QueryQuery extends QueryField {
           ...fields.map(f => `${q(`${f.name}__${n}`)} as ${q(f.name)}`),
         ].join(', ')}\nFROM ${stage}\nWHERE group_set=${n}\n`
       );
-      const [second, ...rest] = fi.turtleDef.pipeline.slice(1);
+      let [second, ...rest] = fi.turtleDef.pipeline.slice(1);
+      let source: FinalizeSourceDef = {
+        type: 'finalize',
+        name: rows,
+        dialect: d.name,
+        connection: this.parent.connectionName,
+        fields: [...keys, ...fields],
+      };
+      // A `select:` stage with stages after it is one row per row of the
+      // stage before it, so it runs over those rows, keeping K; the nest of
+      // the stages after it follows.
+      while (isProjectSegment(second) && rest.length > 0) {
+        source = this.selectOverRows(second, source, keys, stageWriter);
+        [second, ...rest] = rest;
+      }
       if (!isQuerySegment(second)) {
         throw new Error('Internal Error: a nest tail which is not a query');
       }
@@ -3291,13 +3375,6 @@ export class QueryQuery extends QueryField {
           `Internal Error: no type for nest '${fi.turtleDef.name}'`
         );
       }
-      const source: FinalizeSourceDef = {
-        type: 'finalize',
-        name: rows,
-        dialect: d.name,
-        connection: this.parent.connectionName,
-        fields: [...keys, ...fields],
-      };
       // P2's `extend:` extends its source, P1's output, which is R: the
       // source of the tail query, not of the nest in it.
       const tail: QuerySegment = {

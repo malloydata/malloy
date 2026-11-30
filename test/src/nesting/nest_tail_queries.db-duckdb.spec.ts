@@ -393,6 +393,52 @@ describe('what a later stage can say', () => {
       }
     `));
 
+  test('a select: stage, keeping rows which are the same, with a limit', () =>
+    bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: destination
+          aggregate: c is count()
+        } -> {
+          select: big is c > 100
+          order_by: big desc
+          limit: 6
+        } -> {
+          group_by: big
+          aggregate: k is count()
+          order_by: big
+        }
+        order_by: carrier
+        limit: 5
+      }
+    `));
+
+  test('select: stages in a row, with a where:', () =>
+    bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: destination
+          aggregate: c is count()
+        } -> {
+          where: c > 10
+          select: destination, c
+        } -> {
+          select: c
+        } -> {
+          group_by: c
+          aggregate: k is count()
+          order_by: c desc
+          limit: 3
+        }
+        order_by: carrier
+        limit: 5
+      }
+    `));
+
   test('calculate in a later stage', () =>
     bothWays(`
       run: flights -> {

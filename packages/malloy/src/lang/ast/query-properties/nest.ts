@@ -55,7 +55,8 @@ export class NestFieldDeclaration
           const strategy = nestStrategy(
             checkedPipeline[i],
             dialect,
-            i < checkedPipeline.length - 1
+            i < checkedPipeline.length - 1,
+            i === 0
           );
           if (strategy.kind === 'unsupported') {
             this.logError(strategy.reason, {dialect: dialect.name});
