@@ -2119,6 +2119,20 @@ export class QueryQuery extends QueryField {
             );
           }
 
+          // The nest's own dimensions break ties: its rows are unique on
+          // them within the partition, so the rows a limit keeps are the same
+          // every time the stage is computed (an engine which computes a CTE
+          // once per reference computes this one twice for a tail query).
+          const ordered = new Set(obSQL.map(o => o.trim().split(' ')[0]));
+          for (const name of result.fieldNames(
+            fi => fi.fieldUsage.type === 'result' && isScalarField(fi.f)
+          )) {
+            const column = this.parent.dialect.sqlQuoteIdentifier(
+              `${name}__${result.groupSet}`
+            );
+            if (!ordered.has(column)) obSQL.push(` ${column} ASC`);
+          }
+
           // partition for a row number is the parent if it exists.
           let p = '';
           if (result.parent && partitionSQL[result.parent.groupSet]) {
