@@ -144,6 +144,7 @@ export class MySQLConnection
     return this.connection;
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   async manifestTemporaryTable(sqlCommand: string): Promise<string> {
     const hash = makeDigest(sqlCommand);
     const tableName = `tt${hash.slice(0, this.dialect.maxIdentifierLength - 2)}`;
@@ -181,6 +182,7 @@ export class MySQLConnection
     );
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   canPersist(): this is PersistSQLResults {
     return true;
   }
