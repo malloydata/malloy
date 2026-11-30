@@ -460,11 +460,16 @@ nest: __tail is P2 -> … -> Pk}` is a query with a nest one stage shorter; a ta
 more than one stage runs this way in turn. P2's `extend:` goes on that query, since
 it extends P2's source, R. The rows go back into the stream in place of R by
 `UNION ALL`, K in the dimension columns, and the stage that aggregates the nest
-takes the one `__tail` of each row (`tailQuerySQL`). Each later stage is the first
-stage of a nest, so its `all()`, `limit:` and order are per row of K, and it reads
-P1's nests through array joins with symmetric aggregates. Every stage of such a nest
-is a nested query, so `nestStrategy` refuses there what a nested `select:` can't do:
-a stage after it, and `calculate:` in it. `##! experimental.nest_tail_queries`
+takes the one `__tail` of each row (`tailQuerySQL`). Each later grouped stage is the
+first stage of a nest, so its `all()`, `limit:` and order are per row of K, and it
+reads P1's nests through array joins with symmetric aggregates. A later `select:`
+stage is one row per row before it, so it runs over those rows keeping K
+(`selectOverRows`), its `limit:` per K by `ROW_NUMBER()`. `nestStrategy` refuses
+there what that can't do: a `select:` first stage with a stage after it (its rows are
+never rows of the stream) and `calculate:` in a `select:` stage. The stream is read
+twice (for R and in the `UNION ALL`), and an engine that computes a CTE once per
+reference (Trino, Presto) computes it twice, so a nest's `limit:` must keep the same
+rows each time: `generateSQLHavingLimit` breaks ties on the nest's own dimensions. `##! experimental.nest_tail_queries`
 (`TurtleDef.forceTailQuery`) forces tail queries where in place would run;
 `test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` checks them against in place
 on DuckDB.
