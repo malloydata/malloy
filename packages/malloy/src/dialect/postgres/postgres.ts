@@ -171,7 +171,10 @@ export class PostgresDialect extends PostgresBase {
     fieldList: DialectFieldList
   ): string {
     const fields = this.mapFields(fieldList);
-    return `TO_JSONB((ARRAY_AGG((SELECT __x FROM (SELECT ${fields}) as __x)) FILTER (WHERE group_set=${groupSet}))[1])`;
+    const nullValues = fieldList
+      .map(f => `${this.sqlLiteralString(f.rawName)}, NULL`)
+      .join(', ');
+    return `COALESCE(TO_JSONB((ARRAY_AGG((SELECT __x FROM (SELECT ${fields}) as __x)) FILTER (WHERE group_set=${groupSet}))[1]), JSONB_BUILD_OBJECT(${nullValues}))`;
   }
 
   sqlUnnestAlias(
