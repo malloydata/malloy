@@ -706,8 +706,9 @@ describe('nested select', () => {
     }
   );
 
-  // The top-level order_by holds over a multi-stage nest, however the
-  // dialect runs its later stages.
+  // The top-level order_by must be re-emitted after a multi-stage nest's
+  // carry-forward stage on non-REPLACE dialects (Trino). Otherwise the final
+  // SELECT can return these rows in arbitrary order.
   const multiStageQuery = `
       run: ${table} -> {
         group_by: f1 is substr(popular_name, 1, 1)
@@ -760,10 +761,11 @@ describe('nested select', () => {
     }
   );
 
-  // A projection-FIRST multi-stage nest (issue #2899), in place: the stage
-  // that runs its later stages reads the prior stage's group-set-suffixed
-  // columns, not the query's final names. No `limit:`, which the next test
-  // adds.
+  // A projection-FIRST multi-stage nest (issue #2899): the stage that
+  // re-pipes the nested array must carry the prior CTE's group-set-suffixed
+  // columns forward, not the query's final names. Broke only on dialects
+  // without SELECT * REPLACE (Trino); guarded here without a `limit:` so it
+  // isolates the carry-forward from the array-agg slice the limit case adds.
   test.when(testDatabase.dialect.supportsPipelinesInViews)(
     'multi-stage: a projection first stage carries forward',
     async () => {
@@ -785,10 +787,11 @@ describe('nested select', () => {
 
   // The first stage of a multi-stage nest is still a projection: its `limit:`
   // folds into that stage's array-agg ("compile the first stage and stop").
-  // This composes the projection-`limit:` fix with the multi-stage
-  // stage-combination fix from #2899 (the later stages read the
-  // group-set-suffixed names the prior stage produced, e.g. `f1__0`/`m__0`,
-  // not the final names), wherever nests run their later stages in place.
+  // This composes the projection-`limit:` fix here with the multi-stage
+  // stage-combination fix from #2899 (the carry-forward stage now references
+  // the group-set-suffixed names the prior CTE produced, e.g. `f1__0`/`m__0`,
+  // not the final names) -- so it runs wherever pipelined nests are
+  // supported, Trino included.
   test.when(testDatabase.dialect.supportsPipelinesInViews)(
     'multi-stage: a projection first-stage limit caps that stage',
     async () => {
@@ -841,10 +844,16 @@ describe('Nested Source Table', () => {
   });
 });
 
+// Trino runs a nest's later stages in place, as a correlated subquery, and
+// refuses one which filters ("Given correlated subquery is not supported"),
+// on main too. These tests have a later stage with a where: or a limit:.
+const laterStagesFilter =
+  testDatabase.dialect.supportsNesting && testDatabase.name !== 'trino';
+
 // A select: stage with stages after it keeps a row per row before it, rows
 // which are the same included, and its limit: is per row of the nest's
 // parent: 5 for each name, not 5 in all.
-test.when(testDatabase.dialect.supportsNesting)(
+test.when(laterStagesFilter)(
   'a select: stage between stages keeps its rows and its limit per parent',
   async () => {
     const {data} = await runQuery(
@@ -877,7 +886,7 @@ test.when(testDatabase.dialect.supportsNesting)(
 
 // A nest which is an array is never null: with no rows it is [], whether it
 // has one stage or several, and whichever stage keeps no rows.
-test.when(testDatabase.dialect.supportsNesting)(
+test.when(laterStagesFilter)(
   'a nest with no rows is an empty array',
   async () => {
     const {data} = await runQuery(
@@ -917,7 +926,7 @@ test.when(testDatabase.dialect.supportsNesting)(
 // A nest whose last stage has no dimensions is a record, never null, even
 // when a stage keeps no rows. (What its aggregates are over no rows is not
 // the same everywhere yet: 0 in place, null in a one-stage nest.)
-test.when(testDatabase.dialect.supportsNesting)(
+test.when(laterStagesFilter)(
   'a record nest with no rows is a record',
   async () => {
     const {data} = await runQuery(

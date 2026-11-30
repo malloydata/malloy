@@ -406,6 +406,9 @@ export abstract class Dialect {
   // null will match in a function signature
   nullMatchesFunctionSignature = true;
 
+  // support select * replace(...)
+  supportsSelectReplace = true;
+
   // Does the data path preserve bigint precision? False for dialects that
   // serialize results through JSON (postgres, presto, trino)
   supportsBigIntPrecision = true;
