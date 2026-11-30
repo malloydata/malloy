@@ -189,7 +189,6 @@ export class SQLServerDialect extends Dialect {
   supportsComplexFilteredSources = false;
   supportsArraysInData = false;
   compoundObjectInSchema = false;
-  supportsSelectReplace = false;
   supportsTempTables = false;
   // SQL Server has no boolean values: a comparison is legal only where a
   // condition is expected, `true` and `false` are (1=1) and (1=0), a `bit`

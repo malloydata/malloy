@@ -438,17 +438,17 @@ a literal `group_set` column; only the final combine stage renames them to user 
 (`"f1__0" as "f1"`). So a follow-on stage must reference the names the prior stage
 **actually emitted** (suffixed), not the final names — getting this wrong was #2899. To
 keep it straight, a stage's SELECT is built as one `StageOutputColumn[]` (`{sql, name,
-isDimension}`); the SELECT list, the `GROUP BY` positions, the pipelined carry-forward
-list, and the group_set remap list are **all derived from that one array**, so a
+isDimension}`); the SELECT list, the `GROUP BY` positions and the group_set remap list
+are **all derived from that one array**, so a
 column's downstream name can't drift from what the stage emitted.
 
 **Multi-stage nests — "compile the first stage, then stop."** For a nest pipeline of
 length > 1, `generateTurtlePipelineSQL` compiles `pipeline[0]` to its array-agg, then
 unnests that array and compiles the rest as a fresh recursive `QueryQuery`. Stitching
 the remainder back is a dialect fork: `supportUnnestArrayAgg` dialects (duckdb) inline a
-correlated subquery; others (Trino) push it through `generatePipelinedStages`, which
-emits a carry-forward CTE — `SELECT * replace (…)` when `supportsSelectReplace`, else an
-explicit column list.
+correlated subquery; others (BigQuery) push it through `generatePipelinedStages`, which
+emits `SELECT * replace (…)`: a dialect that runs a nest's later stages in place
+without `supportUnnestArrayAgg` must support `SELECT * REPLACE`.
 
 **Tail queries — a multi-stage nest where it can't run in place.** A dialect
 without `supportsPipelinesInViews` runs a nest `P1 -> P2 -> … -> Pk` whose first
@@ -475,10 +475,8 @@ rows each time: `generateSQLHavingLimit` breaks ties on the nest's own dimension
 on DuckDB.
 
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
-flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is
-reached only by a nest's later stages run in place on a dialect without
-`supportsSelectReplace`, which no dialect is today (Trino, the one without it, runs
-them as tail queries), the group_set remap **only**
+flags that `precheck` (duckdb) does not exercise: tail queries by the dialects without
+`supportsPipelinesInViews`, the group_set remap **only**
 by Databricks (`hasLateralColumnAliasInSelect`), and the lateral-join-bag `GROUP BY` by
 BigQuery/standardsql and Databricks (`cantPartitionWindowFunctionsOnExpressions`). A
 green duckdb precheck says nothing about them — run `npm run dbtest trino`/

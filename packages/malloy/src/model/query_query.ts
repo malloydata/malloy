@@ -131,8 +131,8 @@ type StageGroupMaping = {fromGroup: number; toGroup: number};
 
 // One item in a stage's SELECT list, paired with the identifier it produces and
 // whether it participates in the GROUP BY. Keeping these together is deliberate:
-// the SELECT list, the GROUP BY terms, the pipelined-stage carry-forward
-// list, and the group_set remap list are all derived from this one array, so
+// the SELECT list, the GROUP BY terms and the group_set remap list are all
+// derived from this one array, so
 // none of them can drift from the columns the stage actually emitted.
 interface StageOutputColumn {
   sql: string; // full SELECT-list item, e.g. `<expr> as "f1__0"` or `group_set`
@@ -1785,8 +1785,7 @@ export class QueryQuery extends QueryField {
     this.resultStage = this.generatePipelinedStages(
       outputPipelinedSQL,
       this.resultStage,
-      stageWriter,
-      []
+      stageWriter
     );
     return this.resultStage;
   }
@@ -1829,42 +1828,24 @@ export class QueryQuery extends QueryField {
 
   // This probably should be generated in a dialect independat way.
   //  but for now, it is just googleSQL.
+  // A nest's later stages, run in place as a correlated subquery, replace
+  // that nest's column of the stage before (`SELECT * replace`): the stage
+  // for a dialect without `supportUnnestArrayAgg`, which can't inline the
+  // subquery in the aggregate itself.
   generatePipelinedStages(
     outputPipelinedSQL: OutputPipelinedSQL[],
     lastStageName: string,
-    stageWriter: StageWriter,
-    // Every column `lastStageName` produces. The replaced turtle columns (in
-    // outputPipelinedSQL) are dropped and re-added by the pipeline expressions;
-    // everything else is carried through unchanged by its emitted name -- for a
-    // grouped stage that is the group-set-suffixed form (e.g. `f1__0`), not the
-    // final output name.
-    priorStageColumns: StageOutputColumn[],
-    finalStageOrderBy = ''
+    stageWriter: StageWriter
   ): string {
     if (outputPipelinedSQL.length === 0) {
       return lastStageName;
     }
-
     const pipelinesSQL = outputPipelinedSQL
       .map(o => `${o.pipelineSQL} as ${o.sqlFieldName}`)
       .join(',\n');
-    let retSQL: string;
-    if (this.parent.dialect.supportsSelectReplace) {
-      retSQL = `SELECT * replace (${pipelinesSQL}) FROM ${lastStageName}
-        `;
-    } else {
-      const outputFields = outputPipelinedSQL.map(f => f.sqlFieldName);
-      const fields = priorStageColumns
-        .map(c => c.name)
-        .filter(name => outputFields.indexOf(name) === -1);
-      retSQL = `SELECT ${
-        fields.length > 0 ? fields.join(', ') + ',' : ''
-      } ${pipelinesSQL} FROM ${lastStageName}`;
-      if (finalStageOrderBy.length > 0) {
-        retSQL += `\n${finalStageOrderBy}`;
-      }
-    }
-    return stageWriter.addStage(retSQL);
+    return stageWriter.addStage(
+      `SELECT * replace (${pipelinesSQL}) FROM ${lastStageName}\n`
+    );
   }
 
   generateStage0Fields(
@@ -2285,8 +2266,7 @@ export class QueryQuery extends QueryField {
     this.resultStage = this.generatePipelinedStages(
       f.outputPipelinedSQL,
       this.resultStage,
-      stageWriter,
-      f.columns
+      stageWriter
     );
 
     return this.resultStage;
@@ -2432,8 +2412,7 @@ export class QueryQuery extends QueryField {
     this.resultStage = this.generatePipelinedStages(
       f.outputPipelinedSQL,
       this.resultStage,
-      stageWriter,
-      f.columns
+      stageWriter
     );
     this.streamColumns = f.columns.map(c => c.name);
 
@@ -2451,7 +2430,6 @@ export class QueryQuery extends QueryField {
     let s = 'SELECT\n';
     // Columns this combine stage emits. Unlike the grouped stages above, these
     // are the final output names (unsuffixed), not the group-set-suffixed form.
-    // A following pipelined stage carries them forward by name.
     const columns: StageOutputColumn[] = [];
     const outputPipelinedSQL: OutputPipelinedSQL[] = [];
     for (const [name, fi] of this.rootResult.allFields) {
@@ -2535,9 +2513,7 @@ export class QueryQuery extends QueryField {
     this.resultStage = this.generatePipelinedStages(
       outputPipelinedSQL,
       this.resultStage,
-      stageWriter,
-      columns,
-      this.parent.dialect.sqlOrderByLimit(orderTerms, undefined)
+      stageWriter
     );
 
     return this.resultStage;

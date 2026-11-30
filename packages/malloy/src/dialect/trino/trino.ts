@@ -176,7 +176,6 @@ export class TrinoDialect extends PostgresBase {
   cantPartitionWindowFunctionsOnExpressions = false;
   orderByClause: OrderByClauseType = 'output_name';
   nullMatchesFunctionSignature = false;
-  supportsSelectReplace = false;
   supportsComplexFilteredSources = true;
   supportsTempTables = false;
   supportsCountApprox = true;
