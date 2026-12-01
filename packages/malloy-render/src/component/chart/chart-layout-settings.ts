@@ -123,6 +123,89 @@ function getAxisFontSettings(vegaConfig?: Config): {
   };
 }
 
+// Text used to measure the height of a line of axis text.
+const LINE_HEIGHT_SAMPLE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZgy';
+
+// Styles for measuring axis label text in the DOM. Labels are mostly numbers,
+// so they measure with tabular digits.
+function labelTextStyles(font: FontSettings) {
+  return {
+    fontFamily: font.fontFamily,
+    fontSize: font.fontSize,
+    ...(font.fontWeight && {fontWeight: font.fontWeight}),
+    width: 'fit-content',
+    opacity: '0',
+    fontVariantNumeric: 'tabular-nums',
+    position: 'absolute',
+  };
+}
+
+// Styles for measuring axis title text in the DOM.
+function titleTextStyles(font: FontSettings) {
+  return {
+    fontFamily: font.fontFamily,
+    fontSize: font.fontSize,
+    ...(font.fontWeight && {fontWeight: font.fontWeight}),
+    width: 'fit-content',
+    opacity: '0',
+    position: 'absolute',
+  };
+}
+
+// Vega config applies axisX to horizontal axes (top, bottom) and axisY to
+// vertical ones (left, right), whichever scale they read.
+function axisConfigFor(direction: 'x' | 'y', vegaConfig?: Config) {
+  return direction === 'x' ? vegaConfig?.axisX : vegaConfig?.axisY;
+}
+
+// Label padding: axisX/axisY, then axis, then `fallback`.
+function getAxisLabelPadding(
+  direction: 'x' | 'y',
+  fallback: number,
+  vegaConfig?: Config
+): number {
+  const value =
+    axisConfigFor(direction, vegaConfig)?.labelPadding ??
+    vegaConfig?.axis?.labelPadding;
+  return value !== undefined ? Number(value) : fallback;
+}
+
+// Title padding: axisX/axisY, then axis, then title.offset, then `fallback`.
+function getAxisTitlePadding(
+  direction: 'x' | 'y',
+  fallback: number,
+  vegaConfig?: Config
+): number {
+  const value =
+    axisConfigFor(direction, vegaConfig)?.titlePadding ??
+    vegaConfig?.axis?.titlePadding ??
+    vegaConfig?.title?.offset;
+  return value !== undefined ? Number(value) : fallback;
+}
+
+// A measure scale over [minVal, maxVal], rounded out the way the chart's
+// `nice: true` scale rounds it, so tick labels are measured as drawn.
+function niceMeasureScale(minVal: number, maxVal: number, length: number) {
+  return scale('linear')().domain([minVal, maxVal]).nice().range([length, 0]);
+}
+
+// Width of the widest measure tick label. The widest labels are at the ends
+// of the (rounded-out) domain.
+function widestMeasureTickLabel(
+  measureField: Field,
+  domain: number[],
+  styles: ReturnType<typeof labelTextStyles>
+): number {
+  const format = (value: number) =>
+    measureField.isBasic()
+      ? renderNumericField(measureField, value)
+      : locale().format(',')(value);
+  return Math.max(
+    getTextWidthDOM(format(domain[0]), styles),
+    getTextWidthDOM(format(domain[1]), styles)
+  );
+}
+
 export function getXAxisSettings({
   maxString,
   chartHeight,
@@ -144,67 +227,20 @@ export function getXAxisSettings({
   let labelAngle = -90;
   let labelAlign: AlignValue | undefined = 'right';
   let labelLimit = 0;
-  let xTitleSize = 12;
-  let xTitleOffset = 16;
-  let xLabelPadding = 6;
 
-  // Get font settings from vega config
   const fontSettings = getAxisFontSettings(vegaConfig);
-  const xLabelFontStyles = {
-    fontFamily: fontSettings.xLabel.fontFamily,
-    fontSize: fontSettings.xLabel.fontSize,
-    ...(fontSettings.xLabel.fontWeight && {
-      fontWeight: fontSettings.xLabel.fontWeight,
-    }),
-    width: 'fit-content',
-    opacity: '0',
-    fontVariantNumeric: 'tabular-nums',
-    position: 'absolute',
-  };
-
-  const xTitleFontStyles = {
-    fontFamily: fontSettings.xTitle.fontFamily,
-    fontSize: fontSettings.xTitle.fontSize,
-    ...(fontSettings.xTitle.fontWeight && {
-      fontWeight: fontSettings.xTitle.fontWeight,
-    }),
-    width: 'fit-content',
-    opacity: '0',
-    position: 'absolute',
-  };
-
-  // Measure X title size dynamically
-  xTitleSize = getTextHeightDOM(
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZgy',
-    xTitleFontStyles
+  const xLabelFontStyles = labelTextStyles(fontSettings.xLabel);
+  const xTitleSize = getTextHeightDOM(
+    LINE_HEIGHT_SAMPLE,
+    titleTextStyles(fontSettings.xTitle)
   );
-
-  // Calculate dynamic X title offset with fallback chain
-  const axisXTitlePadding = vegaConfig?.axisX?.titlePadding;
-  const axisTitlePadding = vegaConfig?.axis?.titlePadding;
-  const configTitleOffset = vegaConfig?.title?.offset;
-
-  if (axisXTitlePadding !== undefined) {
-    xTitleOffset = Number(axisXTitlePadding);
-  } else if (axisTitlePadding !== undefined) {
-    xTitleOffset = Number(axisTitlePadding);
-  } else if (configTitleOffset !== undefined) {
-    xTitleOffset = Number(configTitleOffset);
-  }
-
-  // Calculate dynamic X label padding with fallback chain
-  const axisXLabelPadding = vegaConfig?.axisX?.labelPadding;
-  const axisLabelPadding = vegaConfig?.axis?.labelPadding;
-  if (axisXLabelPadding !== undefined) {
-    xLabelPadding = Number(axisXLabelPadding);
-  } else if (axisLabelPadding !== undefined) {
-    xLabelPadding = Number(axisLabelPadding);
-  }
+  const xTitleOffset = getAxisTitlePadding('x', 16, vegaConfig);
+  const xLabelPadding = getAxisLabelPadding('x', 6, vegaConfig);
 
   const maxStringSize = getTextWidthDOM(maxString, xLabelFontStyles);
   const ellipsesSize = getTextWidthDOM('...', xLabelFontStyles);
   const horizontalLabelHeight = getTextHeightDOM(
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZgy',
+    LINE_HEIGHT_SAMPLE,
     xLabelFontStyles
   );
 
@@ -417,10 +453,7 @@ function measureAxisMetrics(
   titleFontSize: number;
   titleFontWeight?: FontWeightValue;
 } {
-  const yScale = scale('linear')()
-    .domain([minVal, maxVal])
-    .nice()
-    .range([chartHeight, 0]);
+  const yScale = niceMeasureScale(minVal, maxVal, chartHeight);
   const domain = yScale.domain();
   const tickCount = Math.ceil(chartHeight / 40);
   const topOverflowExtra = topTickOverflowExtra(
@@ -429,64 +462,16 @@ function measureAxisMetrics(
     chartHeight
   );
 
-  const maxAxisVal = domain.at(1);
-  const minAxisVal = domain.at(0);
-  const l = locale();
-  const formattedMin = yField.isBasic()
-    ? renderNumericField(yField, minAxisVal)
-    : l.format(',')(minAxisVal);
-  const formattedMax = yField.isBasic()
-    ? renderNumericField(yField, maxAxisVal)
-    : l.format(',')(maxAxisVal);
-
-  const yLabelFontStyles = {
-    fontFamily: fontSettings.yLabel.fontFamily,
-    fontSize: fontSettings.yLabel.fontSize,
-    ...(fontSettings.yLabel.fontWeight && {
-      fontWeight: fontSettings.yLabel.fontWeight,
-    }),
-    width: 'fit-content',
-    opacity: '0',
-    fontVariantNumeric: 'tabular-nums',
-    position: 'absolute',
-  };
-  const yTitleFontStyles = {
-    fontFamily: fontSettings.yTitle.fontFamily,
-    fontSize: fontSettings.yTitle.fontSize,
-    ...(fontSettings.yTitle.fontWeight && {
-      fontWeight: fontSettings.yTitle.fontWeight,
-    }),
-    width: 'fit-content',
-    opacity: '0',
-    position: 'absolute',
-  };
-
   const yTitleSize = getTextHeightDOM(
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZgy',
-    yTitleFontStyles
+    LINE_HEIGHT_SAMPLE,
+    titleTextStyles(fontSettings.yTitle)
   );
-
-  const axisYTitlePadding = vegaConfig?.axisY?.titlePadding;
-  const axisTitlePadding = vegaConfig?.axis?.titlePadding;
-  const configTitleOffset = vegaConfig?.title?.offset;
-  let yTitleOffset = yTitleSize;
-  if (axisYTitlePadding !== undefined) yTitleOffset = Number(axisYTitlePadding);
-  else if (axisTitlePadding !== undefined)
-    yTitleOffset = Number(axisTitlePadding);
-  else if (configTitleOffset !== undefined)
-    yTitleOffset = Number(configTitleOffset);
-
-  const axisYLabelPadding = vegaConfig?.axisY?.labelPadding;
-  const axisLabelPadding = vegaConfig?.axis?.labelPadding;
-  let yLabelPadding = 6;
-  if (axisYLabelPadding !== undefined)
-    yLabelPadding = Number(axisYLabelPadding);
-  else if (axisLabelPadding !== undefined)
-    yLabelPadding = Number(axisLabelPadding);
-
-  const maxYLabelWidth = Math.max(
-    getTextWidthDOM(formattedMin, yLabelFontStyles),
-    getTextWidthDOM(formattedMax, yLabelFontStyles)
+  const yTitleOffset = getAxisTitlePadding('y', yTitleSize, vegaConfig);
+  const yLabelPadding = getAxisLabelPadding('y', 6, vegaConfig);
+  const maxYLabelWidth = widestMeasureTickLabel(
+    yField,
+    domain,
+    labelTextStyles(fontSettings.yLabel)
   );
   const width = maxYLabelWidth + 2 * yTitleOffset + yTitleSize + yLabelPadding;
 
@@ -603,11 +588,7 @@ export function getChartLayoutSettings(
       yTickCount = m.tickCount;
     }
   } else {
-    yDomain = scale('linear')()
-      .domain([minVal, maxVal])
-      .nice()
-      .range([chartHeight, 0])
-      .domain();
+    yDomain = niceMeasureScale(minVal, maxVal, chartHeight).domain();
   }
 
   // Secondary (right) measure axis for combo charts.
@@ -711,5 +692,167 @@ export function getChartLayoutSettings(
     totalWidth,
     totalHeight,
     isSpark,
+  };
+}
+
+// The category label band of a horizontal bar chart may take at most this
+// fraction of the chart width before labels are truncated.
+const MAX_HORIZONTAL_LABEL_WIDTH_FRACTION = 0.3;
+// Space between the category labels and the axis title.
+const HORIZONTAL_LABEL_TITLE_GAP = 4;
+// Room for a label drawn a little wider than it measured (text measured
+// before the chart's font loads comes out a few percent narrow).
+const HORIZONTAL_LABEL_SLACK = 8;
+// Room above the plot for the hover reference line's value label.
+const HORIZONTAL_BAR_TOP_PADDING = 16;
+
+export type HorizontalBarLayout = {
+  padding: ChartLayoutSettings['padding'];
+  // The category axis down the left side.
+  categoryAxis: {
+    labelLimit: number;
+    // Measured width of the label band. Passed to Vega as minExtent (Vega
+    // otherwise caps the extent at 200px, putting the title over long labels).
+    labelBand: number;
+    // The widest the drawn labels can be (the cap, past which they are cut
+    // off). Passed to Vega as maxExtent, so the title is placed beyond the
+    // labels as actually drawn even when they measured narrower.
+    labelMaxBand: number;
+    labelPadding: number;
+    titlePadding: number;
+  };
+  // The measure axis along the bottom.
+  measureAxis: HorizontalMeasureAxisSize & {tickCount: number};
+};
+
+// The bottom (measure) axis of a horizontal bar chart, measured from fonts
+// and config only, so it is known before the plotted categories are.
+type HorizontalMeasureAxisSize = {
+  // The whole axis: labels, label padding, title padding and title.
+  height: number;
+  labelHeight: number;
+  labelPadding: number;
+  titlePadding: number;
+};
+
+function getHorizontalMeasureAxisSize(
+  vegaConfig?: Config
+): HorizontalMeasureAxisSize {
+  const fonts = getAxisFontSettings(vegaConfig);
+  const labelHeight = getTextHeightDOM(
+    LINE_HEIGHT_SAMPLE,
+    labelTextStyles(fonts.xLabel)
+  );
+  const titleHeight = getTextHeightDOM(
+    LINE_HEIGHT_SAMPLE,
+    titleTextStyles(fonts.xTitle)
+  );
+  const labelPadding = getAxisLabelPadding('x', 6, vegaConfig);
+  const titlePadding = getAxisTitlePadding('x', 16, vegaConfig);
+  return {
+    height: labelHeight + labelPadding + titlePadding + titleHeight,
+    labelHeight,
+    labelPadding,
+    titlePadding,
+  };
+}
+
+/**
+ * Height of the plot of a horizontal bar chart: the chart height less the
+ * room above the plot and the measure axis below it. This is the length the
+ * category bars share.
+ */
+export function getHorizontalBarPlotHeight(
+  chartSettings: ChartLayoutSettings,
+  vegaConfig?: Config
+): number {
+  return Math.max(
+    0,
+    chartSettings.totalHeight -
+      HORIZONTAL_BAR_TOP_PADDING -
+      getHorizontalMeasureAxisSize(vegaConfig).height
+  );
+}
+
+/**
+ * Layout for a bar chart drawn horizontally: categories down the left, the
+ * measure along the bottom. `chartSettings` is the chart's ordinary
+ * (vertical) layout, which supplies the chart size. The left axis takes
+ * Vega's axisY config and the bottom axis takes axisX, as Vega applies them.
+ */
+export function getHorizontalBarLayout({
+  chartSettings,
+  maxCategoryLabel,
+  measureField,
+  measureDomain,
+  vegaConfig,
+}: {
+  chartSettings: ChartLayoutSettings;
+  maxCategoryLabel: string;
+  measureField: Field;
+  measureDomain: [number, number];
+  vegaConfig?: Config;
+}): HorizontalBarLayout {
+  const chartWidth = chartSettings.totalWidth;
+  const fonts = getAxisFontSettings(vegaConfig);
+
+  // Category axis (left). Labels are horizontal, so the band is as wide as
+  // the longest label, capped so the plot keeps most of the width.
+  const categoryLabelStyles = labelTextStyles(fonts.yLabel);
+  const labelWidth = getTextWidthDOM(maxCategoryLabel, categoryLabelStyles);
+  const ellipsisWidth = getTextWidthDOM('...', categoryLabelStyles);
+  const labelCap = MAX_HORIZONTAL_LABEL_WIDTH_FRACTION * chartWidth;
+  const truncate = labelWidth > labelCap;
+  // Vega treats labelLimit=0 as "no limit".
+  const labelLimit = truncate ? Math.max(1, labelCap) : 0;
+  const labelBand = truncate ? labelCap + ellipsisWidth : labelWidth;
+  const labelMaxBand = labelCap + ellipsisWidth;
+  const categoryLabelPadding = getAxisLabelPadding('y', 6, vegaConfig);
+  const categoryTitlePadding = getAxisTitlePadding('y', 10, vegaConfig);
+  const categoryTitleSize = getTextHeightDOM(
+    LINE_HEIGHT_SAMPLE,
+    titleTextStyles(fonts.yTitle)
+  );
+  const left =
+    labelBand +
+    categoryLabelPadding +
+    categoryTitlePadding +
+    categoryTitleSize +
+    HORIZONTAL_LABEL_TITLE_GAP +
+    HORIZONTAL_LABEL_SLACK;
+
+  // Measure axis (bottom). Tick labels are short numbers, laid flat.
+  const measureAxis = getHorizontalMeasureAxisSize(vegaConfig);
+  const measureLabelStyles = labelTextStyles(fonts.xLabel);
+
+  // The last tick label is centered on the plot's right edge; leave room for
+  // half of it.
+  const [minVal, maxVal] = measureDomain;
+  const widestTick = widestMeasureTickLabel(
+    measureField,
+    niceMeasureScale(minVal, maxVal, chartWidth).domain(),
+    measureLabelStyles
+  );
+  const right = Math.max(8, widestTick / 2);
+
+  const plotAreaWidth = Math.max(0, chartWidth - left - right);
+  // Tick labels are laid flat, so each needs its own width plus a gap.
+  const tickCount = Math.max(2, Math.floor(plotAreaWidth / (widestTick + 24)));
+
+  return {
+    padding: {
+      top: HORIZONTAL_BAR_TOP_PADDING,
+      left,
+      right,
+      bottom: measureAxis.height,
+    },
+    categoryAxis: {
+      labelLimit,
+      labelBand,
+      labelMaxBand,
+      labelPadding: categoryLabelPadding,
+      titlePadding: categoryTitlePadding + HORIZONTAL_LABEL_TITLE_GAP,
+    },
+    measureAxis: {...measureAxis, tickCount},
   };
 }
