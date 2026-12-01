@@ -7,7 +7,7 @@ import type {Tag} from '@malloydata/malloy-tag';
 import type {Channel} from '../types';
 import type {RepeatedRecordField} from '../../data_tree';
 import {walkFields} from '../../util';
-import {normalizedVizTag} from '../tag-utils';
+import {convertLegacyToVizTag} from '../tag-utils';
 
 export type BarChartSettings = {
   xChannel: Channel;
@@ -22,7 +22,7 @@ export function getBarChartSettings(
   explore: RepeatedRecordField,
   tagOverride?: Tag
 ): BarChartSettings {
-  const normalizedTag = normalizedVizTag(explore, tagOverride);
+  const normalizedTag = convertLegacyToVizTag(tagOverride ?? explore.tag);
 
   if (normalizedTag.text('viz') !== 'bar') {
     throw new Error(

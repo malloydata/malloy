@@ -14,7 +14,8 @@ import type {Tag} from '@malloydata/malloy-tag';
 import {resolveBuiltInTags} from '@/component/tag-configs';
 import {getBuiltInRendererValidationSpec} from '@/component/renderer-validation-specs';
 import {
-  normalizedVizTag,
+  CHART_TAG_VIZ_TYPES,
+  convertLegacyToVizTag,
   VIZ_CHART_TYPES,
   VIZ_PLUGIN_TYPES,
 } from '@/component/tag-utils';
@@ -289,6 +290,34 @@ export class RenderFieldMetadata {
       }
     }
 
+    // --- More than one chart tag and no viz ---
+    // `viz` is the one way to choose between charts. Without it, two chart
+    // tags (often one inherited from a view, one on the nest) are ambiguous.
+    // The render still proceeds.
+    // Reading the chart tags from field.tag also marks them read, so a tag
+    // turned off by `viz` is not reported as unknown.
+    const chartTags = Object.keys(CHART_TAG_VIZ_TYPES).filter(name =>
+      tag.has(name)
+    );
+    // field.tag may already hold a `viz` that convertLegacyToVizTag added
+    // (Tag.set changes a tag in place), so ask the annotations whether the
+    // author wrote one.
+    if (
+      chartTags.length > 1 &&
+      !tagFromAnnotations(field.field.annotations, '').has('viz')
+    ) {
+      const quoted = chartTags.map(name => `'${name}'`);
+      const which =
+        quoted.length === 2
+          ? `${quoted[0]} and ${quoted[1]} both apply`
+          : `${quoted.slice(0, -1).join(', ')} and ${quoted.at(-1)} all apply`;
+      const lastTag = chartTags[chartTags.length - 1];
+      log.error(
+        `Chart tags ${which} to field '${field.name}'. Add viz= to choose one, e.g. # viz=${CHART_TAG_VIZ_TYPES[lastTag]}`,
+        tag.tag(lastTag)
+      );
+    }
+
     const sizeVal = tag.text('size');
     if (sizeVal !== undefined) {
       const validSizes = ['fill', 'spark', 'xs', 'sm', 'md', 'lg', 'xl', '2xl'];
@@ -342,7 +371,7 @@ export class RenderFieldMetadata {
     // viz namespace so this check catches both old and new tag forms —
     // matching what the chart settings builders do.
     if (field.isNest()) {
-      const normalizedTag = normalizedVizTag(field);
+      const normalizedTag = convertLegacyToVizTag(tag);
       const vizTag = normalizedTag.tag('viz');
       if (vizTag) {
         const childByName = new Map(field.fields.map(f => [f.name, f]));
@@ -441,7 +470,7 @@ export class RenderFieldMetadata {
     // Normalize legacy # bar_chart / # line_chart so mode validation
     // catches both old and new tag forms.
     if (field.isNest()) {
-      const vizTag = normalizedVizTag(field).tag('viz');
+      const vizTag = convertLegacyToVizTag(tag).tag('viz');
       if (vizTag) {
         const modeVal = vizTag.text('mode');
         if (modeVal !== undefined) {
@@ -458,7 +487,7 @@ export class RenderFieldMetadata {
         // axis pins exist only on the combo chart, so these run only when the
         // viz type is 'combo'. Firing them for any `viz` tag would tell a bar
         // chart to "Fix: # combo_chart { ... }" for a tag bar charts don't have.
-        const isComboChart = normalizedVizTag(field).text('viz') === 'combo';
+        const isComboChart = convertLegacyToVizTag(tag).text('viz') === 'combo';
         // Combo chart per-axis mark type. Invalid values fall back to the
         // channel default in getComboChartSettings, so this warns (like an
         // unknown `size`) rather than erroring — but it must still be reported

@@ -7,7 +7,7 @@ import type {Tag} from '@malloydata/malloy-tag';
 import type {Channel, YChannel, SeriesChannel} from '@/component/types';
 import type {Field, NestField} from '@/data_tree';
 import {walkFields, deepMerge} from '@/util';
-import {normalizedVizTag} from '@/component/tag-utils';
+import {convertLegacyToVizTag} from '@/component/tag-utils';
 import {
   defaultLineChartSettings,
   type LineChartSettings,
@@ -87,7 +87,7 @@ export function getLineChartSettings(
   jsDefaults?: Partial<LineChartSettings>,
   modelTag?: Tag
 ): LineChartSettings {
-  const normalizedTag = normalizedVizTag(explore, tagOverride);
+  const normalizedTag = convertLegacyToVizTag(tagOverride ?? explore.tag);
 
   if (normalizedTag.text('viz') !== 'line') {
     throw new Error(

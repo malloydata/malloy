@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Which visualization a field gets, as decided by the built renderer with
-// all of its built-in plugins registered: an explicit `viz` wins over every
-// chart tag, and without `viz` the last-declared chart tag wins.
+// Choosing between charts, checked against the built renderer with all of
+// its built-in plugins registered: an explicit `viz` wins over every chart
+// tag, and two chart tags without `viz` log an error.
 
 import {runtimeFor} from '../runtimes';
 
@@ -31,7 +31,10 @@ afterAll(async () => {
 
 const SQL_SOURCE = 'duckdb.sql("SELECT 1 as val, \'a\' as str")';
 
-/** Name of the renderer each named top-level field of query `q` gets. */
+/**
+ * Compile query `q`, set it on a renderer, and return the `renderAs()` value
+ * of its top-level field `fieldName` plus every log message for the result.
+ */
 async function renderAs(
   malloySource: string,
   fieldName: string
@@ -77,6 +80,15 @@ describe('explicit viz wins over every chart tag', () => {
     );
   });
 
+  test.each([
+    '# shape_map viz=table',
+    '# segment_map viz=table',
+    '# scatter_chart viz=table',
+    '# scatter_chart viz=bar',
+  ])('%s logs nothing (the turned-off tag is not unknown)', async tags => {
+    expect((await renderAs(nestTagged(tags), 'by_val')).logs).toEqual([]);
+  });
+
   test.each(['big_value', 'scatter', 'shape_map', 'segment_map'])(
     'viz=%s is a valid viz type',
     async viz => {
@@ -86,60 +98,72 @@ describe('explicit viz wins over every chart tag', () => {
   );
 });
 
-describe('without viz, the last-declared chart tag wins', () => {
-  test.each([
-    ['# bar_chart\n# big_value', 'big_value'],
-    ['# big_value\n# bar_chart', 'bar'],
-    ['# line_chart\n# scatter_chart', 'scatter_chart'],
-    ['# shape_map\n# line_chart', 'line'],
-  ])('%j renders as %s', async (tags, expected) => {
-    expect((await renderAs(nestTagged(tags), 'by_val')).renderAs).toBe(
-      expected
+describe('two chart tags without viz log an error', () => {
+  // Logs cover the whole result, so keep only this field's chart-tag errors.
+  const chartTagErrors = (logs: string[], field = 'by_val') =>
+    logs.filter(
+      m => m.startsWith('Chart tags ') && m.includes(`field '${field}'`)
     );
+
+  test('names both tags and the field, and suggests viz=', async () => {
+    const {logs} = await renderAs(
+      nestTagged('# bar_chart\n# big_value'),
+      'by_val'
+    );
+    expect(chartTagErrors(logs)).toEqual([
+      "Chart tags 'bar_chart' and 'big_value' both apply to field 'by_val'. Add viz= to choose one, e.g. # viz=big_value",
+    ]);
   });
 
-  test("a nest's own chart tag replaces the one its view declares", async () => {
+  test('names every tag when there are more than two', async () => {
+    const {logs} = await renderAs(
+      nestTagged('# line_chart scatter_chart shape_map'),
+      'by_val'
+    );
+    expect(chartTagErrors(logs)).toEqual([
+      "Chart tags 'line_chart', 'scatter_chart' and 'shape_map' all apply to field 'by_val'. Add viz= to choose one, e.g. # viz=shape_map",
+    ]);
+  });
+
+  test('the error is the only message; no tag is reported as unknown', async () => {
+    const {logs} = await renderAs(
+      nestTagged('# bar_chart scatter_chart'),
+      'by_val'
+    );
+    expect(logs).toEqual([
+      "Chart tags 'bar_chart' and 'scatter_chart' both apply to field 'by_val'. Add viz= to choose one, e.g. # viz=scatter",
+    ]);
+  });
+
+  test('an explicit viz clears it', async () => {
+    const {logs} = await renderAs(
+      nestTagged('# bar_chart\n# big_value\n# viz=bar'),
+      'by_val'
+    );
+    expect(chartTagErrors(logs)).toEqual([]);
+  });
+
+  test("a view's tag plus the nest's own tag logs it; -tag removal clears it", async () => {
     const source = `
       source: s is ${SQL_SOURCE} extend {
         # bar_chart
         view: by_str is { group_by: str; aggregate: c is count() }
-        # line_chart
-        view: by_val is { group_by: val; aggregate: c is count() }
       }
       query: q is s -> {
         group_by: str
         # big_value
-        nest: own_over_bar is by_str
-        # scatter_chart
-        nest: own_over_line is by_val
-      }
-    `;
-    expect((await renderAs(source, 'own_over_bar')).renderAs).toBe('big_value');
-    expect((await renderAs(source, 'own_over_line')).renderAs).toBe(
-      'scatter_chart'
-    );
-  });
-
-  test('a chart tag declared again moves to last place', async () => {
-    // The merged tag keeps a re-declared key where it first appeared, so the
-    // order has to come from the annotation lines.
-    const source = `
-      source: s is ${SQL_SOURCE} extend {
-        # scatter_chart
-        # big_value
-        view: by_str is { group_by: str; aggregate: c is count() }
-      }
-      query: q is s -> {
-        group_by: str
-        # scatter_chart
-        nest: redeclared is by_str
-        # -big_value
+        nest: inherited is by_str
+        # -bar_chart big_value
         nest: removed is by_str
       }
     `;
-    expect((await renderAs(source, 'redeclared')).renderAs).toBe(
-      'scatter_chart'
-    );
-    expect((await renderAs(source, 'removed')).renderAs).toBe('scatter_chart');
+    expect(
+      chartTagErrors((await renderAs(source, 'inherited')).logs, 'inherited')
+    ).toEqual([
+      "Chart tags 'bar_chart' and 'big_value' both apply to field 'inherited'. Add viz= to choose one, e.g. # viz=big_value",
+    ]);
+    const removed = await renderAs(source, 'removed');
+    expect(chartTagErrors(removed.logs, 'removed')).toEqual([]);
+    expect(removed.renderAs).toBe('big_value');
   });
 });

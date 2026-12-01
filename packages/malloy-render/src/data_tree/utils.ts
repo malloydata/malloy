@@ -28,7 +28,7 @@ import {
   TimestampField,
 } from './fields';
 import {
-  normalizedVizTag,
+  convertLegacyToVizTag,
   VIZ_CHART_TYPES,
   VIZ_PLUGIN_TYPES,
 } from '../component/tag-utils';
@@ -175,7 +175,7 @@ export function isSQLNativeFieldInfo(
 
 // Legacy renderer tags that map directly to a renderAs value. Chart types
 // (bar_chart/line_chart/combo_chart) are intentionally NOT listed here — they
-// are normalized to `viz=…` by normalizedVizTag and dispatched via the
+// are normalized to `viz=…` by convertLegacyToVizTag and dispatched via the
 // single VIZ_CHART_TYPES source of truth in the `viz` block below, so listing
 // them here would duplicate that concept.
 const RENDER_TAG_LIST = [
@@ -201,7 +201,7 @@ export function shouldRenderAs({
   const pluginRender = field.getPlugins().at(0)?.name;
   if (pluginRender) return pluginRender;
 
-  const tag = normalizedVizTag(field, tagOverride);
+  const tag = convertLegacyToVizTag(tagOverride ?? field.tag);
 
   // Check viz property first (new approach)
   const vizType = tag.text('viz');
