@@ -27,7 +27,6 @@ function getDataValue(data: Cell): Date | string | number | null {
   throw new Error('Invalid field type for scatter chart.');
 }
 
-/** One row's record for the scatter spec. */
 export function mapScatterRow(
   row: RecordCell,
   timezone: string | undefined
@@ -43,7 +42,6 @@ export function mapScatterRow(
   return mapped;
 }
 
-/** The scatter's columns, by position: x, y, then optional color, size, shape. */
 function scatterChannels(field: NestField) {
   const [x, y, color, size, shape] = field.fields;
   return {x, y, color, size, shape};
@@ -63,10 +61,6 @@ export function scatterTooltip(field: NestField) {
 // category range at it, which would hide the theme's series colors.
 const {color: _namedColors, ...SCATTER_CONFIG} = DEFAULT_SPEC.config ?? {};
 
-/**
- * The scatter chart's Vega-Lite spec. It reads its rows (see mapScatterRow)
- * from ChartV2's values data source at render time.
- */
 export function generateScatterChartSpec(field: NestField): lite.TopLevelSpec {
   const {
     x: xField,

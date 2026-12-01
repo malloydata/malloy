@@ -55,10 +55,6 @@ export function segmentMapTooltip(field: NestField) {
         };
 }
 
-/**
- * The segment map's Vega-Lite spec. It reads its rows (see mapSegmentRow) from
- * ChartV2's values data source at render time.
- */
 export function generateSegmentMapSpec(
   field: NestField,
   explicitTheme?: MalloyExplicitTheme

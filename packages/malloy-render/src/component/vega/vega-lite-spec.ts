@@ -37,7 +37,7 @@ export function chartVegaConfig(
   return mergeVegaConfigs(
     mergeVegaConfigs(baseVegaConfig(), chartConfig ?? {}),
     vegaConfigOverride
-  ) as Config;
+  );
 }
 
 /**
@@ -103,7 +103,6 @@ export function cellText(row: RecordCell, field: Field): string {
   return renderCellValue(row.column(field.name));
 }
 
-/** One labeled line of a tooltip. */
 export function tooltipLine(
   row: RecordCell,
   field: Field

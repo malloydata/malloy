@@ -69,10 +69,6 @@ export function shapeMapTooltip(field: NestField) {
   });
 }
 
-/**
- * The shape map's Vega-Lite spec. It reads its rows (see mapShapeRow) from
- * ChartV2's values data source at render time.
- */
 export function generateShapeMapSpec(
   field: NestField,
   explicitTheme?: MalloyExplicitTheme
