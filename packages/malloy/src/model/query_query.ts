@@ -570,6 +570,23 @@ export class QueryQuery extends QueryField {
             groupSet: -1,
           });
         }
+      } else if (
+        destResult.parent !== undefined &&
+        (destResult.firstSegment.filterList ?? []).some(f =>
+          expressionIsScalar(f.expressionType)
+        )
+      ) {
+        // `all(x)` reads the parent's group set, which the nest's own
+        // `where:` doesn't filter. A nest with a `where:` gets a group set of
+        // its own for it, which the `where:` does (generateSQLWhereChildren).
+        const key = groupingKey('all', []);
+        if (destResult.ungroupedSets.get(key) === undefined) {
+          destResult.ungroupedSets.set(key, {
+            type: 'all',
+            fields: [],
+            groupSet: -1,
+          });
+        }
       }
     }
   }
@@ -1992,7 +2009,13 @@ export class QueryQuery extends QueryField {
         if (fir.firstSegment.type !== 'project') {
           const turtleWhere = this.generateSQLFilters(fir, 'where');
           if (turtleWhere.present()) {
-            const groupSets = fir.childGroups.join(',');
+            // The nest's rows, and the rows its `all()` and `exclude()` read
+            // (theirs and those of the nests in it).
+            const ungrouped = (r: FieldInstanceResult): number[] => [
+              ...[...r.ungroupedSets.values()].map(u => u.groupSet),
+              ...r.structs().flatMap(ungrouped),
+            ];
+            const groupSets = [...fir.childGroups, ...ungrouped(fir)].join(',');
             wheres.add(
               `(group_set NOT IN (${groupSets})` +
                 ` OR (group_set IN (${groupSets}) AND (${turtleWhere.sql()})))`

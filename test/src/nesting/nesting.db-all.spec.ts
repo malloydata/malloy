@@ -977,3 +977,44 @@ test.when(
     baseMax3 = b;
   }
 });
+
+// A nest's where: filters the rows its all() and exclude() read, at its own
+// level and in the nests inside it, as a query's where: does: each nest gives
+// what its stage gives as a query with the where: added.
+test.when(testDatabase.dialect.supportsNesting)(
+  "a nest's where: filters what its all() and exclude() read",
+  async () => {
+    const tm = wrapTestModel(testDatabase, '');
+    const source = "db.table('malloytest.airports')";
+    const stage = `
+      group_by: fac_type
+      aggregate:
+        c is count()
+        a is all(count())
+        f is all(count(), fac_type)
+        x is exclude(count(), fac_type)
+      order_by: fac_type`;
+    const nested = await runQuery(
+      tm.model,
+      `run: ${source} -> {
+        where: state = 'AK'
+        group_by: state
+        nest: n is { where: elevation > 100; ${stage} }
+        nest: o is {
+          where: elevation > 100
+          group_by: one is 1
+          nest: i is { ${stage} }
+        }
+      }`
+    );
+    const query = await runQuery(
+      tm.model,
+      `run: ${source} -> { where: state = 'AK' and elevation > 100; ${stage} }`
+    );
+    const rows = (d: unknown) =>
+      JSON.stringify(d, (_k, v) => (typeof v === 'bigint' ? Number(v) : v));
+    const [row] = nested.data as {n: unknown; o: {i: unknown}[]}[];
+    expect(rows(row.n)).toEqual(rows(query.data));
+    expect(rows(row.o[0].i)).toEqual(rows(query.data));
+  }
+);

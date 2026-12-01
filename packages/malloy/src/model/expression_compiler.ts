@@ -991,7 +991,12 @@ export function generateUngroupedFragment(
     }
     totalGroupSet = ungroupSet.groupSet;
   } else {
-    totalGroupSet = resultSet.parent ? resultSet.parent.groupSet : 0;
+    // A nest with a `where:` has its own group set for `all(x)`; see
+    // QueryQuery's ungrouping registration.
+    ungroupSet = resultSet.ungroupedSets.get(groupingKey('all', []));
+    totalGroupSet =
+      ungroupSet?.groupSet ??
+      (resultSet.parent ? resultSet.parent.groupSet : 0);
   }
 
   const s = exprToSQL(
