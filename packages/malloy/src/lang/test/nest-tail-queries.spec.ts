@@ -85,7 +85,7 @@ describe('nest tail queries', () => {
       run: p -> { group_by: astr; nest: n is { select: ai } -> { select: ai } }
     `).toLog(
       errorMessage(
-        /does not support a stage after a nested query's first stage when it is a 'select:'/
+        /can't run a nested query whose first stage is a 'select:' with another stage after it/
       )
     );
   });

@@ -328,6 +328,25 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
 }
 
 /** Query builder object. */
+// `base`, or `base` with leading underscores until no name in `taken` has it:
+// an internal name which can't be a user's field.
+function unusedName(base: string, taken: Set<string>): string {
+  let name = base;
+  while (taken.has(name)) name = `_${name}`;
+  return name;
+}
+
+// The names a stage's fields and `extend:` define.
+function stageNames(segment: PipeSegment): string[] {
+  if (!isQuerySegment(segment)) return [];
+  return [
+    ...segment.queryFields.map(f =>
+      f.type === 'fieldref' ? f.path[f.path.length - 1] : (f.as ?? f.name)
+    ),
+    ...(segment.extendSource ?? []).map(f => f.as ?? f.name),
+  ];
+}
+
 // The types a window's ORDER BY accepts on every dialect.
 const orderableTypes = new Set([
   'string',
@@ -3259,13 +3278,6 @@ export class QueryQuery extends QueryField {
   }
 
   /**
-   * Runs the later stages of each nest at `depth` which `runsAsTailQuery`
-   * as a query of its first stage's rows, and returns the stream with that
-   * query's rows in place of them (see "Tail queries" in CONTEXT.md). Call
-   * it just before the stage which aggregates `depth`, which then takes
-   * each such nest's `tailQuerySQL`.
-   */
-  /**
    * A `select:` stage of a tail query, over the rows of the stage before it
    * (`source`), each keeping the keys K of the row it belongs to; its
    * `limit:` is per row of K, as a nested stage's is. Returns its rows.
@@ -3301,7 +3313,9 @@ export class QueryQuery extends QueryField {
         this.parent.prepareResultOptions
       ),
       stageWriter,
-      this.isJoinedSubquery,
+      // Its rows are read by the stages after it, so their order is not
+      // needed.
+      true,
       this.structRefToQueryStruct
     ).generateSQLFromPipeline(stageWriter);
     const fields = out.outputStruct.fields;
@@ -3321,18 +3335,26 @@ export class QueryQuery extends QueryField {
         keys.length > 0
           ? `PARTITION BY ${keys.map(k => q(k.name)).join(', ')}`
           : '',
-        order.length > 0 ? `ORDER BY ${order.join(', ')}` : '',
+        order.length > 0 ? d.sqlOrderBy(order, 'analytical') : '',
       ].join(' ');
+      const row = q(unusedName('__tail_row', new Set(fields.map(f => f.name))));
       const numbered = stageWriter.addStage(
-        `SELECT *, ROW_NUMBER() OVER (${over}) as __tail_row FROM ${name}\n`
+        `SELECT *, ROW_NUMBER() OVER (${over}) as ${row} FROM ${name}\n`
       );
       name = stageWriter.addStage(
-        `SELECT ${fields.map(f => q(f.name)).join(', ')} FROM ${numbered} WHERE __tail_row <= ${stage.limit}\n`
+        `SELECT ${fields.map(f => q(f.name)).join(', ')} FROM ${numbered} WHERE ${row} <= ${stage.limit}\n`
       );
     }
     return {...source, name, fields};
   }
 
+  /**
+   * Runs the later stages of each nest at `depth` which `runsAsTailQuery`
+   * as a query of its first stage's rows, and returns the stream with that
+   * query's rows in place of them (see "Tail queries" in CONTEXT.md). Call
+   * it just before the stage which aggregates `depth`, which then takes
+   * each such nest's `tailQuerySQL`.
+   */
   generateTailQueries(
     depth: number,
     stageWriter: StageWriter,
@@ -3365,12 +3387,20 @@ export class QueryQuery extends QueryField {
         }
       }
       const fields = this.getResultStructDef(fi, false).fields;
-      const taken = new Set(fields.map(f => f.as ?? f.name));
-      const keys = dims.map((dim, i) => {
-        let name = `__k${i}`;
-        while (taken.has(name)) name = `_${name}`;
-        return mkFieldDef(dim.type, name);
-      });
+      // The internal names (the keys, `__tail`) are none of the names the
+      // nest's stages define.
+      const taken = new Set([
+        ...fields.map(f => f.as ?? f.name),
+        ...fi.turtleDef.pipeline.slice(1).flatMap(stageNames),
+      ]);
+      const keys = dims.map((dim, i) =>
+        mkFieldDef(dim.type, unusedName(`__k${i}`, taken))
+      );
+      keys.forEach(k => taken.add(k.name));
+      let tailName = unusedName('__tail', taken);
+      while (this.streamColumns.includes(q(`${tailName}__${n}`))) {
+        tailName = unusedName(`_${tailName}`, taken);
+      }
       const rows = stageWriter.addStage(
         `SELECT ${[
           ...dims.map((dim, i) => `${dim.column} as ${q(keys[i].name)}`),
@@ -3427,7 +3457,7 @@ export class QueryQuery extends QueryField {
             ...keys.map(k => ({type: 'fieldref' as const, path: [k.name]})),
             {
               type: 'turtle',
-              name: '__tail',
+              name: tailName,
               pipeline: [
                 {...query, extendSource: undefined, filterList: havings},
                 ...after,
@@ -3437,7 +3467,7 @@ export class QueryQuery extends QueryField {
           ],
           outputStruct: {
             ...from,
-            fields: [...keys, {...tailType, name: '__tail'}],
+            fields: [...keys, {...tailType, name: tailName}],
           },
           refSummary: {
             fieldUsage: [...(query.refSummary?.fieldUsage ?? []), ...keyReads],
@@ -3450,7 +3480,7 @@ export class QueryQuery extends QueryField {
           activeJoins: query.activeJoins,
           expandedUngroupings: (query.expandedUngroupings ?? []).map(u => ({
             ...u,
-            path: ['__tail', ...u.path],
+            path: [tailName, ...u.path],
           })),
         };
         return QueryQuery.makeQuery(
@@ -3462,12 +3492,13 @@ export class QueryQuery extends QueryField {
             this.parent.prepareResultOptions
           ),
           stageWriter,
-          this.isJoinedSubquery,
+          // Its rows go back into the stream, so their order is not needed.
+          true,
           this.structRefToQueryStruct
         ).generateSQLFromPipeline(stageWriter).lastStageName;
       };
       const out = tailQuery(source, keys);
-      const column = q(`__tail__${n}`);
+      const column = q(`${tailName}__${n}`);
       const keyOf = new Map(
         dims.map((dim, i) => [dim.column, q(keys[i].name)])
       );
@@ -3478,7 +3509,7 @@ export class QueryQuery extends QueryField {
       );
       stage = stageWriter.addStage(
         `SELECT ${[...this.streamColumns, `NULL as ${column}`].join(', ')} FROM ${stage} WHERE group_set<>${n}\n` +
-          `UNION ALL\nSELECT ${[...put, `${q('__tail')} as ${column}`].join(', ')} FROM ${out}\n`
+          `UNION ALL\nSELECT ${[...put, `${q(tailName)} as ${column}`].join(', ')} FROM ${out}\n`
       );
       this.streamColumns = [...this.streamColumns, column];
       // A parent with no first stage rows has no tail row to take. Its nest
@@ -3497,7 +3528,7 @@ export class QueryQuery extends QueryField {
           },
           []
         );
-        tailValue = `COALESCE(${tailValue}, (SELECT ${q('__tail')} FROM ${none}))`;
+        tailValue = `COALESCE(${tailValue}, (SELECT ${q(tailName)} FROM ${none}))`;
       }
       this.tailQuerySQL.set(fi, tailValue);
     }

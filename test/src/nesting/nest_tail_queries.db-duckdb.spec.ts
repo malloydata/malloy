@@ -500,6 +500,38 @@ describe('what a later stage can say', () => {
       }
     `));
 
+  // The tail query's internal names (its keys, the nest it adds, the row
+  // number of a select: stage) are none of the names the stages define.
+  test('a select: field named like the row number', () =>
+    bothWays(`
+      run: db.table('malloytest.airports') -> {
+        where: state = 'AK' or state = 'AL'
+        group_by: state
+        nest: n is { group_by: county; aggregate: cc is count() } -> { select: __tail_row is cc, county; order_by: __tail_row desc, county; limit: 4 } -> { aggregate: s is __tail_row.sum() }
+        order_by: state
+      }
+    `));
+
+  test('a first stage nest and dimension named like the tail', () =>
+    bothWays(`
+      run: db.table('malloytest.airports') -> {
+        where: state = 'AK' or state = 'AL'
+        group_by: state
+        nest: n is { group_by: __tail is county; aggregate: cc is count(); nest: _tail is { group_by: fac_type; aggregate: k is count() } } -> { aggregate: s is cc.sum(), d is count(__tail), t is _tail.k.sum() }
+        order_by: state
+      }
+    `));
+
+  test('a select: stage which defines a field named like a key', () =>
+    bothWays(`
+      run: db.table('malloytest.airports') -> {
+        where: state = 'AK' or state = 'AL'
+        group_by: state
+        nest: n is { group_by: county; aggregate: cc is count() } -> { select: __k0 is cc, county } -> { aggregate: s is __k0.sum() }
+        order_by: state
+      }
+    `));
+
   test('a first stage field with the name of a key', () =>
     bothWays(`
       run: flights -> {
@@ -517,6 +549,27 @@ describe('what a later stage can say', () => {
         limit: 4
       }
     `));
+});
+
+// The experiment leaves in place a nest a tail query can't run: a select:
+// stage with calculate:, which the dialects that run tail queries refuse.
+test('the experiment leaves a select: stage with calculate: in place', async () => {
+  const query = `
+    run: db.table('malloytest.airports') -> {
+      where: state = 'AK' or state = 'AL'
+      group_by: state
+      nest: n is { group_by: county; aggregate: cc is count() }
+        -> { select: county, cc; calculate: r is row_number(); order_by: cc desc, county }
+        -> { aggregate: m is r.max() }
+      order_by: state
+    }`;
+  const inPlace = await runQuery(testModel.model, query);
+  const flagged = await runQuery(
+    testModel.model,
+    `##! experimental.nest_tail_queries\n${query}`
+  );
+  expect(flagged.sql).not.toContain('__tail');
+  expect(rows(flagged.data)).toEqual(rows(inPlace.data));
 });
 
 describe('a last stage of only aggregates is one record', () => {

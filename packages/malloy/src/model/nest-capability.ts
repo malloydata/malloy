@@ -5,7 +5,11 @@
 
 import type {Dialect} from '../dialect/dialect';
 import type {PipeSegment, TurtleDef} from './malloy_types';
-import {expressionIsAnalytic, isProjectSegment} from './malloy_types';
+import {
+  expressionIsAnalytic,
+  isProjectSegment,
+  isQuerySegment,
+} from './malloy_types';
 
 /**
  * Why the compiler can't emit a segment for a dialect. The translator maps each
@@ -82,12 +86,7 @@ export function nestStrategy(
     // Where a nest's later stages run as a tail query, a `select:` stage is a
     // nested projection, or runs over all of the rows before it rather than
     // per parent row: either way it can't hold a window function.
-    if (
-      !dialect.supportsPipelinesInViews &&
-      segment.queryFields.some(
-        f => 'expressionType' in f && expressionIsAnalytic(f.expressionType)
-      )
-    ) {
+    if (!dialect.supportsPipelinesInViews && hasCalculate(segment)) {
       return {
         kind: 'unsupported',
         reason: 'nested-projection-calculate-unsupported',
@@ -96,6 +95,19 @@ export function nestStrategy(
     return {kind: 'project', limit: segment.limit};
   }
   return {kind: 'reduce'};
+}
+
+/**
+ * A stage with `calculate:`: a `select:` stage like that can't run in a tail
+ * query (see `nestStrategy`).
+ */
+export function hasCalculate(segment: PipeSegment): boolean {
+  return (
+    isQuerySegment(segment) &&
+    segment.queryFields.some(
+      f => 'expressionType' in f && expressionIsAnalytic(f.expressionType)
+    )
+  );
 }
 
 /**
