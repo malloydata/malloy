@@ -473,8 +473,11 @@ twice (for R and in the `UNION ALL`), and an engine that computes a CTE once per
 reference (Presto) computes it twice, so a nest's `limit:` must keep the same
 rows each time: `generateSQLHavingLimit` breaks ties on the nest's own dimensions.
 A source that is not the same on both reads (`RANDOM()` in a SQL source, `sample:`
-without a seed) still gives a nest which can disagree with its parent row on Presto,
-Snowflake and MySQL (Databricks fixes its seeds per query); this is a documented limit. `##! experimental.nest_tail_queries`
+without a seed, a `limit:` cutting a tie in an earlier stage) still gives a nest which
+can disagree with its parent row, or an extra row with no parent, on Presto, Snowflake
+and MySQL (Databricks fixes its seeds per query); this is a documented limit. A later
+stage's `where:` goes on the tail query, not on its nest: a nest's `where:` does not
+filter what its `all()` and `exclude()` read. `##! experimental.nest_tail_queries`
 (`TurtleDef.forceTailQuery`) forces tail queries where in place would run;
 `test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` checks them against in place
 on DuckDB.
