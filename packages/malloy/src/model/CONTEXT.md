@@ -471,7 +471,10 @@ there what that can't do: a `select:` first stage with a stage after it (its row
 never rows of the stream) and `calculate:` in a `select:` stage. The stream is read
 twice (for R and in the `UNION ALL`), and an engine that computes a CTE once per
 reference (Presto) computes it twice, so a nest's `limit:` must keep the same
-rows each time: `generateSQLHavingLimit` breaks ties on the nest's own dimensions. `##! experimental.nest_tail_queries`
+rows each time: `generateSQLHavingLimit` breaks ties on the nest's own dimensions.
+A source that is not the same on both reads (`RANDOM()` in a SQL source, `sample:`
+without a seed) still gives a nest which can disagree with its parent row on Presto,
+Snowflake and MySQL (Databricks fixes its seeds per query); this is a documented limit. `##! experimental.nest_tail_queries`
 (`TurtleDef.forceTailQuery`) forces tail queries where in place would run;
 `test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` checks them against in place
 on DuckDB.
