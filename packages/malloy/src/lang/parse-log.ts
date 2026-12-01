@@ -89,11 +89,23 @@ type MessageParameterTypes = {
   'pick-missing-else': {};
   'pick-missing-value': {};
   'pick-illegal-partial': {};
+  'applied-is-not-a-test': {resultType: ExpressionValueType};
   'pick-when-must-be-boolean': {whenType: ExpressionValueType};
   'pick-non-atomic-type': string;
   'experiment-not-enabled': {experimentId: string};
+  'array-query-not-array': string;
+  'array-query-not-scalar': string;
+  'array-query-not-supported': string;
+  'array-query-not-in-place': string;
   'experimental-dialect-not-enabled': {dialect: string};
   'nesting-unsupported': {dialect: string};
+  'boolean-value-unsupported': {dialect: string; where: string; hint: string};
+  'wildcard-omits-boolean': {
+    dialect: string;
+    wildcard: string;
+    name: string;
+    hint: string;
+  };
   'nested-multi-stage-unsupported': {dialect: string};
   'nested-projection-limit-unsupported': {dialect: string};
   'sql-native-not-allowed-in-expression': {
@@ -311,10 +323,13 @@ type MessageParameterTypes = {
   'export-name-not-exportable': string;
   'duplicate-export-name': string;
   'unsatisfied-given-in-query': string;
+  'unsatisfied-given-in-persist-source': string;
   'given-alias-collision': string;
   'failed-to-compute-output-schema': string;
   'invalid-timeframe-for-time-offset': string;
   'time-comparison-type-mismatch': string;
+  'comparison-type-mismatch': string;
+  'match-operator-type-mismatch': string;
   'arithmetic-operation-type-mismatch': string;
   'time-offset-type-mismatch': string;
   'unexpected-binary-operator': string;
@@ -466,15 +481,24 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
   'experimental-dialect-not-enabled': e =>
     `Requires compiler flag '##! experimental.dialect.${e.dialect}'`,
   'nesting-unsupported': e => `'${e.dialect}' does not support nested queries`,
+  'boolean-value-unsupported': e =>
+    `'${e.dialect}' does not support a boolean ${e.where}; ${e.hint}`,
+  'wildcard-omits-boolean': e =>
+    `'${e.name}' is left out of '${e.wildcard}': '${e.dialect}' does not support a boolean as a result column; ${e.hint}`,
   'nested-multi-stage-unsupported': e =>
     `'${e.dialect}' does not support a multi-stage pipeline ('->') in a nested query`,
   'nested-projection-limit-unsupported': e =>
     `'${e.dialect}' does not support 'limit:' on a nested 'select:'`,
-  'pick-missing-else': "pick incomplete, missing 'else'",
-  'pick-missing-value': 'pick with no value can only be used with apply',
-  'pick-illegal-partial': 'pick with partial when can only be used with apply',
+  'pick-missing-else':
+    "pick incomplete, missing 'else'; only a pick applied to a value with '?' can leave it out",
+  'applied-is-not-a-test': e =>
+    `This is applied to a value, so it must be a test which results in a boolean, and it results in '${e.resultType}'`,
+  'pick-missing-value':
+    "A 'pick' with nothing before its 'when' picks the value it is applied to, so the pick must be applied to a value with '?'",
+  'pick-illegal-partial':
+    "This 'when' is not a condition, so the pick must be applied to a value with '?'",
   'pick-when-must-be-boolean': e =>
-    `when expression must be boolean, not ${e.whenType}`,
+    `when expression must be boolean, not ${e.whenType}; to test a value against each 'when', apply the pick to the value with '?'`,
   'sql-native-not-allowed-in-expression': e => ({
     message: `Unsupported SQL native type '${e.rawType}' not allowed in expression`,
     tag: 'unsupported-sql-native-type-not-allowed-in-expression',

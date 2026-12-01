@@ -72,6 +72,18 @@ describe('db:SQLServer', () => {
     expect(res.error).toMatch(/syntax/i);
   });
 
+  it('reports a SQL block over a missing table by the missing object', async () => {
+    const res = await connection.fetchSchemaForSQLStruct(
+      {
+        selectStr: 'SELECT a FROM malloytest.no_such_table',
+        connection: 'sqlserver',
+      },
+      {}
+    );
+    expect(res.structDef).toBeUndefined();
+    expect(res.error).toMatch(/Invalid object name/);
+  });
+
   it('maps the reported types', async () => {
     const res = await connection.fetchSchemaForSQLStruct(
       {

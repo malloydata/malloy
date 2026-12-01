@@ -1,11 +1,11 @@
 {
   "name": "@malloydata/db-postgres",
-  "version": "0.0.436",
+  "version": "0.0.442",
   "license": "MIT",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "homepage": "https://github.com/malloydata/malloy#readme",
   "repository": {
@@ -23,9 +23,9 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@malloydata/malloy": "0.0.436",
-    "@types/pg": "^8.6.1",
-    "pg": "8.7.3",
-    "pg-query-stream": "4.2.3"
+    "@malloydata/malloy": "0.0.442",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
+    "pg-query-stream": "^4.17.1"
   }
 }

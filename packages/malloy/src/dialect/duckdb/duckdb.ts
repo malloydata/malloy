@@ -25,7 +25,10 @@ import {
 import {indent} from '../../model/utils';
 import type {DialectFunctionOverloadDef} from '../functions';
 import {expandOverrideMap, expandBlueprintMap} from '../functions';
+import {flattenNested} from '../array_lambdas';
 import type {
+  ArrayAggregate,
+  ArrayQuerySupport,
   CivilTime,
   CompiledOrderBy,
   DialectFieldList,
@@ -47,6 +50,11 @@ import type {TinyToken} from '../tiny_parser';
 import {TinyParseError, TinyParser} from '../tiny_parser';
 import type {ValidateTablePathResult} from '../table-path';
 import {validateDuckDBTablePath} from './table-path-parser';
+
+// DuckDB 1.3 added `lambda x: body`; 2.0 refuses the older `x -> body`.
+function duckdbLambda(param: string, body: string): string {
+  return `lambda ${param}: ${body}`;
+}
 
 // need to refactor runSQL to take a SQLBlock instead of just a sql string.
 const hackSplitComment = '-- hack: split on this';
@@ -76,13 +84,20 @@ export class DuckDBDialect extends PostgresBase {
   name = 'duckdb';
   experimental = false;
   defaultNumberType = 'DOUBLE';
-  defaultDecimalType = 'NUMERIC';
   hasFinalStage = false;
+  // Both DuckDB connections return integers too large for a JS number as strings
+  supportsBigIntPrecision = true;
   divisionIsInteger = true;
-  supportsSumDistinctFunction = true;
   unnestWithNumbers = false;
   defaultSampling = {rows: 50000};
   supportUnnestArrayAgg = true;
+  // An aggregate is computed with list functions; any other query on an
+  // array is a correlated subquery over UNNEST.
+  arrayQueries: ArrayQuerySupport = {
+    value: 'lambdas',
+    innerLambdaReadsOuter: true,
+    arrays: true,
+  };
   supportsAggDistinct = true;
   supportsCTEinCoorelatedSubQueries = true;
   dontUnionIndex = true;
@@ -215,12 +230,39 @@ export class DuckDBDialect extends PostgresBase {
         ${arrayLen},
         1)) as __row_id) as ${alias} ON  ${alias}.__row_id <= array_length(${source})`;
     }
-    // Use WITH ORDINALITY to preserve array element order via __row_id
-    return `LEFT JOIN LATERAL UNNEST(${source}) WITH ORDINALITY as ${alias}_outer(${alias}, __row_id) ON true`;
+    // DuckDB runs a LEFT JOIN LATERAL as a delim join, hashing every row,
+    // array included, to unnest the distinct ones and join them back, which
+    // costs several times what the unnest does. A CROSS JOIN LATERAL over a
+    // select-list UNNEST is rewritten into a plain unnest of each row. The
+    // CASE keeps a row with an empty or null array, once, with a null element
+    // and row number, as the LEFT JOIN did. The two UNNESTs run in step, so
+    // each element is paired with its position.
+    const keep = `LEN(${source}) > 0`;
+    const elements = `CASE WHEN ${keep} THEN ${source} ELSE [NULL] END`;
+    const rowIds = `CASE WHEN ${keep} THEN GENERATE_SERIES(1, LEN(${source})) ELSE [NULL] END`;
+    return `CROSS JOIN LATERAL (SELECT UNNEST(${elements}) AS ${alias}, UNNEST(${rowIds}) AS __row_id) AS ${alias}_outer`;
+  }
+
+  // The element is the column `alias`. The row number is read as a member of
+  // `alias_outer`, so it goes out as a struct of that name, and goes out
+  // always: unnested rows are ordered by it whether or not a key needs it.
+  sqlSelectUnnestedArray(
+    alias: string,
+    _fieldList: DialectFieldList,
+    _needDistinctKey: boolean,
+    _isArray: boolean
+  ): Map<string, string> {
+    const rowId = this.sqlFieldReference(alias, 'table', '__row_id', 'string');
+    return new Map([
+      [alias, alias],
+      [`${alias}_outer`, `STRUCT_PACK(${rowId})`],
+    ]);
   }
 
   sqlSumDistinctHashedKey(_sqlDistinctKey: string): string {
-    return 'uses sumDistinctFunction, should not be called';
+    throw new Error(
+      'DuckDB sums distinct rows without a hash, so asking it for one is a bug in the compiler'
+    );
   }
 
   sqlGenerateUUID(): string {
@@ -240,7 +282,10 @@ export class DuckDBDialect extends PostgresBase {
     // LTNOTE: hack, in duckdb we can't have structs as tables so we kind of simulate it.
     if (!this.unnestWithNumbers && childName === '__row_id') {
       return `${parentAlias}_outer.__row_id`;
-    } else if (parentType === 'array[scalar]') {
+    } else if (
+      parentType === 'array[scalar]' ||
+      parentType === 'element[scalar]'
+    ) {
       return parentAlias;
     } else {
       return `${parentAlias}.${this.sqlQuoteIdentifier(childName)}`;
@@ -249,13 +294,65 @@ export class DuckDBDialect extends PostgresBase {
 
   sqlUnnestPipelineHead(
     isSingleton: boolean,
-    sourceSQLExpression: string
+    sourceSQLExpression: string,
+    _fieldList?: DialectFieldList,
+    isScalarArray = false
   ): string {
     let p = sourceSQLExpression;
     if (isSingleton) {
       p = `[${p}]`;
     }
-    return `(SELECT UNNEST(${p}) as base)`;
+    const name = isScalarArray ? this.sqlQuoteIdentifier('value') : 'base';
+    return `(SELECT UNNEST(${p}) as ${name})`;
+  }
+
+  // DuckDB runs a correlated subquery over UNNEST as a full unnest and join,
+  // so a query on an array which is one aggregate is computed with list
+  // functions instead.
+  sqlArrayAggregate(aggregate: ArrayAggregate): string {
+    const {
+      source,
+      element,
+      function: func,
+      value,
+      filter,
+      resultType,
+    } = aggregate;
+    const flat = flattenNested(aggregate, {
+      filter: 'LIST_FILTER',
+      transform: 'LIST_TRANSFORM',
+      flatten: 'FLATTEN',
+      empty: '[]',
+      lambda: duckdbLambda,
+    });
+    if (flat) {
+      return this.sqlArrayAggregate({...flat, function: func, resultType});
+    }
+    const elements = filter
+      ? `LIST_FILTER(${source}, ${duckdbLambda(element, filter)})`
+      : source;
+    const values = value
+      ? `LIST_TRANSFORM(${elements}, ${duckdbLambda(element, value)})`
+      : elements;
+    switch (func) {
+      case 'count':
+        return `COALESCE(LEN(${elements}), 0)`;
+      case 'distinct':
+        return `COALESCE(LIST_UNIQUE(${values}), 0)`;
+      case 'sum':
+        return `COALESCE(LIST_SUM(${values}), 0)`;
+      case 'avg':
+        return `LIST_AVG(${values})`;
+      case 'min':
+        return `LIST_MIN(${values})`;
+      case 'max':
+        return `LIST_MAX(${values})`;
+    }
+  }
+
+  // LIST() over no rows is null.
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return `COALESCE(${arraySQL}, [])`;
   }
 
   sqlCreateFunction(id: string, funcText: string): string {
@@ -291,7 +388,7 @@ export class DuckDBDialect extends PostgresBase {
     throw new Error('Not implemented Yet');
   }
 
-  sqlSumDistinct(key: string, value: string, funcName: string): string {
+  sqlSumDistinct(key: string, value: string, funcName: 'SUM' | 'AVG'): string {
     // return `sum_distinct(list({key:${key}, val: ${value}}))`;
     return `(
       SELECT ${funcName}(a.val) as value

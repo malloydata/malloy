@@ -1,11 +1,11 @@
 {
   "name": "@malloydata/malloy-sql",
-  "version": "0.0.436",
+  "version": "0.0.442",
   "license": "MIT",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "homepage": "https://github.com/malloydata/malloy#readme",
   "repository": {
@@ -23,9 +23,9 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@malloydata/malloy": "0.0.436"
+    "@malloydata/malloy": "0.0.442"
   },
   "devDependencies": {
-    "peggy": "^4.2.0"
+    "peggy": "^5.1.1"
   }
 }

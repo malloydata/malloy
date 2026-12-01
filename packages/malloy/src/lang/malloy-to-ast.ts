@@ -8,6 +8,10 @@ import type {ParseTree, TerminalNode} from 'antlr4ts/tree';
 import {AbstractParseTreeVisitor} from 'antlr4ts/tree/AbstractParseTreeVisitor';
 import type {MalloyParserVisitor} from './lib/Malloy/MalloyParserVisitor';
 import type * as parse from './lib/Malloy/MalloyParser';
+import {
+  ExprExprContext,
+  PartialAllowedFieldExprContext,
+} from './lib/Malloy/MalloyParser';
 import * as ast from './ast';
 import type {
   LogMessageOptions,
@@ -300,10 +304,17 @@ export class MalloyToAST
     return cxList.map(cx => this.getFieldDef(cx, makeFieldDef));
   }
 
-  protected getFieldExpr(cx: parse.FieldExprContext): ast.ExpressionDef {
+  protected getFieldExpr(
+    cx: parse.FieldExprContext | parse.PartialAllowedFieldExprContext
+  ): ast.ExpressionDef {
     const element = this.visit(cx);
     if (element instanceof ast.ExpressionDef) {
-      return this.astAt(element, cx);
+      // Parentheses make no node, and what they hold keeps its own location.
+      // A partial position has located what it holds, parentheses or not.
+      return cx instanceof ExprExprContext ||
+        cx instanceof PartialAllowedFieldExprContext
+        ? element
+        : this.astAt(element, cx);
     }
     throw this.internalError(
       cx,
@@ -1227,8 +1238,7 @@ export class MalloyToAST
       if (timeframe) {
         expr = new ast.ExprGranularTime(
           new ast.ExprIdReference(ref),
-          this.visitTimeframe(timeframe).text,
-          true
+          this.visitTimeframe(timeframe).text
         );
       }
       const agg = refExpr.aggregate();
@@ -1647,6 +1657,29 @@ export class MalloyToAST
     return this.astAt(idRef, pcx);
   }
 
+  visitExprArrayQuery(pcx: parse.ExprArrayQueryContext): ast.ExpressionDef {
+    this.inExperiment('array_queries', pcx);
+    const array = this.astAt(
+      new ast.ExprIdReference(
+        this.getFieldPath(pcx.fieldPath(), ast.ExpressionFieldReference)
+      ),
+      pcx.fieldPath()
+    );
+    // Only `{ ... }` stages: an array's elements have no views to name or
+    // refine, and after each closing brace the parser is back in an
+    // expression, so a following `+ field` is addition.
+    const stages: ast.View[] = pcx
+      .queryProperties()
+      .map(qp =>
+        this.astAt(new ast.QOpDescView(this.visitQueryProperties(qp)), qp)
+      );
+    const view = stages.reduce((base, op) =>
+      this.astAt(new ast.ViewArrow(base, op), pcx)
+    );
+    const query = new ast.ExprArrayQuery(array, view);
+    return this.astAt(query, pcx);
+  }
+
   visitExprGivenRef(pcx: parse.ExprGivenRefContext): ast.GivenReference {
     this.inExperiment('givens', pcx);
     // GIVEN_REF token text is `$NAME`; strip the leading `$`.
@@ -1658,8 +1691,8 @@ export class MalloyToAST
     return new ast.ExprNULL();
   }
 
-  visitExprExpr(pcx: parse.ExprExprContext): ast.ExprParens {
-    return new ast.ExprParens(this.getFieldExpr(pcx.fieldExpr()));
+  visitExprExpr(pcx: parse.ExprExprContext): ast.ExpressionDef {
+    return this.getFieldExpr(pcx.fieldExpr());
   }
 
   visitExprMinus(pcx: parse.ExprMinusContext): ast.ExprMinus {
@@ -1920,8 +1953,7 @@ export class MalloyToAST
   visitExprTimeTrunc(pcx: parse.ExprTimeTruncContext): ast.ExprGranularTime {
     return new ast.ExprGranularTime(
       this.getFieldExpr(pcx.fieldExpr()),
-      this.visitTimeframe(pcx.timeframe()).text,
-      true
+      this.visitTimeframe(pcx.timeframe()).text
     );
   }
 

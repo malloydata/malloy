@@ -20,28 +20,30 @@
     "malloyc": "ts-node ../scripts/malloy-to-json"
   },
   "dependencies": {
-    "@malloydata/db-bigquery": "0.0.436",
-    "@malloydata/db-duckdb": "0.0.436",
-    "@malloydata/db-postgres": "0.0.436",
-    "@malloydata/db-snowflake": "0.0.436",
-    "@malloydata/db-sqlserver": "0.0.436",
-    "@malloydata/db-trino": "0.0.436",
-    "@malloydata/malloy": "0.0.436",
-    "@malloydata/malloy-tag": "0.0.436",
-    "@malloydata/render": "0.0.436",
-    "@malloydata/render-validator": "0.0.436",
+    "@malloydata/db-bigquery": "0.0.442",
+    "@malloydata/db-databricks": "0.0.442",
+    "@malloydata/db-duckdb": "0.0.442",
+    "@malloydata/db-mysql": "0.0.442",
+    "@malloydata/db-postgres": "0.0.442",
+    "@malloydata/db-snowflake": "0.0.442",
+    "@malloydata/db-sqlserver": "0.0.442",
+    "@malloydata/db-trino": "0.0.442",
+    "@malloydata/malloy": "0.0.442",
+    "@malloydata/malloy-tag": "0.0.442",
+    "@malloydata/render": "0.0.442",
+    "@malloydata/render-validator": "0.0.442",
     "events": "^3.3.0",
     "jsdom": "^22.1.0",
     "luxon": "^3.7.2",
     "madge": "^8.0.0"
   },
   "devDependencies": {
-    "@jest/globals": "^29.4.3",
+    "@jest/globals": "^30.5.2",
     "@types/jsdom": "^21.1.1",
-    "@types/luxon": "^3.7.2"
+    "@types/luxon": "^3.7.6"
   },
   "overrides": {
     "typescript": "^6.0.3"
   },
-  "version": "0.0.436"
+  "version": "0.0.442"
 }

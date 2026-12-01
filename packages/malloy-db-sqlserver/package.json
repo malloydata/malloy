@@ -1,11 +1,11 @@
 {
   "name": "@malloydata/db-sqlserver",
-  "version": "0.0.436",
+  "version": "0.0.442",
   "license": "MIT",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "homepage": "https://github.com/malloydata/malloy#readme",
   "repository": {
@@ -23,9 +23,9 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@malloydata/malloy": "0.0.436",
-    "@types/node": "^22.20.0",
-    "mssql": "^12.7.2"
+    "@malloydata/malloy": "0.0.442",
+    "@types/node": "^24.19.2",
+    "mssql": "^12.8.1"
   },
   "devDependencies": {
     "@types/mssql": "^12.3.0"

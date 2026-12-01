@@ -1,6 +1,6 @@
 {
   "name": "@malloydata/malloy",
-  "version": "0.0.436",
+  "version": "0.0.442",
   "license": "MIT",
   "exports": {
     ".": "./dist/index.js",
@@ -33,7 +33,7 @@
   "types": "dist/index.d.ts",
   "homepage": "https://github.com/malloydata/malloy#readme",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "repository": {
     "type": "git",
@@ -51,9 +51,9 @@
     "generate-version-file": "VERSION=$(npm pkg get version --workspaces=false | tr -d \\\")\necho \"// generated with 'generate-version-file' script; do not edit manually\\nexport const MALLOY_VERSION = '$VERSION';\" > src/version.ts"
   },
   "dependencies": {
-    "@malloydata/malloy-filter": "0.0.436",
-    "@malloydata/malloy-interfaces": "0.0.436",
-    "@malloydata/malloy-tag": "0.0.436",
+    "@malloydata/malloy-filter": "0.0.442",
+    "@malloydata/malloy-interfaces": "0.0.442",
+    "@malloydata/malloy-tag": "0.0.442",
     "@noble/hashes": "^1.8.0",
     "antlr4ts": "^0.5.0-alpha.4",
     "assert": "^2.0.0",
@@ -64,11 +64,11 @@
   },
   "devDependencies": {
     "@types/jaro-winkler": "^0.2.3",
-    "@types/lodash": "^4.17.24",
-    "@types/luxon": "^3.7.2",
+    "@types/lodash": "^4.17.27",
+    "@types/luxon": "^3.7.6",
     "antlr4ts-cli": "^0.5.0-alpha.4",
-    "cldr-bcp47": "^48.2.0",
-    "cldr-core": "^48.2.0",
+    "cldr-bcp47": "^49.0.0",
+    "cldr-core": "^49.0.0",
     "jest-diff": "^30.4.1"
   }
 }

@@ -13,6 +13,7 @@ import {
   safeRecordGet,
 } from './malloy_types';
 import type {
+  ArrayQueryExpr,
   Expr,
   FilterMatchExpr,
   FunctionCallNode,
@@ -58,37 +59,12 @@ import {
   GenerateState,
   caseGroup,
 } from './utils';
-import {isBasicScalar} from './query_node';
+import {QueryFieldStruct, isBasicScalar} from './query_node';
 import type {QueryStruct, QueryField} from './query_node';
-import type {Dialect, QueryInfo} from '../dialect';
+import type {JoinInstance} from './join_instance';
+import type {QueryInfo} from '../dialect';
 import {MalloyCompileError} from './malloy_compile_error';
 import {lookupGivenValue} from './given_binding';
-
-const NUMERIC_DECIMAL_PRECISION = 9;
-
-function sqlSumDistinct(
-  dialect: Dialect,
-  sqlExp: string,
-  sqlDistintKey: string
-) {
-  const precision = 9;
-  const uniqueInt = dialect.sqlSumDistinctHashedKey(sqlDistintKey);
-  const multiplier = 10 ** (precision - NUMERIC_DECIMAL_PRECISION);
-
-  // Ensure value is numeric and handle nulls
-  const safeValue = `CAST(COALESCE(${sqlExp}, 0) AS ${dialect.defaultDecimalType})`;
-  // Scale and round to eliminate floating point differences
-  const roundedValue = `ROUND(${safeValue}*${multiplier}, ${NUMERIC_DECIMAL_PRECISION})`;
-
-  const sumSQL = `(
-    SUM(DISTINCT ${roundedValue} + ${uniqueInt})
-    - SUM(DISTINCT ${uniqueInt})
-  )`;
-
-  let ret = `(${sumSQL}/${multiplier})`;
-  ret = `CAST(${ret} AS ${dialect.defaultNumberType})`;
-  return ret;
-}
 
 /**
  * Deep copies an expression tree, preserving structure and types.
@@ -113,6 +89,30 @@ function deepCopyExpr<T extends Expr>(expr: T): T {
 }
 
 /**
+ * The tree decides how an expression groups, never SQL precedence: the SQL
+ * for a node is parenthesized where it becomes an operand, unless that SQL is
+ * a single term wherever it is written. A node with kids is always
+ * parenthesized. Of the others, these are not a single term: `a--b` is a
+ * comment, `a=b IS NULL` is `(a=b) IS NULL`, and `a=b IN (c)` is
+ * `(a=b) IN (c)` to some databases.
+ */
+function operandNeedsParens(expr: Expr): boolean {
+  if (exprHasKids(expr)) {
+    return true;
+  }
+  switch (expr.node) {
+    case 'unary-':
+    case 'is-null':
+    case 'is-not-null':
+    case 'inGiven':
+      return true;
+    case 'numberLiteral':
+      return expr.literal.startsWith('-');
+  }
+  return false;
+}
+
+/**
  * Compiles an expression tree by mutating it in-place to set all .sql fields.
  * Assumes the expression tree is already a copy that can be mutated.
  */
@@ -129,7 +129,8 @@ function compileExpr<T extends Expr>(
    * it will have access to the translated children.
    */
   if (exprHasE(expr)) {
-    compileExpr(resultSet, context, expr.e, state);
+    // A '()' node is the parentheses for what it holds
+    compileExpr(resultSet, context, expr.e, state, expr.node !== '()');
   } else if (exprHasKids(expr)) {
     for (const kidExpr of Object.values(expr.kids)) {
       if (kidExpr === null) continue;
@@ -149,7 +150,8 @@ function compileExpr<T extends Expr>(
   const qi = resultSet.getQueryInfo();
   const dialectSQL = context.dialect.exprToSQL(qi, expr);
   if (dialectSQL) {
-    expr.sql = wrap && exprHasKids(expr) ? `(${dialectSQL})` : dialectSQL;
+    expr.sql =
+      wrap && operandNeedsParens(expr) ? `(${dialectSQL})` : dialectSQL;
     return expr;
   }
 
@@ -170,6 +172,8 @@ function compileExpr<T extends Expr>(
         return Array.from(
           stringsFromSQLExpression(resultSet, context, expr, state)
         ).join('');
+      case 'arrayQuery':
+        return generateArrayQueryFragment(resultSet, context, expr);
       case 'aggregate': {
         let agg = '';
         if (expr.function === 'sum') {
@@ -226,7 +230,7 @@ function compileExpr<T extends Expr>(
       // Malloy inequality comparisons always return a boolean
       case '!=': {
         const notEqual = `${expr.kids.left.sql}!=${expr.kids.right.sql}`;
-        return `COALESCE(${notEqual},true)`;
+        return context.dialect.sqlNullIsTrue(notEqual);
       }
       case 'and':
       case 'or':
@@ -242,7 +246,7 @@ function compileExpr<T extends Expr>(
         // null binding collapses to empty-set semantics — not the SQL
         // `IN (NULL)` shape, which has confusing NULL-membership rules.
         if (bound.node === 'null') {
-          return expr.not ? 'TRUE' : 'FALSE';
+          return context.dialect.sqlBoolean(expr.not);
         }
         if (bound.node !== 'arrayLiteral') {
           throw new Error(
@@ -250,7 +254,7 @@ function compileExpr<T extends Expr>(
           );
         }
         if (bound.kids.values.length === 0) {
-          return expr.not ? 'TRUE' : 'FALSE';
+          return context.dialect.sqlBoolean(expr.not);
         }
         const elemSqls = bound.kids.values.map(v =>
           exprToSQL(resultSet, context, v, state)
@@ -269,13 +273,14 @@ function compileExpr<T extends Expr>(
                 expr.kids.right.literal
               )
             : `${expr.kids.left.sql} ${likeIt} ${expr.kids.right.sql}`;
-        return expr.node === 'like' ? compare : `COALESCE(${compare},true)`;
+        return expr.node === 'like'
+          ? compare
+          : context.dialect.sqlNullIsTrue(compare);
       }
       case '()':
         return `(${expr.e.sql})`;
       case 'not':
-        // Malloy not operator always returns a boolean
-        return `COALESCE(NOT ${expr.e.sql},TRUE)`;
+        return context.dialect.sqlNot(expr.e.sql ?? '');
       case 'unary-':
         return `-${expr.e.sql}`;
       case 'is-null':
@@ -318,7 +323,7 @@ function compileExpr<T extends Expr>(
     }
   })();
 
-  expr.sql = wrap && exprHasKids(expr) ? `(${sql})` : sql;
+  expr.sql = wrap && operandNeedsParens(expr) ? `(${sql})` : sql;
   return expr;
 }
 
@@ -339,6 +344,20 @@ export function exprToSQL(
   const compiled = compileExpr(resultSet, context, exprCopy, state, false);
 
   return compiled.sql!;
+}
+
+/**
+ * The SQL for an expression which will be written beside other SQL text, as
+ * an operand of whatever that text does.
+ */
+function operandToSQL(
+  resultSet: FieldInstanceResult,
+  context: QueryStruct,
+  operand: Expr,
+  state: GenerateState
+): string {
+  return compileExpr(resultSet, context, deepCopyExpr(operand), state, true)
+    .sql!;
 }
 
 function generateAppliedFilter(
@@ -492,7 +511,9 @@ function expandFunctionCall(
         const spread = entry.argIndexes.map(argIndex => args[argIndex]);
         return composeSQLExpr(withCommas(spread));
       } else {
-        return args[entry.argIndexes[0]];
+        // The template writes other SQL beside its argument
+        const arg = args[entry.argIndexes[0]];
+        return operandNeedsParens(arg) ? {node: '()', e: arg} : arg;
       }
     } else if (fragment.node === 'aggregate_order_by') {
       return orderBy
@@ -521,14 +542,15 @@ function generateAsymmetricStringAggExpression(
   distinctKey: string,
   orderBy: FunctionOrderBy[] | undefined,
   dialectName: string,
-  state: GenerateState
+  state: GenerateState,
+  operandState: GenerateState
 ): string {
   if (orderBy) {
     throw new Error(
       `Function \`string_agg\` does not support fanning out with an order by in ${dialectName}`
     );
   }
-  const valueSQL = generateDimFragment(resultSet, context, value, state);
+  const valueSQL = generateDimFragment(resultSet, context, value, operandState);
   const separatorSQL = separator
     ? generateDimFragment(resultSet, context, separator, state)
     : '';
@@ -654,10 +676,14 @@ export function generateFunctionCallExpression(
   const overload = frag.overload;
   const args = frag.kids.args;
   const isSymmetric = frag.overload.isSymmetric ?? false;
+  const isAsymmetricAggregate =
+    expressionIsAggregate(overload.returnType.expressionType) && !isSymmetric;
   const distinctKey =
-    expressionIsAggregate(overload.returnType.expressionType) &&
-    !isSymmetric &&
+    isAsymmetricAggregate &&
     generateDistinctKeyIfNecessary(resultSet, context, frag.structPath);
+  const operandState = isAsymmetricAggregate
+    ? withSourceRowFilter(resultSet, context, frag.structPath, state)
+    : state;
   const aggregateLimit = frag.limit ? `LIMIT ${frag.limit}` : undefined;
   if (
     frag.name === 'string_agg' &&
@@ -673,7 +699,8 @@ export function generateFunctionCallExpression(
       distinctKey,
       frag.kids.orderBy,
       context.dialect.name,
-      state
+      state,
+      operandState
     );
   }
   if (distinctKey) {
@@ -683,7 +710,7 @@ export function generateFunctionCallExpression(
       );
     }
     const argsExpressions = args.map(arg => {
-      return generateDimFragment(resultSet, context, arg, state);
+      return generateDimFragment(resultSet, context, arg, operandState);
     });
     const orderBys = frag.kids.orderBy ?? [];
     const orderByExpressions = orderBys.map(ob => {
@@ -691,7 +718,7 @@ export function generateFunctionCallExpression(
         overload.dialect[context.dialect.name].defaultOrderByArgIndex ?? 0;
       const expr =
         ob.node === 'functionOrderBy' ? ob.e : args[defaultOrderByArgIndex];
-      return generateDimFragment(resultSet, context, expr, state);
+      return generateDimFragment(resultSet, context, expr, operandState);
     });
     return context.dialect.sqlAggDistinct(
       distinctKey,
@@ -752,7 +779,7 @@ export function generateFunctionCallExpression(
           return param.allowedTypes.every(t => isLiteral(t.evalSpace))
             ? arg
             : composeSQLExpr([
-                generateDimFragment(resultSet, context, arg, state),
+                generateDimFragment(resultSet, context, arg, operandState),
               ]);
         })
       : args;
@@ -760,7 +787,7 @@ export function generateFunctionCallExpression(
       ? getFunctionOrderBy(
           resultSet,
           context,
-          state,
+          operandState,
           frag.kids.orderBy,
           args,
           overload
@@ -855,7 +882,7 @@ export function generateParameterFragment(
   context.eventStream?.emit('source-argument-compiled', {name});
   const argument = safeRecordGet(context.arguments(), name);
   if (argument?.value) {
-    return exprToSQL(resultSet, context, argument.value, state);
+    return operandToSQL(resultSet, context, argument.value, state);
   }
   throw new MalloyCompileError(
     `Parameter '${expr.path.join('.')}' has no value supplied.`,
@@ -896,7 +923,7 @@ export function generateGivenFragment(
   // The bound expr may itself be a `$OTHER`-bearing expression; recursive
   // compile handles default chains.
   const bound = resolveGivenBoundExpr(context, expr);
-  return exprToSQL(resultSet, context, bound, state);
+  return operandToSQL(resultSet, context, bound, state);
 }
 
 function unsatisfiedGivenMessage(refName: string): string {
@@ -1014,7 +1041,12 @@ export function generateSumFragment(
   expr: AggregateExpr,
   state: GenerateState
 ): string {
-  const dimSQL = generateDimFragment(resultSet, context, expr.e, state);
+  const dimSQL = generateDimFragment(
+    resultSet,
+    context,
+    expr.e,
+    withSourceRowFilter(resultSet, context, expr.structPath, state)
+  );
   const distinctKeySQL = generateDistinctKeyIfNecessary(
     resultSet,
     context,
@@ -1022,11 +1054,7 @@ export function generateSumFragment(
   );
   let ret;
   if (distinctKeySQL) {
-    if (context.dialect.supportsSumDistinctFunction) {
-      ret = context.dialect.sqlSumDistinct(distinctKeySQL, dimSQL, 'SUM');
-    } else {
-      ret = sqlSumDistinct(context.dialect, dimSQL, distinctKeySQL);
-    }
+    ret = context.dialect.sqlSumDistinct(distinctKeySQL, dimSQL, 'SUM');
   } else {
     ret = `SUM(${dimSQL})`;
   }
@@ -1051,30 +1079,20 @@ export function generateAvgFragment(
   expr: AggregateExpr,
   state: GenerateState
 ): string {
-  const dimSQL = generateDimFragment(resultSet, context, expr.e, state);
+  const dimSQL = generateDimFragment(
+    resultSet,
+    context,
+    expr.e,
+    withSourceRowFilter(resultSet, context, expr.structPath, state)
+  );
   const distinctKeySQL = generateDistinctKeyIfNecessary(
     resultSet,
     context,
     expr.structPath
   );
   if (distinctKeySQL) {
-    let countDistinctKeySQL = distinctKeySQL;
-    if (state.whereSQL) {
-      countDistinctKeySQL = `CASE WHEN ${state.whereSQL} THEN ${distinctKeySQL} END`;
-    }
-    let sumDistinctSQL;
-    let avgDistinctSQL;
-    if (context.dialect.supportsSumDistinctFunction) {
-      avgDistinctSQL = context.dialect.sqlSumDistinct(
-        distinctKeySQL,
-        dimSQL,
-        'AVG'
-      );
-    } else {
-      sumDistinctSQL = sqlSumDistinct(context.dialect, dimSQL, distinctKeySQL);
-      avgDistinctSQL = `(${sumDistinctSQL})/NULLIF(COUNT(DISTINCT CASE WHEN ${dimSQL} IS NOT NULL THEN ${countDistinctKeySQL} END),0)`;
-    }
-    return avgDistinctSQL;
+    // A quotient, which is not a single term
+    return `(${context.dialect.sqlSumDistinct(distinctKeySQL, dimSQL, 'AVG')})`;
   } else {
     return `AVG(${dimSQL})`;
   }
@@ -1086,22 +1104,17 @@ export function generateCountFragment(
   expr: AggregateExpr,
   state: GenerateState
 ): string {
-  let func = 'COUNT(';
-  let thing = '1';
-
-  let struct = context;
-  if (expr.structPath) {
-    struct = context.getStructByName(expr.structPath);
-  }
-  const joinName = struct.getJoinableParent().getIdentifier();
-  const join = resultSet.root().joins.get(joinName);
-  if (!join) {
-    throw new Error(`Join ${joinName} not found in result set`);
-  }
-  if (!join.leafiest || join.makeUniqueKey) {
-    func = 'COUNT(DISTINCT ';
-    thing = getDistinctKeySQL(struct, resultSet);
-  }
+  const struct = expr.structPath
+    ? context.getStructByName(expr.structPath)
+    : context;
+  const join = joinOf(struct, resultSet);
+  const func = join.leafiest ? 'COUNT(' : 'COUNT(DISTINCT ';
+  // Counting the key counts only this source's own rows: the key is NULL on
+  // a row where the source is unmatched.
+  const thing =
+    !join.leafiest || join.canBeUnmatched
+      ? getDistinctKeySQL(struct, resultSet)
+      : '1';
 
   if (state.whereSQL) {
     return `${func}CASE WHEN ${state.whereSQL} THEN ${thing} END)`;
@@ -1205,7 +1218,32 @@ export function* stringsFromSQLExpression(
   }
 }
 
-// Add this function to expression_compiler.ts
+// `array -> { ... }`, which the query compiler writes: in place with the
+// dialect's array functions, or as a correlated subquery over the row's
+// array.
+function generateArrayQueryFragment(
+  resultSet: FieldInstanceResult,
+  context: QueryStruct,
+  expr: ArrayQueryExpr
+): string {
+  const array = expr.kids.array;
+  const arrayField =
+    array.node === 'field' ? context.getFieldByName(array.path) : undefined;
+  const compile = resultSet.root().compileArrayQuery;
+  if (
+    !(arrayField instanceof QueryFieldStruct) ||
+    array.sql === undefined ||
+    compile === undefined
+  ) {
+    throw new Error('Internal Error: an array query needs a named array');
+  }
+  return compile(
+    arrayField.queryStruct,
+    array.sql,
+    expr.pipeline,
+    array.node === 'field' ? array.at : undefined
+  );
+}
 
 function generateDistinctKeySQL(
   fieldRef: QueryField,
@@ -1223,16 +1261,9 @@ function generateDistinctKeySQL(
       new GenerateState()
     );
   } else if (parent.structDef.type === 'array') {
-    const parentDistinctKey = parent.parent?.getDistinctKey();
-    let parentKeySQL = '';
-    if (parentDistinctKey && parent.parent) {
-      parentKeySQL = generateFieldFragment(
-        resultSet,
-        parent.parent,
-        {node: 'field', path: ['__distinct_key']},
-        new GenerateState()
-      );
-    }
+    const parentKeySQL = parent.parent
+      ? getDistinctKeySQL(parent.parent, resultSet)
+      : '';
     return parent.dialect.sqlMakeUnnestKey(
       parentKeySQL,
       parent.dialect.sqlFieldReference(
@@ -1252,14 +1283,38 @@ function generateDistinctKeySQL(
   }
 }
 
+function joinOf(qs: QueryStruct, resultSet: FieldInstanceResult): JoinInstance {
+  const joinName = qs.getJoinableParent().getIdentifier();
+  const join = resultSet.root().joins.get(joinName);
+  if (join) {
+    return join;
+  }
+  throw new Error(`Join ${joinName} not found in result set`);
+}
+
 function needsSymetricCalculation(
   qs: QueryStruct,
   resultSet: FieldInstanceResult
 ): boolean {
-  const joinName = qs.getJoinableParent().getIdentifier();
-  const join = resultSet.root().joins.get(joinName);
-  if (join) {
-    return !join.leafiest;
+  return !joinOf(qs, resultSet).leafiest;
+}
+
+// An aggregate computed at a source aggregates that source's rows. Where the
+// source is unmatched there is no such row, but an expression can still have
+// a value there (a constant, a `??`, a column of another source), so the
+// aggregate's operand is made NULL on those rows.
+function withSourceRowFilter(
+  resultSet: FieldInstanceResult,
+  context: QueryStruct,
+  structPath: string[] | undefined,
+  state: GenerateState
+): GenerateState {
+  const struct = structPath ? context.getStructByName(structPath) : context;
+  if (!joinOf(struct, resultSet).canBeUnmatched) {
+    return state;
   }
-  throw new Error(`Join ${joinName} not found in result set`);
+  const sourceRowExists = `${getDistinctKeySQL(struct, resultSet)} IS NOT NULL`;
+  return state.withWhere(
+    new AndChain(state.whereSQL).add(sourceRowExists).sql()
+  );
 }

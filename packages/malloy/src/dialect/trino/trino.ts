@@ -33,13 +33,19 @@ import {
 } from '../../model/malloy_types';
 import type {DialectFunctionOverloadDef} from '../functions';
 import {expandOverrideMap, expandBlueprintMap} from '../functions';
+import type {LambdaArrayDialect} from '../array_lambdas';
+import {lambdaArrayAggregate} from '../array_lambdas';
 import type {
+  ArrayAggregate,
+  ArrayQuerySupport,
   CivilTime,
   CompiledOrderBy,
   DialectFieldList,
+  FieldReferenceType,
   OrderByClauseType,
   QueryInfo,
   TimeOffset,
+  SumDistinctByHash,
 } from '../dialect';
 import {queryZone, turtleGroupSetCondition} from '../dialect';
 import {PostgresBase, timeExtractMap} from '../pg_impl';
@@ -131,14 +137,31 @@ export class TrinoDialect extends PostgresBase {
   name = 'trino';
   experimental = false;
   defaultNumberType = 'DOUBLE';
-  defaultDecimalType = 'DECIMAL';
   udfPrefix = '__udf';
   hasFinalStage = false;
   divisionIsInteger = true;
-  supportsSumDistinctFunction = true;
+  // Trino 484 rounds a wide decimal product and Trino 476 fails on one. A
+  // dialect cannot tell which it is writing for, and the SQL for an engine
+  // which rounds is exact on both.
+  // DOUBLE, because Trino gives a decimal quotient no more fractional digits
+  // than its dividend, which would leave an average with the 8 of a sum.
+  sumDistinctByHash: SumDistinctByHash = {
+    form: 'shifty',
+    roundsWideProducts: true,
+    resultType: 'DOUBLE',
+  };
   unnestWithNumbers = false;
   defaultSampling = {enable: false};
   supportUnnestArrayAgg = false;
+  // A query on an array computes one value, with lambdas. Its correlated
+  // subquery would run only for a plain grouping (Trino's optimizer
+  // rewrites nothing else as a join; Presto has none), so it returns no
+  // arrays.
+  arrayQueries: ArrayQuerySupport = {
+    value: 'lambdas',
+    innerLambdaReadsOuter: true,
+    arrays: false,
+  };
   supportsAggDistinct = false;
   supportsCTEinCoorelatedSubQueries = false;
   dontUnionIndex = true; // bigquery can't use a sample table more than once in a query.
@@ -276,6 +299,42 @@ export class TrinoDialect extends PostgresBase {
       return `LEFT JOIN UNNEST(zip_with(${source},array[],(r,ignore) -> (r, ignore)))as ${alias}_outer(${alias},ignore) ON TRUE`;
     }
   }
+
+  // A scalar element is the column `value` of the unnest named `alias`, read
+  // as `alias.value`, so it goes out as a ROW named `alias`; a record is
+  // already the column `alias`. The row number is its own column.
+  sqlSelectUnnestedArray(
+    alias: string,
+    fieldList: DialectFieldList,
+    needDistinctKey: boolean,
+    isArray: boolean
+  ): Map<string, string> {
+    const columns = new Map([
+      [alias, isArray ? this.sqlSelectAliasAsStruct(alias, fieldList) : alias],
+    ]);
+    if (needDistinctKey) {
+      const rowId = this.sqlFieldReference(
+        alias,
+        'table',
+        '__row_id',
+        'string'
+      );
+      columns.set(rowId, rowId);
+    }
+    return columns;
+  }
+  private readonly lambdaArrays: LambdaArrayDialect = {
+    size: a => `COALESCE(cardinality(${a}), 0)`,
+    reduce: (a, init, acc, v, step, finish) =>
+      `reduce(${a}, ${init}, (${acc}, ${v}) -> ${step}, ${acc} -> ${finish})`,
+    sumCount: (s, n) => `CAST(ROW(${s}, ${n}) AS ROW(s DOUBLE, n BIGINT))`,
+    emptyArray: 'ARRAY[]',
+  };
+
+  sqlArrayAggregate(aggregate: ArrayAggregate): string {
+    return lambdaArrayAggregate(aggregate, this.lambdaArrays);
+  }
+
   static dtype = 'DECIMAL(38,0)';
 
   sqlSumDistinctHashedKey(sqlDistinctKey: string): string {
@@ -286,30 +345,19 @@ export class TrinoDialect extends PostgresBase {
     return `(${upperPart} + ${lowerPart})`;
   }
 
-  sqlSumDistinct(key: string, value: string, funcName: string): string {
-    const hashKey = this.sqlSumDistinctHashedKey(key);
-    const scale = 100000000;
-    const v = `CAST(COALESCE(${value},0)*${scale} as ${TrinoDialect.dtype})`;
-
-    const sqlSum = `CAST(SUM(DISTINCT ${hashKey} + ${v}) - SUM(DISTINCT ${hashKey}) AS DOUBLE)/${scale}`;
-    if (funcName === 'SUM') {
-      return sqlSum;
-    } else if (funcName === 'AVG') {
-      return `(${sqlSum})/NULLIF(COUNT(DISTINCT CASE WHEN ${value} IS NOT NULL THEN ${key} END),0)`;
-    }
-    throw new Error(`Unknown Symmetric Aggregate function ${funcName}`);
-  }
-
   sqlGenerateUUID(): string {
     return 'UUID()';
   }
 
   sqlFieldReference(
     parentAlias: string,
-    _parentType: unknown,
+    parentType: FieldReferenceType,
     childName: string,
     _childType: string
   ): string {
+    if (parentType === 'element[scalar]') {
+      return parentAlias;
+    }
     // LTNOTE: hack, in duckdb we can't have structs as tables so we kind of simulate it.
     if (childName === '__row_id') {
       return `__row_id_from_${parentAlias}`;
@@ -726,6 +774,11 @@ ${indent(sql)}
 
 export class PrestoDialect extends TrinoDialect {
   name = 'presto';
+  sumDistinctByHash: SumDistinctByHash = {
+    form: 'shifty',
+    roundsWideProducts: false,
+    resultType: 'DOUBLE',
+  };
   supportsPipelinesInViews = false; // what a drag...
   supportsLeftJoinUnnest = false; // we need to fix this....
 

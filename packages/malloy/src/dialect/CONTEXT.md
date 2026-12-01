@@ -32,9 +32,22 @@ Each dialect provides functions through three collections: the cross-database **
 - To **write** a function or dialect SQL for one: [`functions/CONTEXT.md`](./functions/CONTEXT.md).
 - To understand how a call is **resolved and emitted** at runtime: [`../doc/functions.md`](../doc/functions.md).
 
+## SQL a dialect returns for an expression
+
+When a dialect writes the SQL for an expression node (`exprToSQL` and the `sql…` methods it
+calls), the SQL of each child arrives as a **single term**: text which reads as one operand
+whatever is written on either side of it. It can be written beside an operator without adding
+parentheses. What the dialect returns is in turn written beside other SQL. The compiler
+parenthesizes it for a node with `kids` and for the few others `operandNeedsParens` names; for
+every other node (a cast, a truncation, an extraction, a literal) the dialect must return a
+single term itself. "Grouping comes from the tree" in
+[`../model/CONTEXT.md`](../model/CONTEXT.md) has the whole rule.
+
 ## Adding a New Dialect
 
 See [adding-a-new-database.md](../doc/adding-a-new-database.md) for a complete step-by-step guide covering both the Dialect and Connection sides, test data setup, and CI configuration.
+
+A dialect whose database has no boolean value declares `booleanType: 'none'`; what Malloy then accepts and refuses is in [boolean-none.md](../doc/boolean-none.md).
 
 ### Escape-function contract
 
@@ -52,7 +65,7 @@ For `EscapeStyle.Backslash` (BigQuery, Snowflake, MySQL, Databricks), both the l
 
 A raw newline is also the one value plain `EscapeStyle.Doubled` (`''`) quoting cannot carry safely: the literal is valid SQL, but the SQL indenter (`indent()` in `model/utils.ts`) injects whitespace after every newline, corrupting a multi-line literal. So `PostgresBase.sqlLiteralString` encodes a newline-bearing literal as a Postgres/DuckDB `E'…'` escape string, and `TrinoDialect` overrides that with a Trino/Presto `U&'…'` Unicode-escape literal. These are the only overrides of the base literal methods.
 
-The contract is verified at two levels. `packages/malloy/src/dialect/escape.spec.ts` (connection-free) asserts, for every registered dialect, the byte-exact encoding, fail-fast on a missing flag, field-name injection containment, and the table-path grammar. `test/src/databases/all/escape-e2e.spec.ts` round-trips an adversarial corpus through the real engines — the only honest decode check. A new dialect is covered automatically once registered in `dialect_map.ts`; extend the e2e corpus when you add a character class the escapers must handle.
+The contract is verified at two levels. `packages/malloy/src/dialect/escape.spec.ts` (connection-free) asserts, for every registered dialect, the byte-exact encoding, fail-fast on a missing flag, field-name injection containment, and the table-path grammar. `test/src/quoting/quoting.db-all.spec.ts` round-trips an adversarial corpus through the real engines — the only honest decode check. A new dialect is covered automatically once registered in `dialect_map.ts`; extend the e2e corpus when you add a character class the escapers must handle.
 
 ### Table-path validation contract
 
@@ -101,7 +114,34 @@ When the validator rejects an input:
 Tests:
 - `packages/malloy/src/dialect/escape.spec.ts` — per-dialect unit tests with corpora reflecting the live engines' actual behavior.
 - `packages/malloy/src/lang/test/table-path-validation.spec.ts` — end-to-end translator-error tests with source-range assertions.
-- `test/src/databases/duckdb-all/duckdb.spec.ts` — DuckDB-specific shapes (file paths, globs).
+- `test/src/duckdb/table_paths.db-duckdb_all.spec.ts` — DuckDB-specific shapes (file paths, globs).
+
+## Queries on arrays
+
+`array -> { ... }` (experimental) runs a query on the elements of an array of the current row. A dialect declares how in `arrayQueries` (`ArrayQuerySupport`, in `dialect.ts`); undefined means the translator refuses the arrow. It has two forms:
+
+- **One value**: one stage of `aggregate:` with one field (`arrayQueryReturnsValue`), on every dialect with `arrayQueries`. Where `value` is `'lambdas'` it is computed in place by `sqlArrayAggregate`; Trino, Presto and Databricks share `array_lambdas.ts`; DuckDB uses its `flattenNested` too. An aggregate of an array inside the elements (`tags.count()` or `tags.weight.max()` on `items`) is computed in place too: the compiler reads the inner array through a lambda element of its own (`ArrayAggregate.nested`), found from the aggregate's locality or, for `min`, `max` and `count(x)`, which have none, from the array its value reads. Conditions joined by a top-level `and` are placed separately: one which reads the inner array goes in a lambda inside the lambda (`flattenNested`), the rest filter the outer elements. Where `innerLambdaReadsOuter` is false (Snowflake), one condition, or the value, which reads both an element's own fields and the inner array is refused. Where `value` is `'subquery'` it is a correlated subquery over the elements: `sqlUnnestPipelineHead` with `isScalarArray` is its FROM, read `AS base`.
+- **An array**: any other query returns its rows as an array of records, only where `arrays` is true, and always as a correlated subquery, whose rows `sqlCreateFunctionCombineLastStage` collects in the stage's order.
+
+The rule is enforced in two places:
+
+- the translator (`ExprArrayQuery`) refuses an array where `arrays` is false, and, where array functions are the only route, a value which is not one aggregate or has a `having:` (`arrayValueNotOneAggregate`); it also refuses an arrow on an output field of the query;
+- the compiler (`QueryQuery.arrayQuerySQL`) computes a value in place where it can. One which reads something other than an element's own fields is a correlated subquery where the dialect has one (`Dialect.arrayQueryHasSubquery`: it computes values that way, or returns arrays), and otherwise a compile error naming what it reads, located at the array the arrow queries.
+
+A correlated subquery's head may be wrapped to add a distinct key (`QueryQuery.generateSQLJoins`), so a dialect whose fields of a nest source read `base` itself must read a named column instead: Postgres's heads all make a JSONB column `value`.
+
+| Dialect | One value | Arrays | Why |
+|---|---|---|---|
+| DuckDB | lambdas | yes | A correlated subquery over `UNNEST` is a full join, so list functions come first |
+| BigQuery | subquery | yes | |
+| Postgres | subquery | no | No list lambdas. Its subquery could return arrays; it does not, to keep arrays to two dialects |
+| MySQL | subquery | no | No lambdas; a table function's argument cannot reference an outer table from inside a subquery, so an array a subquery made could only be selected |
+| Trino | lambdas | no | Its optimizer rewrites only a plain grouping's correlated subquery as a join |
+| Presto | lambdas | no | No correlated subquery over an array |
+| Snowflake | lambdas | no | No correlated subquery over `FLATTEN`; an inner lambda cannot read the outer one's parameter |
+| Databricks | lambdas | no | A correlated subquery cannot feed `EXPLODE` or a higher-order function |
+
+`test/src/datatypes/compound_atomic.db-all.spec.ts` gates each array-query test on these facts.
 
 ## Key Source Files
 
@@ -112,6 +152,8 @@ Tests:
 | `{dialect}/function_overrides.ts` | Dialect's overrides for standard library |
 | `{dialect}/dialect_functions.ts` | Dialect-unique function definitions |
 | `dialect.ts` | Abstract Dialect base class |
+| `array_lambdas.ts` | Aggregates over an array in place, shared by the lambda dialects |
+| `shifty_sum_distinct.ts` | Symmetric SUM for the dialects whose hash is a 92 bit integer in a 38 digit decimal (Trino, Presto, Databricks, Snowflake); its header explains the method and states its limits |
 | `dialect_map.ts` | Dialect registry |
 | `../lang/ast/expressions/expr-func.ts` | Parser-side: function call AST, overload resolution |
 | `../lang/ast/types/global-name-space.ts` | Assembles standard functions + overrides across all dialects |

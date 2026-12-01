@@ -3,16 +3,26 @@
  * SPDX-License-Identifier: MIT
  */
 
+import type * as Malloy from '@malloydata/malloy-interfaces';
 import type {BinaryMalloyOperator, FieldSpace} from '..';
 import type {ExprValue} from '../types/expr-value';
 import {computedExprValue, literalExprValue} from '../types/expr-value';
 import {ATNodeType, ExpressionDef} from '../types/expression-def';
+import {booleanValueError, CONDITION_HINT} from './boolean-value';
 
 function doIsNull(fs: FieldSpace, op: string, expr: ExpressionDef): ExprValue {
   // Build a new value rather than retyping the operand's in place: what
   // getExpression hands back is shared, and the operand is usually asked for
   // its value again after this.
   const nullCmp = expr.getExpression(fs);
+  const noTest = booleanValueError(
+    fs,
+    nullCmp,
+    'in a null test',
+    expr,
+    CONDITION_HINT
+  );
+  if (noTest) return noTest;
   return computedExprValue({
     dataType: {type: 'boolean'},
     value: {
@@ -41,7 +51,11 @@ export class ExprNULL extends ExpressionDef {
     if (op === '!=' || op === '=') {
       return doIsNull(fs, op, left);
     }
-    return super.apply(fs, op, left, true);
+    return super.apply(fs, op, left);
+  }
+
+  getStableLiteral(): Malloy.LiteralValue {
+    return {kind: 'null_literal'};
   }
 }
 
@@ -67,7 +81,7 @@ export class PartialIsNull extends ExpressionDef {
   }
 
   atNodeType(): ATNodeType {
-    return ATNodeType.Partial;
+    return ATNodeType.Applied;
   }
 }
 

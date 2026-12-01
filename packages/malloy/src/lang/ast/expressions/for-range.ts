@@ -5,13 +5,16 @@
 
 import {errorFor} from '../ast-utils';
 import * as TDU from '../typedesc-utils';
-import {castTo, resolution, timeOffset} from '../time-utils';
+import {asTimeType, resolution, timeOffset} from '../time-utils';
+import type {TimeExpr} from '../../../model/malloy_types';
 import {TD} from '../../../model/malloy_types';
 import type {BinaryMalloyOperator} from '../types/binary_operators';
+import {isComparison} from '../types/binary_operators';
 import type {ExprValue} from '../types/expr-value';
 import {computedErrorExprValue} from '../types/expr-value';
-import {ExpressionDef} from '../types/expression-def';
+import {ATNodeType, ExpressionDef} from '../types/expression-def';
 import type {FieldSpace} from '../types/field-space';
+import {inTree} from '../types/malloy-element';
 import {ExprTime} from './expr-time';
 import {Range} from './range';
 import type {Timeframe} from './time-frame';
@@ -32,6 +35,9 @@ export class ForRange extends ExpressionDef {
     op: BinaryMalloyOperator,
     expr: ExpressionDef
   ): ExprValue {
+    if (!isComparison(op)) {
+      return super.apply(fs, op, expr);
+    }
     const startV = this.from.getExpression(fs);
     const checkV = expr.getExpression(fs);
     if (!this.typeCheck(expr, checkV)) {
@@ -57,10 +63,8 @@ export class ForRange extends ExpressionDef {
     // to do the computaion with timestamps.
     let rangeType = resolution(units);
 
-    // Next, if the beginning of the range is a timestamp or timestamptz, then we
-    // also have to do the computation as a timestamp (or timestamptz)
     if (TD.isAnyTimestamp(startV)) {
-      rangeType = startV.type;
+      rangeType = 'timestamp';
     }
 
     // everything is dates, do date math
@@ -68,32 +72,36 @@ export class ForRange extends ExpressionDef {
       const rangeStart = this.from;
       const rangeEndV = timeOffset('date', startV.value, '+', nV.value, units);
       const rangeEnd = new ExprTime('date', rangeEndV);
-      return new Range(rangeStart, rangeEnd).apply(fs, op, expr);
+      return inTree(new Range(rangeStart, rangeEnd), this).apply(fs, op, expr);
     }
 
     // Now it doesn't matter if the range is a date or a timestamp,
     // the comparison will be in timestamp space,
-    const applyTo = ExprTime.fromValue('timestamp', checkV);
+    const applyTo = inTree(ExprTime.fromValue('timestamp', checkV), this);
 
     let rangeStart = this.from;
-    let from = startV.value;
+    let from: TimeExpr;
     if (startV.type === 'date') {
-      const tsVersion = startV.morphic && startV.morphic['timestamp'];
-      if (tsVersion) {
-        from = tsVersion;
-      } else {
-        from = castTo({type: 'timestamp'}, from, 'date');
-      }
+      const asTimestamp = this.from
+        .getForms(fs)
+        .readings.find(r => r.moment.type === 'timestamp');
+      from = asTimeType('timestamp', asTimestamp?.moment ?? startV);
       rangeStart = new ExprTime('timestamp', from, [startV]);
+    } else {
+      from = asTimeType('timestamp', startV);
     }
     const to = timeOffset('timestamp', from, '+', nV.value, units);
     const rangeEnd = new ExprTime('timestamp', to, [startV, nV]);
 
-    return new Range(rangeStart, rangeEnd).apply(fs, op, applyTo);
+    return inTree(new Range(rangeStart, rangeEnd), this).apply(fs, op, applyTo);
   }
 
   requestExpression(_fs: FieldSpace): undefined {
     return undefined;
+  }
+
+  atNodeType(): ATNodeType {
+    return ATNodeType.Applied;
   }
 
   protected computeExpression(_fs: FieldSpace): ExprValue {
