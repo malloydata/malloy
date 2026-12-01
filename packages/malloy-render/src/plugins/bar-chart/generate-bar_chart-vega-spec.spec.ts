@@ -35,6 +35,7 @@ import {
 } from '@/plugins/bar-chart/generate-bar_chart-vega-spec';
 import {BarChartPluginFactory} from '@/plugins/bar-chart/bar-chart-plugin';
 import {barChartSettingsToTag} from '@/plugins/bar-chart/settings-to-tag';
+import * as chartLayoutSettings from '@/component/chart/chart-layout-settings';
 
 async function buildBar(source: string, query: string) {
   const {root, rootCell, metadata} = await runChartQuery(source, query);
@@ -288,12 +289,10 @@ describe('bar_chart orient=horizontal', () => {
   test('hovering the bottom axis brushes the measure', async () => {
     const {spec} = await build('# bar_chart { orient=horizontal }');
     const names = spec.marks!.map(m => m.name);
-    expect(names).toContain('x_measure_axis_overlay');
+    expect(names).toContain('x_axis_overlay');
     expect(names).toContain('x_reference_line_group');
     const brushMeasure = spec.signals!.find(s => s.name === 'brushMeasure');
-    expect(JSON.stringify(brushMeasure)).toContain(
-      '@x_measure_axis_overlay:mousemove'
-    );
+    expect(JSON.stringify(brushMeasure)).toContain('@x_axis_overlay:mousemove');
   });
 
   test('without orient the chart is vertical', async () => {
@@ -305,6 +304,21 @@ describe('bar_chart orient=horizontal', () => {
     expect(spec.scales!.find(s => s.name === 'xscale')).toMatchObject({
       range: 'width',
     });
+  });
+
+  test('bars are limited by the plot height, at least 14px each', async () => {
+    // 3 categories, each with 2 region bars side by side (2 x 14px = 28px).
+    // A 56px plot fits only 2 of them.
+    const plotHeight = jest
+      .spyOn(chartLayoutSettings, 'getHorizontalBarPlotHeight')
+      .mockReturnValue(56);
+    try {
+      const {spec} = await build('# bar_chart { orient=horizontal }');
+      const xscale = spec.scales!.find(s => s.name === 'xscale');
+      expect(xscale!.domain).toHaveLength(2);
+    } finally {
+      plotHeight.mockRestore();
+    }
   });
 
   test('orient round-trips through the settings tag', async () => {

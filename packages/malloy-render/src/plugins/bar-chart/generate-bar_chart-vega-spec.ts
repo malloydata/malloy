@@ -15,6 +15,7 @@ import type {ChartLayoutSettings} from '@/component/chart/chart-layout-settings'
 import {
   getChartLayoutSettings,
   getHorizontalBarLayout,
+  getHorizontalBarPlotHeight,
   getXAxisSettings,
 } from '@/component/chart/chart-layout-settings';
 import type {
@@ -35,10 +36,7 @@ import {
   renderNumericField,
   renderDateTimeField,
 } from '@/component/render-numeric-field';
-import {
-  createHorizontalMeasureAxis,
-  createMeasureAxis,
-} from '@/component/vega/measure-axis';
+import {createMeasureAxis} from '@/component/vega/measure-axis';
 import {
   MEASURE_SERIES_LABEL_SCALE,
   getMeasureSeriesLabelScale,
@@ -77,22 +75,23 @@ function getLimitedData({
   xField,
   seriesField,
   maxSeries = 20,
-  maxSizePerBar,
   isGrouping,
   chartSettings,
   seriesLimitSetting,
   xLimitSetting,
   isHorizontal = false,
+  barAxisLength,
 }: {
   xField: Field;
   seriesField?: Field | SyntheticSeriesField | null;
   maxSeries?: number;
-  maxSizePerBar?: number;
   isGrouping: boolean;
   chartSettings: ChartLayoutSettings;
   seriesLimitSetting: number | 'auto';
   xLimitSetting: number | 'auto';
   isHorizontal?: boolean;
+  // Length of the axis the bars are spread along.
+  barAxisLength: number;
 }) {
   // Limit series values shown
   const seriesLimit =
@@ -104,11 +103,7 @@ function getLimitedData({
     : [];
 
   // A horizontal bar needs room for its label's line height.
-  const refinedMaxSizePerBar = isHorizontal
-    ? 14
-    : (maxSizePerBar ?? (seriesField && isGrouping))
-      ? 8
-      : 8;
+  const refinedMaxSizePerBar = isHorizontal ? 14 : 8;
 
   // Limit x axis values shown
   const subGroupBars = seriesField && isGrouping ? seriesLimit : 1;
@@ -118,10 +113,7 @@ function getLimitedData({
   const barLimit =
     typeof xLimitSetting === 'number'
       ? xLimitSetting
-      : Math.floor(
-          (isHorizontal ? chartSettings.plotHeight : chartSettings.plotWidth) /
-            maxSizePerXGroup
-        );
+      : Math.floor(barAxisLength / maxSizePerXGroup);
   const barValuesToPlot = [...xField.valueSet.values()].slice(0, barLimit);
 
   return {
@@ -265,6 +257,9 @@ export function generateBarChartVegaSpecV2(
     seriesLimitSetting: settings.seriesChannel.limit,
     xLimitSetting: settings.xChannel.limit,
     isHorizontal,
+    barAxisLength: isHorizontal
+      ? getHorizontalBarPlotHeight(chartSettings, vegaConfig)
+      : chartSettings.plotWidth,
   });
 
   let maxString = '';
@@ -327,12 +322,11 @@ export function generateBarChartVegaSpecV2(
   const yAxis = chartSettings.yAxis.hidden
     ? null
     : horizontalLayout
-      ? createHorizontalMeasureAxis({
+      ? createMeasureAxis({
+          type: 'x',
           title: measureAxisTitle,
-          tickCount: horizontalLayout.measureAxis.tickCount,
           fieldPath: yFieldPath,
-          labelPadding: horizontalLayout.measureAxis.labelPadding,
-          titlePadding: horizontalLayout.measureAxis.titlePadding,
+          axisSettings: horizontalLayout.measureAxis,
           vegaConfig,
         })
       : createMeasureAxis({

@@ -34,5 +34,13 @@ export const getHorizontalBarLayout = () => ({
     labelPadding: 6,
     titlePadding: 10,
   },
-  measureAxis: {height: 40, tickCount: 4, labelPadding: 6, titlePadding: 16},
+  measureAxis: {
+    height: 40,
+    labelHeight: 12,
+    tickCount: 4,
+    labelPadding: 6,
+    titlePadding: 16,
+  },
 });
+
+export const getHorizontalBarPlotHeight = () => 252;

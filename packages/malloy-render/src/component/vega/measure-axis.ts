@@ -4,10 +4,16 @@
  */
 
 import type {Axis, Config, GroupMark, RectMark} from 'vega';
-import type {ChartLayoutSettings} from '@/component/chart/chart-layout-settings';
+import type {
+  ChartLayoutSettings,
+  HorizontalBarLayout,
+} from '@/component/chart/chart-layout-settings';
 import {grayMedium} from './base-vega-config';
 
-type MeasureAxisOptions = {
+// The measure axis is a 'y' axis (left or right of the plot) on most charts,
+// and an 'x' axis (along the bottom) on a horizontal bar chart. Either way it
+// reads the measure scale, 'yscale', and hovering it brushes the measure.
+type YMeasureAxisOptions = {
   type: 'y';
   title: string;
   tickCount: string | number;
@@ -26,20 +32,115 @@ type MeasureAxisOptions = {
   scaleName?: string;
 };
 
-export function createMeasureAxis({
-  type,
+type XMeasureAxisOptions = {
+  type: 'x';
+  title: string;
+  fieldPath: string;
+  axisSettings: HorizontalBarLayout['measureAxis'];
+  vegaConfig?: Config;
+};
+
+type MeasureAxisOptions = YMeasureAxisOptions | XMeasureAxisOptions;
+
+const measureLabelSignal = (fieldPath: string) =>
+  `renderMalloyNumber(malloyExplore, '${fieldPath}', datum.value, datum, item)`;
+
+// A bottom axis with flat number labels and vertical gridlines.
+function createXMeasureAxisSpec({
+  title,
+  fieldPath,
+  axisSettings,
+}: XMeasureAxisOptions): Axis {
+  const label = {signal: measureLabelSignal(fieldPath)};
+  return {
+    orient: 'bottom',
+    scale: 'yscale',
+    title,
+    tickCount: axisSettings.tickCount,
+    grid: true,
+    labelOverlap: true,
+    labelPadding: axisSettings.labelPadding,
+    titlePadding: axisSettings.titlePadding,
+    encode: {
+      labels: {
+        enter: {text: label},
+        update: {text: label},
+      },
+    },
+  };
+}
+
+export function createMeasureAxis(options: MeasureAxisOptions) {
+  const {type} = options;
+  const axis =
+    options.type === 'y'
+      ? createYMeasureAxisSpec(options)
+      : createXMeasureAxisSpec(options);
+
+  // The interactive hover marks (reference lines, axis overlay, range brush)
+  // are only meaningful for the primary measure axis. A secondary right axis
+  // renders its ticks/labels/title without them in v1.
+  if (options.type === 'y' && options.orient === 'right') {
+    return {
+      axis,
+      interactiveMarks: [],
+      interactiveSignals: [],
+      brushMeasureEvents: [],
+    };
+  }
+
+  const referenceLines = createAxisReferenceLines(options);
+  const axisOverlayMark = createAxisOverlay(options);
+  // TODO: For now, don't do range brushes as there are some issues to work through
+  // const yAxisRangeBrush = createAxisRangeBrush({
+  //   type,
+  //   axisSettings,
+  //   fieldPath,
+  //   fieldRef,
+  //   brushMeasureRangeSourceId,
+  // });
+  const interactiveMarks = [
+    referenceLines,
+    axisOverlayMark,
+    // yAxisRangeBrush.mark,
+  ];
+
+  const interactiveSignals = [];
+  // TODO: For now, disabling range brushes
+  // const interactiveSignals = [...yAxisRangeBrush.signals];
+
+  // `${type}(item())` is the pointer's position along the measure axis.
+  const brushMeasureEvents = [
+    {
+      events: `@${type}_axis_overlay:mousemove`,
+      update: `yIsBrushing ? null : { fieldRefId: measureFieldRefId, sourceId: brushMeasureSourceId, value: event.shiftKey ? invert('yscale',${type}(item())) : snapValue([domain('yscale')[0],domain('yscale')[1]], 1000,invert('yscale',${type}(item()))), type: 'measure'}`,
+    },
+    {
+      events: `@${type}_axis_overlay:mouseout`,
+      update: 'null',
+    },
+  ];
+
+  return {
+    axis,
+    interactiveMarks,
+    interactiveSignals,
+    brushMeasureEvents,
+  };
+}
+
+function createYMeasureAxisSpec({
   title,
   tickCount,
   labelLimit,
   fieldPath,
   showBrushes = true,
   axisSettings,
-  vegaConfig,
   orient = 'left',
   scaleName = 'yscale',
-}: MeasureAxisOptions) {
+}: YMeasureAxisOptions): Axis {
   const isRight = orient === 'right';
-  const axis: Axis = {
+  return {
     orient,
     scale: scaleName,
     title: title,
@@ -67,12 +168,12 @@ export function createMeasureAxis({
       labels: {
         enter: {
           text: {
-            signal: `renderMalloyNumber(malloyExplore, '${fieldPath}', datum.value, datum, item)`,
+            signal: measureLabelSignal(fieldPath),
           },
         },
         update: {
           text: {
-            signal: `renderMalloyNumber(malloyExplore, '${fieldPath}', datum.value, datum, item)`,
+            signal: measureLabelSignal(fieldPath),
           },
           fillOpacity: [
             ...(showBrushes
@@ -95,204 +196,14 @@ export function createMeasureAxis({
       },
     },
   };
-
-  // The interactive hover marks (reference lines, axis overlay, range brush)
-  // are positioned against the left edge of the plot and keyed to the left
-  // scale. They are only meaningful for the primary left axis; a secondary
-  // right axis renders its ticks/labels/title without them in v1.
-  if (isRight) {
-    return {
-      axis,
-      interactiveMarks: [],
-      interactiveSignals: [],
-      brushMeasureEvents: [],
-    };
-  }
-
-  const yAxisReferenceLines = createAxisReferenceLines({
-    type,
-    fieldPath,
-    axisSettings,
-    vegaConfig,
-  });
-  const axisOverlayMark = createAxisOverlay({type, axisSettings});
-  // TODO: For now, don't do range brushes as there are some issues to work through
-  // const yAxisRangeBrush = createAxisRangeBrush({
-  //   type,
-  //   axisSettings,
-  //   fieldPath,
-  //   fieldRef,
-  //   brushMeasureRangeSourceId,
-  // });
-  const interactiveMarks = [
-    yAxisReferenceLines,
-    axisOverlayMark,
-    // yAxisRangeBrush.mark,
-  ];
-
-  const interactiveSignals = [];
-  // TODO: For now, disabling range brushes
-  // const interactiveSignals = [...yAxisRangeBrush.signals];
-
-  const brushMeasureEvents = [
-    {
-      events: '@y_axis_overlay:mousemove',
-      update:
-        "yIsBrushing ? null : { fieldRefId: measureFieldRefId, sourceId: brushMeasureSourceId, value: event.shiftKey ? invert('yscale',y(item())) : snapValue([domain('yscale')[0],domain('yscale')[1]], 1000,invert('yscale',y(item()))), type: 'measure'}",
-    },
-    {
-      events: '@y_axis_overlay:mouseout',
-      update: 'null',
-    },
-  ];
-
-  return {
-    axis,
-    interactiveMarks,
-    interactiveSignals,
-    brushMeasureEvents,
-  };
 }
 
-type HorizontalMeasureAxisOptions = {
-  title: string;
-  tickCount: number;
-  fieldPath: string;
-  labelPadding: number;
-  titlePadding: number;
-  vegaConfig?: Config;
-};
+type AxisOverlayOptions =
+  | {type: 'y'; axisSettings: Partial<ChartLayoutSettings['yAxis']>}
+  | {type: 'x'; axisSettings: HorizontalBarLayout['measureAxis']};
 
-/**
- * The measure axis of a horizontal bar chart: along the bottom, reading the
- * same 'yscale' (the measure scale) the vertical axis does. It returns the
- * same pieces as createMeasureAxis: hovering the axis brushes the measure,
- * and a vertical reference line marks the brushed value.
- */
-export function createHorizontalMeasureAxis({
-  title,
-  tickCount,
-  fieldPath,
-  labelPadding,
-  titlePadding,
-  vegaConfig,
-}: HorizontalMeasureAxisOptions) {
-  const label = `renderMalloyNumber(malloyExplore, '${fieldPath}', datum.value, datum, item)`;
-  const axis: Axis = {
-    orient: 'bottom',
-    scale: 'yscale',
-    title,
-    tickCount,
-    grid: true,
-    labelOverlap: true,
-    labelPadding,
-    titlePadding,
-    encode: {
-      labels: {
-        enter: {text: {signal: label}},
-        update: {text: {signal: label}},
-      },
-    },
-  };
-
-  const opacity = {signal: 'brushMeasureIn === null || yIsBrushing ? 0 : 1'};
-  const xAtBrush =
-    'brushMeasureIn !== null ? scale("yscale", brushMeasureIn) : 0';
-  const valueText = {
-    signal: `brushMeasureIn ? renderMalloyNumber(malloyExplore, '${fieldPath}', brushMeasureIn) : ''`,
-  };
-  const backgroundColor = (vegaConfig?.background as string) || 'white';
-  const textStyle = {
-    align: {value: 'center' as const},
-    baseline: {value: 'bottom' as const},
-    dy: {value: -2},
-    fontSize: {value: 10},
-    fontWeight: {value: 'normal' as const},
-    font: {signal: 'referenceLineFont'},
-  };
-  const referenceLines: GroupMark = {
-    name: 'x_reference_line_group',
-    type: 'group',
-    marks: [
-      {
-        name: 'x_reference_lines',
-        type: 'rule',
-        encode: {
-          enter: {
-            y: {value: 0},
-            y2: {signal: 'height'},
-            stroke: {value: 'black'},
-            strokeOpacity: {value: 0.5},
-            strokeDash: {value: [4, 2]},
-          },
-          update: {x: {signal: xAtBrush}, opacity},
-        },
-      },
-      {
-        name: 'x_reference_line_label_backdrop',
-        type: 'text',
-        encode: {
-          enter: {
-            ...textStyle,
-            y: {value: 0},
-            fill: {value: backgroundColor},
-            stroke: {value: backgroundColor},
-            strokeWidth: {value: 3},
-          },
-          update: {x: {signal: xAtBrush}, text: valueText, opacity},
-        },
-      },
-      {
-        name: 'x_reference_line_label',
-        type: 'text',
-        encode: {
-          enter: {...textStyle, y: {value: 0}, fill: {value: grayMedium}},
-          update: {x: {signal: xAtBrush}, text: valueText, opacity},
-        },
-      },
-    ],
-  };
-
-  // Transparent hover target over the axis area below the plot.
-  const axisOverlay: RectMark = {
-    name: 'x_measure_axis_overlay',
-    type: 'rect',
-    encode: {
-      enter: {
-        x: {value: 0},
-        x2: {signal: 'width'},
-        y: {signal: 'height'},
-        y2: {signal: `height + ${labelPadding + 16}`},
-        fill: {value: 'transparent'},
-      },
-    },
-  };
-
-  const brushMeasureEvents = [
-    {
-      events: '@x_measure_axis_overlay:mousemove',
-      update:
-        "yIsBrushing ? null : { fieldRefId: measureFieldRefId, sourceId: brushMeasureSourceId, value: event.shiftKey ? invert('yscale',x(item())) : snapValue([domain('yscale')[0],domain('yscale')[1]], 1000,invert('yscale',x(item()))), type: 'measure'}",
-    },
-    {
-      events: '@x_measure_axis_overlay:mouseout',
-      update: 'null',
-    },
-  ];
-
-  return {
-    axis,
-    interactiveMarks: [referenceLines, axisOverlay],
-    interactiveSignals: [],
-    brushMeasureEvents,
-  };
-}
-
-type AxisOverlayOptions = {
-  type: 'y';
-  axisSettings: Partial<ChartLayoutSettings['yAxis']>;
-};
-
+// A transparent hover target over the measure axis labels: left of the plot
+// for 'y', below it for 'x'.
 function createAxisOverlay(options: AxisOverlayOptions) {
   const axisOverlay: RectMark = {
     name: `${options.type}_axis_overlay`,
@@ -302,41 +213,105 @@ function createAxisOverlay(options: AxisOverlayOptions) {
     },
   };
 
-  axisOverlay.encode!.enter = {
-    x: {
-      value: -options.axisSettings.width! + options.axisSettings.yTitleSize!,
-    },
-    x2: {value: 0},
-    y: {value: 0},
-    y2: {signal: 'height'},
-    fill: {value: 'transparent'},
-  };
+  axisOverlay.encode!.enter =
+    options.type === 'y'
+      ? {
+          x: {
+            value:
+              -options.axisSettings.width! + options.axisSettings.yTitleSize!,
+          },
+          x2: {value: 0},
+          y: {value: 0},
+          y2: {signal: 'height'},
+          fill: {value: 'transparent'},
+        }
+      : {
+          x: {value: 0},
+          x2: {signal: 'width'},
+          y: {signal: 'height'},
+          y2: {
+            signal: `height + ${options.axisSettings.labelPadding + options.axisSettings.labelHeight}`,
+          },
+          fill: {value: 'transparent'},
+        };
 
   return axisOverlay;
 }
 
-type AxisReferenceLineOptions = {
-  type: 'y';
-  fieldPath: string;
-  axisSettings: {
-    width: number;
-    yTitleSize: number;
-  };
-  vegaConfig?: Config;
-};
+type AxisReferenceLineOptions =
+  | {
+      type: 'y';
+      fieldPath: string;
+      axisSettings: {
+        width: number;
+        yTitleSize: number;
+      };
+      vegaConfig?: Config;
+    }
+  | {
+      type: 'x';
+      fieldPath: string;
+      vegaConfig?: Config;
+    };
 
-function createAxisReferenceLines(options: AxisReferenceLineOptions) {
-  const opacityRefLineSignal = {
-    signal: 'brushMeasureIn === null || yIsBrushing ? 0 : 1',
+// What the reference line and its value label look like. The 'x' and 'y'
+// versions share all of it and differ only in where things are placed.
+function referenceLineStyle(fieldPath: string, vegaConfig?: Config) {
+  const backgroundColor = (vegaConfig?.background as string) || 'white';
+  return {
+    opacity: {
+      signal: 'brushMeasureIn === null || yIsBrushing ? 0 : 1',
+    },
+    valueText: {
+      signal: `brushMeasureIn ? renderMalloyNumber(malloyExplore, '${fieldPath}', brushMeasureIn) : ''`,
+    },
+    backgroundColor,
+    rule: {
+      stroke: {value: 'black'},
+      strokeOpacity: {value: 0.5},
+      strokeDash: {value: [4, 2]},
+    },
+    labelFont: {
+      fontSize: {value: 10},
+      fontWeight: {value: 'normal' as const},
+      font: {signal: 'referenceLineFont'},
+    },
+    // The value label is drawn twice: a thick stroke in the background color
+    // to clear what is behind it, then the text itself.
+    labelBackdropPaint: {
+      fill: {value: backgroundColor},
+      stroke: {value: backgroundColor},
+      strokeWidth: {value: 3},
+    },
+    labelPaint: {fill: {value: grayMedium}},
   };
+}
+
+type ReferenceLineStyle = ReturnType<typeof referenceLineStyle>;
+
+// A dashed line across the plot at the brushed measure value, with the value
+// as a label: horizontal, labelled over the axis, for 'y'; vertical, labelled
+// above the plot, for 'x'.
+function createAxisReferenceLines(options: AxisReferenceLineOptions) {
+  const style = referenceLineStyle(options.fieldPath, options.vegaConfig);
+  if (options.type === 'x') {
+    return createXReferenceLines(style);
+  }
+  const {
+    opacity: opacityRefLineSignal,
+    valueText,
+    backgroundColor,
+    rule,
+    labelFont,
+    labelBackdropPaint,
+    labelPaint,
+  } = style;
 
   const startingXPosition =
     -options.axisSettings.width + options.axisSettings.yTitleSize;
 
   const yPositionSignalWithOffset = (offset = 0) =>
     `brushMeasureIn !== null ? (scale("yscale",brushMeasureIn) + ${offset}) : 0`;
-
-  const backgroundColor = (options.vegaConfig?.background as string) || 'white';
 
   const referenceLines: GroupMark = {
     name: 'y_reference_line_group',
@@ -371,9 +346,7 @@ function createAxisReferenceLines(options: AxisReferenceLineOptions) {
               value: startingXPosition,
             },
             x2: {signal: 'width'},
-            stroke: {value: 'black'},
-            strokeOpacity: {value: 0.5},
-            strokeDash: {value: [4, 2]},
+            ...rule,
           },
           update: {
             y: {
@@ -397,21 +370,15 @@ function createAxisReferenceLines(options: AxisReferenceLineOptions) {
             dy: {value: -4},
             align: {value: 'left'},
             baseline: {value: 'alphabetic'},
-            fill: {value: backgroundColor},
-            stroke: {value: backgroundColor},
-            strokeWidth: {value: 3},
-            fontSize: {value: 10},
-            fontWeight: {value: 'normal'},
-            font: {signal: 'referenceLineFont'},
+            ...labelBackdropPaint,
+            ...labelFont,
             strokeOpacity: {value: 1},
           },
           update: {
             y: {
               signal: yPositionSignalWithOffset(),
             },
-            text: {
-              signal: `brushMeasureIn ? renderMalloyNumber(malloyExplore, '${options.fieldPath}', brushMeasureIn) : ''`,
-            },
+            text: valueText,
             opacity: opacityRefLineSignal,
           },
         },
@@ -427,18 +394,14 @@ function createAxisReferenceLines(options: AxisReferenceLineOptions) {
             dy: {value: -4},
             align: {value: 'left'},
             baseline: {value: 'alphabetic'},
-            fill: {value: grayMedium},
-            fontSize: {value: 10},
-            fontWeight: {value: 'normal'},
-            font: {signal: 'referenceLineFont'},
+            ...labelPaint,
+            ...labelFont,
           },
           update: {
             y: {
               signal: yPositionSignalWithOffset(),
             },
-            text: {
-              signal: `brushMeasureIn ? renderMalloyNumber(malloyExplore, '${options.fieldPath}', brushMeasureIn) : ''`,
-            },
+            text: valueText,
             opacity: opacityRefLineSignal,
           },
         },
@@ -446,6 +409,56 @@ function createAxisReferenceLines(options: AxisReferenceLineOptions) {
     ],
   };
   return referenceLines;
+}
+
+function createXReferenceLines({
+  opacity,
+  valueText: text,
+  rule,
+  labelFont,
+  labelBackdropPaint,
+  labelPaint,
+}: ReferenceLineStyle): GroupMark {
+  const x = {
+    signal: 'brushMeasureIn !== null ? scale("yscale", brushMeasureIn) : 0',
+  };
+  // The value label sits centered above the top of the line.
+  const labelPosition = {
+    y: {value: 0},
+    align: {value: 'center' as const},
+    baseline: {value: 'bottom' as const},
+    dy: {value: -2},
+  };
+  return {
+    name: 'x_reference_line_group',
+    type: 'group',
+    marks: [
+      {
+        name: 'x_reference_lines',
+        type: 'rule',
+        encode: {
+          enter: {y: {value: 0}, y2: {signal: 'height'}, ...rule},
+          update: {x, opacity},
+        },
+      },
+      {
+        name: 'x_reference_line_label_backdrop',
+        type: 'text',
+        encode: {
+          enter: {...labelPosition, ...labelBackdropPaint, ...labelFont},
+          update: {x, text, opacity},
+        },
+      },
+      {
+        name: 'x_reference_line_label',
+        type: 'text',
+        encode: {
+          enter: {...labelPosition, ...labelPaint, ...labelFont},
+          update: {x, text, opacity},
+        },
+      },
+    ],
+  };
 }
 
 // type AxisRangeOptions = {

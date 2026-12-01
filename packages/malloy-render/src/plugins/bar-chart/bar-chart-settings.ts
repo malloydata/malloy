@@ -29,6 +29,10 @@ export interface BarChartSettings extends Record<string, unknown> {
 export const BAR_CHART_ORIENTS = ['vertical', 'horizontal'] as const;
 export type BarChartOrient = (typeof BAR_CHART_ORIENTS)[number];
 
+export function isBarChartOrient(s: string): s is BarChartOrient {
+  return BAR_CHART_ORIENTS.some(orient => orient === s);
+}
+
 // Default settings object
 export const defaultBarChartSettings: BarChartSettings = {
   xChannel: {
