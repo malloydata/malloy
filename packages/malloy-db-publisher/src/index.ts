@@ -3,7 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-export {PublisherConnection} from './publisher_connection';
+export {PublisherConnection, PublisherAuthError} from './publisher_connection';
+export type {
+  PublisherAccessTokenProvider,
+  PublisherConnectionOptions,
+} from './publisher_connection';
 
 import {registerConnectionType} from '@malloydata/malloy';
 import type {ConnectionConfig} from '@malloydata/malloy';

@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {PublisherConnection} from './publisher_connection';
+import {PublisherAuthError, PublisherConnection} from './publisher_connection';
+import type {PublisherConnectionOptions} from './publisher_connection';
 import type {ConnectionAttributes} from './client';
 import {Configuration, ConnectionsApi, ConnectionsTestApi} from './client';
+import {AxiosError} from 'axios';
 import type {AxiosResponse} from 'axios';
 import type {
   SQLSourceDef,
@@ -1117,6 +1119,199 @@ describe('db:Publisher', () => {
         );
 
         expect(cost).toEqual({});
+      });
+    });
+
+    describe('access token provider', () => {
+      const connectionUri =
+        'http://test.com/api/v0/projects/test-project/connections/test-connection';
+      let mockConnectionsApi: jest.Mocked<ConnectionsApi>;
+
+      function ok(data: unknown): AxiosResponse {
+        return {
+          data,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: {} as AxiosResponse['config'],
+        };
+      }
+
+      function httpError(status: number): AxiosError {
+        return new AxiosError(
+          `Request failed with status code ${status}`,
+          'ERR_BAD_REQUEST',
+          undefined,
+          undefined,
+          {
+            data: {message: 'rejected'},
+            status,
+            statusText: '',
+            headers: {},
+            config: {} as AxiosResponse['config'],
+          }
+        );
+      }
+
+      const queryData = ok({
+        data: JSON.stringify({rows: [{one: 1}], totalRows: 1}),
+      });
+
+      /** A provider that hands out token-1, token-2, ... and records calls. */
+      function countingProvider() {
+        let issued = 0;
+        return jest.fn(
+          async (_opts?: {forceRefresh?: boolean}) => `token-${++issued}`
+        );
+      }
+
+      function headersOfCall(
+        mock: {mock: {calls: unknown[][]}},
+        call: number,
+        optionsArg: number
+      ): unknown {
+        return mock.mock.calls[call][optionsArg];
+      }
+
+      async function connect(
+        accessToken: PublisherConnectionOptions['accessToken']
+      ): Promise<PublisherConnection> {
+        mockConnectionsApi.getConnection.mockResolvedValueOnce(
+          ok({
+            attributes: {
+              dialectName: 'bigquery',
+              isPool: false,
+              canPersist: true,
+              canStream: true,
+            },
+          })
+        );
+        return PublisherConnection.create('test-connection', {
+          connectionUri,
+          accessToken,
+        });
+      }
+
+      beforeEach(() => {
+        mockConnectionsApi = new ConnectionsApi(
+          new Configuration()
+        ) as jest.Mocked<ConnectionsApi>;
+      });
+
+      afterEach(() => {
+        jest.clearAllMocks();
+      });
+
+      it('asks the provider for a token before every request', async () => {
+        const provider = countingProvider();
+        const connection = await connect(provider);
+        mockConnectionsApi.postQuerydata
+          .mockResolvedValueOnce(queryData)
+          .mockResolvedValueOnce(queryData);
+
+        await connection.runSQL('SELECT 1');
+        await connection.runSQL('SELECT 1');
+
+        // getConnection, test, then one call per query, never forced.
+        expect(provider).toHaveBeenCalledTimes(4);
+        expect(provider.mock.calls.every(c => c[0] === undefined)).toBe(true);
+        expect(headersOfCall(mockConnectionsApi.postQuerydata, 0, 3)).toEqual({
+          headers: {Authorization: 'Bearer token-3'},
+        });
+        expect(headersOfCall(mockConnectionsApi.postQuerydata, 1, 3)).toEqual({
+          headers: {Authorization: 'Bearer token-4'},
+        });
+      });
+
+      it('on a 401, forces one refresh and retries the request once', async () => {
+        const provider = countingProvider();
+        const connection = await connect(provider);
+        provider.mockClear();
+        mockConnectionsApi.postQuerydata
+          .mockRejectedValueOnce(httpError(401))
+          .mockResolvedValueOnce(queryData);
+
+        const result = await connection.runSQL('SELECT 1');
+
+        expect(result.rows).toEqual([{one: 1}]);
+        expect(provider.mock.calls).toEqual([
+          [undefined],
+          [{forceRefresh: true}],
+        ]);
+        expect(mockConnectionsApi.postQuerydata).toHaveBeenCalledTimes(2);
+        expect(headersOfCall(mockConnectionsApi.postQuerydata, 0, 3)).toEqual({
+          headers: {Authorization: 'Bearer token-3'},
+        });
+        expect(headersOfCall(mockConnectionsApi.postQuerydata, 1, 3)).toEqual({
+          headers: {Authorization: 'Bearer token-4'},
+        });
+      });
+
+      it('refreshes and retries the lookup in create', async () => {
+        const provider = countingProvider();
+        mockConnectionsApi.getConnection.mockRejectedValueOnce(httpError(401));
+        const connection = await connect(provider);
+
+        expect(connection).toBeInstanceOf(PublisherConnection);
+        expect(mockConnectionsApi.getConnection).toHaveBeenCalledTimes(2);
+        expect(provider.mock.calls[1]).toEqual([{forceRefresh: true}]);
+      });
+
+      it('throws PublisherAuthError when the refreshed token is also rejected', async () => {
+        const provider = countingProvider();
+        const connection = await connect(provider);
+        provider.mockClear();
+        mockConnectionsApi.postQuerydata
+          .mockRejectedValueOnce(httpError(401))
+          .mockRejectedValueOnce(httpError(401));
+
+        const failure = connection.runSQL('SELECT 1');
+
+        await expect(failure).rejects.toBeInstanceOf(PublisherAuthError);
+        await expect(failure).rejects.toThrow(
+          'The remote Publisher rejected the access token (401)'
+        );
+        expect(mockConnectionsApi.postQuerydata).toHaveBeenCalledTimes(2);
+        expect(provider).toHaveBeenCalledTimes(2);
+      });
+
+      it('does not retry or convert other errors', async () => {
+        const provider = countingProvider();
+        const connection = await connect(provider);
+        provider.mockClear();
+        mockConnectionsApi.postQuerydata.mockRejectedValueOnce(httpError(403));
+
+        const failure = connection.runSQL('SELECT 1');
+
+        await expect(failure).rejects.not.toBeInstanceOf(PublisherAuthError);
+        await expect(failure).rejects.toThrow('rejected');
+        expect(mockConnectionsApi.postQuerydata).toHaveBeenCalledTimes(1);
+        expect(provider).toHaveBeenCalledTimes(1);
+      });
+
+      it('passes a provider failure through without sending the request', async () => {
+        const provider = countingProvider();
+        const connection = await connect(provider);
+        provider.mockRejectedValueOnce(new Error('token command failed'));
+
+        await expect(connection.runSQL('SELECT 1')).rejects.toThrow(
+          'token command failed'
+        );
+        expect(mockConnectionsApi.postQuerydata).not.toHaveBeenCalled();
+      });
+
+      it('sends a fixed string token unchanged and does not retry a 401', async () => {
+        const connection = await connect('static-token');
+        mockConnectionsApi.postQuerydata.mockRejectedValueOnce(httpError(401));
+
+        const failure = connection.runSQL('SELECT 1');
+
+        await expect(failure).rejects.not.toBeInstanceOf(PublisherAuthError);
+        await expect(failure).rejects.toThrow('rejected');
+        expect(mockConnectionsApi.postQuerydata).toHaveBeenCalledTimes(1);
+        expect(headersOfCall(mockConnectionsApi.postQuerydata, 0, 3)).toEqual({
+          headers: {Authorization: 'Bearer static-token'},
+        });
       });
     });
 

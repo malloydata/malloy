@@ -28,9 +28,48 @@ import type {
 import {Configuration, ConnectionsApi, ConnectionsTestApi} from './client';
 import {AxiosError} from 'axios';
 
-interface PublisherConnectionOptions {
+/**
+ * Supplies a bearer token for each request to the remote Publisher.
+ *
+ * The connection calls it before every request and does no caching of its
+ * own, so the provider owns caching. When the remote Publisher answers 401,
+ * the connection calls it once more with `forceRefresh: true` and retries
+ * the request once.
+ */
+export type PublisherAccessTokenProvider = (opts?: {
+  forceRefresh?: boolean;
+}) => Promise<string>;
+
+export interface PublisherConnectionOptions {
   connectionUri: string;
-  accessToken?: string;
+  /**
+   * A fixed token, or a provider called before each request. A fixed token
+   * is sent as is and never refreshed.
+   */
+  accessToken?: string | PublisherAccessTokenProvider;
+}
+
+/**
+ * The remote Publisher rejected the access token (HTTP 401) even after the
+ * token provider was asked for a fresh one.
+ */
+export class PublisherAuthError extends Error {
+  public readonly status = 401;
+
+  constructor(connectionName: string) {
+    super(
+      `The remote Publisher rejected the access token (401) for connection "${connectionName}", ` +
+        'even after requesting a fresh token. Check that the token provider ' +
+        'returns a valid token for this Publisher.'
+    );
+    this.name = 'PublisherAuthError';
+  }
+}
+
+type AccessToken = PublisherConnectionOptions['accessToken'];
+
+function isUnauthorized(error: unknown): boolean {
+  return error instanceof AxiosError && error.response?.status === 401;
 }
 
 export class PublisherConnection
@@ -47,7 +86,7 @@ export class PublisherConnection
   private connectionsTestApi: ConnectionsTestApi;
   private connectionAttributes: ConnectionAttributes;
   private connectionData: Connection;
-  private accessToken: string | undefined;
+  private accessToken: AccessToken;
 
   static async create(name: string, options: PublisherConnectionOptions) {
     const url = new URL(options.connectionUri);
@@ -77,9 +116,12 @@ export class PublisherConnection
     });
     const connectionsApi = new ConnectionsApi(configuration);
     const connectionsTestApi = new ConnectionsTestApi(configuration);
-    const response = await connectionsApi.getConnection(projectName, name, {
-      headers: PublisherConnection.getAuthHeaders(options.accessToken),
-    });
+    const response = await PublisherConnection.withAuth(
+      name,
+      options.accessToken,
+      requestOptions =>
+        connectionsApi.getConnection(projectName, name, requestOptions)
+    );
     if (!response || !response.data) {
       throw new Error(
         `Failed to get connection: ${name} from project: ${projectName}`
@@ -101,12 +143,54 @@ export class PublisherConnection
     return connection;
   }
 
-  private static getAuthHeaders(
-    accessToken: string | undefined
-  ): RawAxiosRequestConfig['headers'] {
+  private static async requestOptions(
+    accessToken: AccessToken,
+    forceRefresh: boolean
+  ): Promise<RawAxiosRequestConfig> {
+    const token =
+      typeof accessToken === 'function'
+        ? await accessToken(forceRefresh ? {forceRefresh} : undefined)
+        : accessToken;
     return {
-      ...(accessToken && {Authorization: `Bearer ${accessToken}`}),
+      headers: {
+        ...(token && {Authorization: `Bearer ${token}`}),
+      },
     };
+  }
+
+  /**
+   * Runs one request with a bearer token. With a token provider, a 401 asks
+   * the provider for a fresh token and retries once; a second 401 throws
+   * `PublisherAuthError`. A fixed token is sent once, as before.
+   */
+  private static async withAuth<T>(
+    connectionName: string,
+    accessToken: AccessToken,
+    request: (options: RawAxiosRequestConfig) => Promise<T>
+  ): Promise<T> {
+    const first = await PublisherConnection.requestOptions(accessToken, false);
+    try {
+      return await request(first);
+    } catch (error) {
+      if (typeof accessToken !== 'function' || !isUnauthorized(error)) {
+        throw error;
+      }
+    }
+    const retry = await PublisherConnection.requestOptions(accessToken, true);
+    try {
+      return await request(retry);
+    } catch (error) {
+      if (isUnauthorized(error)) {
+        throw new PublisherAuthError(connectionName);
+      }
+      throw error;
+    }
+  }
+
+  private withAuth<T>(
+    request: (options: RawAxiosRequestConfig) => Promise<T>
+  ): Promise<T> {
+    return PublisherConnection.withAuth(this.name, this.accessToken, request);
   }
 
   private constructor(
@@ -116,7 +200,7 @@ export class PublisherConnection
     connectionsTestApi: ConnectionsTestApi,
     connectionAttributes: ConnectionAttributes,
     connectionData: Connection,
-    accessToken: string | undefined
+    accessToken: AccessToken
   ) {
     super();
     this.name = name;
@@ -156,14 +240,14 @@ export class PublisherConnection
   ): Promise<TableSourceDef> {
     let result = {} as TableSourceDef;
     try {
-      const response = await this.connectionsApi.getTable(
-        this.projectName,
-        this.name,
-        tablePath.split('.')[0],
-        tablePath,
-        {
-          headers: PublisherConnection.getAuthHeaders(this.accessToken),
-        }
+      const response = await this.withAuth(requestOptions =>
+        this.connectionsApi.getTable(
+          this.projectName,
+          this.name,
+          tablePath.split('.')[0],
+          tablePath,
+          requestOptions
+        )
       );
       result = JSON.parse(response.data.source as string) as TableSourceDef;
     } catch (error: AxiosError | unknown) {
@@ -183,13 +267,13 @@ export class PublisherConnection
       const request: PostSqlsourceRequest = {
         sqlStatement: sqlRef.selectStr,
       };
-      const response = await this.connectionsApi.postSqlsource(
-        this.projectName,
-        this.name,
-        request,
-        {
-          headers: PublisherConnection.getAuthHeaders(this.accessToken),
-        }
+      const response = await this.withAuth(requestOptions =>
+        this.connectionsApi.postSqlsource(
+          this.projectName,
+          this.name,
+          request,
+          requestOptions
+        )
       );
       result = JSON.parse(response.data.source as string) as SQLSourceDef;
     } catch (error: AxiosError | unknown) {
@@ -218,13 +302,13 @@ export class PublisherConnection
         sqlStatement: sql,
         options: JSON.stringify(options),
       };
-      const response = await this.connectionsApi.postQuerydata(
-        this.projectName,
-        this.name,
-        request,
-        {
-          headers: PublisherConnection.getAuthHeaders(this.accessToken),
-        }
+      const response = await this.withAuth(requestOptions =>
+        this.connectionsApi.postQuerydata(
+          this.projectName,
+          this.name,
+          request,
+          requestOptions
+        )
       );
       result = JSON.parse(response.data.data as string) as MalloyQueryData;
     } catch (error: AxiosError | unknown) {
@@ -245,13 +329,13 @@ export class PublisherConnection
         sqlStatement: sqlCommand,
         options: JSON.stringify(options),
       };
-      const response = await this.connectionsApi.postQuerydata(
-        this.projectName,
-        this.name,
-        request,
-        {
-          headers: PublisherConnection.getAuthHeaders(this.accessToken),
-        }
+      const response = await this.withAuth(requestOptions =>
+        this.connectionsApi.postQuerydata(
+          this.projectName,
+          this.name,
+          request,
+          requestOptions
+        )
       );
       const queryData = JSON.parse(
         response.data.data as string
@@ -267,11 +351,11 @@ export class PublisherConnection
 
   public async test(): Promise<void> {
     try {
-      await this.connectionsTestApi.testConnectionConfiguration(
-        this.connectionData,
-        {
-          headers: PublisherConnection.getAuthHeaders(this.accessToken),
-        }
+      await this.withAuth(requestOptions =>
+        this.connectionsTestApi.testConnectionConfiguration(
+          this.connectionData,
+          requestOptions
+        )
       );
     } catch (error: AxiosError | unknown) {
       this.extractAndThrowError(
@@ -288,13 +372,13 @@ export class PublisherConnection
       const request: PostSqlsourceRequest = {
         sqlStatement: sqlCommand,
       };
-      const response = await this.connectionsApi.postTemporarytable(
-        this.projectName,
-        this.name,
-        request,
-        {
-          headers: PublisherConnection.getAuthHeaders(this.accessToken),
-        }
+      const response = await this.withAuth(requestOptions =>
+        this.connectionsApi.postTemporarytable(
+          this.projectName,
+          this.name,
+          request,
+          requestOptions
+        )
       );
       result = response.data.table as string;
     } catch (error: AxiosError | unknown) {
