@@ -226,14 +226,14 @@ describe('limits', () => {
   });
 
   // A nest's limit: breaks ties on its dimensions, but only those every
-  // dialect can order by: not a record (BigQuery can group by a STRUCT, not
-  // order by one).
-  test.when(testDatabase.dialect.supportsNesting)(
-    'limit nest grouped by a record',
-    async () => {
-      const {data} = await runQuery(
-        havinglimitTestModel,
-        `
+  // dialect can order by: not a record, array or JSON (Presto: "json is not
+  // orderable"). BigQuery can't group by a record at all.
+  test.when(
+    testDatabase.dialect.supportsNesting && testDatabase.name !== 'bigquery'
+  )('limit nest grouped by a record', async () => {
+    const {data} = await runQuery(
+      havinglimitTestModel,
+      `
         run: db.table('malloytest.state_facts') -> {
           where: popular_name = 'Isabella'
           group_by: popular_name
@@ -245,10 +245,9 @@ describe('limits', () => {
           }
         }
         `
-      );
-      expect(data[0]).toHaveProperty('n.length', 2);
-    }
-  );
+    );
+    expect(data[0]).toHaveProperty('n.length', 2);
+  });
 
   test('limit index 2 stage', async () => {
     const {data} = await runQuery(
