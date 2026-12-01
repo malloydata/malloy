@@ -7,9 +7,10 @@
 // its built-in plugins registered: an explicit `viz` wins over every chart
 // tag, and two chart tags without `viz` log an error.
 
-import {runtimeFor} from '../runtimes';
+import {coreDatabase} from '../test_database';
 
-const runtime = runtimeFor('duckdb');
+const core = coreDatabase();
+const runtime = core.runtime;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let MalloyRenderer: any;
@@ -26,10 +27,10 @@ afterAll(async () => {
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore
   delete global.window;
-  await runtime.connection.close();
+  await core.shutdown();
 });
 
-const SQL_SOURCE = 'duckdb.sql("SELECT 1 as val, \'a\' as str")';
+const SQL_SOURCE = 'db.sql("SELECT 1 as val, \'a\' as str")';
 
 /**
  * Compile query `q`, set it on a renderer, and return the `renderAs()` value
