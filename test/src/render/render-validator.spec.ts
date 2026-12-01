@@ -1180,7 +1180,7 @@ describe('render tag validation', () => {
 
   describe('bar_chart orient', () => {
     const BAR = (tag: string) => `
-      source: s is duckdb.sql("SELECT 'A' as category, 1 as a") extend {
+      source: s is db.sql("SELECT 'A' as category, 1 as a") extend {
         ${tag}
         view: q is { group_by: category; aggregate: a_total is a.sum() }
       }
