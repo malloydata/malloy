@@ -13,7 +13,12 @@ import {RenderLogCollector} from '@/component/render-log-collector';
 import type {Tag} from '@malloydata/malloy-tag';
 import {resolveBuiltInTags} from '@/component/tag-configs';
 import {getBuiltInRendererValidationSpec} from '@/component/renderer-validation-specs';
-import {convertLegacyToVizTag, VIZ_CHART_TYPES} from '@/component/tag-utils';
+import {
+  CHART_TAG_VIZ_TYPES,
+  convertLegacyToVizTag,
+  VIZ_CHART_TYPES,
+  VIZ_PLUGIN_TYPES,
+} from '@/component/tag-utils';
 import {COMBO_MARK_TYPES} from '@/plugins/combo-chart/combo-chart-settings';
 
 import type * as Malloy from '@malloydata/malloy-interfaces';
@@ -268,16 +273,49 @@ export class RenderFieldMetadata {
 
     const vizType = tag.text('viz');
     if (vizType !== undefined) {
-      // Chart viz types come from the shared VIZ_CHART_TYPES list (so a new
-      // chart like 'combo' is valid here automatically); 'table'/'dashboard'
-      // are the non-chart viz targets.
-      const validVizTypes = [...VIZ_CHART_TYPES, 'table', 'dashboard'];
+      // Chart viz types come from the shared VIZ_CHART_TYPES and
+      // VIZ_PLUGIN_TYPES lists (so a new chart like 'combo' is valid here
+      // automatically); 'table'/'dashboard' are the non-chart viz targets.
+      const validVizTypes = [
+        ...VIZ_CHART_TYPES,
+        ...Object.keys(VIZ_PLUGIN_TYPES),
+        'table',
+        'dashboard',
+      ];
       if (!validVizTypes.includes(vizType)) {
         log.error(
           `Invalid viz type '${vizType}' on field '${field.name}'. Valid types: ${validVizTypes.join(', ')}`,
           tag.tag('viz')
         );
       }
+    }
+
+    // --- More than one chart tag and no viz ---
+    // `viz` is the one way to choose between charts. Without it, two chart
+    // tags (often one inherited from a view, one on the nest) are ambiguous.
+    // The render still proceeds.
+    // Reading the chart tags from field.tag also marks them read, so a tag
+    // turned off by `viz` is not reported as unknown.
+    const chartTags = Object.keys(CHART_TAG_VIZ_TYPES).filter(name =>
+      tag.has(name)
+    );
+    // field.tag may already hold a `viz` that convertLegacyToVizTag added
+    // (Tag.set changes a tag in place), so ask the annotations whether the
+    // author wrote one.
+    if (
+      chartTags.length > 1 &&
+      !tagFromAnnotations(field.field.annotations, '').has('viz')
+    ) {
+      const quoted = chartTags.map(name => `'${name}'`);
+      const which =
+        quoted.length === 2
+          ? `${quoted[0]} and ${quoted[1]} both apply`
+          : `${quoted.slice(0, -1).join(', ')} and ${quoted.at(-1)} all apply`;
+      const lastTag = chartTags[chartTags.length - 1];
+      log.error(
+        `Chart tags ${which} to field '${field.name}'. Add viz= to choose one, e.g. # viz=${CHART_TAG_VIZ_TYPES[lastTag]}`,
+        tag.tag(lastTag)
+      );
     }
 
     const sizeVal = tag.text('size');
