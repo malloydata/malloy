@@ -26,6 +26,7 @@ import {isRawCast, isBasicAtomic, TD, isDateUnit} from '../model/malloy_types';
 import type {DialectFunctionOverloadDef} from './functions';
 import type {ValidateTablePathResult} from './table-path';
 import {validateDottedTablePath} from './table-path';
+import {sqlShiftySumDistinct} from './shifty_sum_distinct';
 
 /**
  * One field of a struct, for the dialect methods which emit SQL over it.
@@ -43,6 +44,71 @@ interface DialectField {
   rawName: string;
 }
 export type DialectFieldList = DialectField[];
+
+/**
+ * How a dialect compiles `array -> { ... }`, a query on the elements of an
+ * array of the current row (`Dialect.arrayQueries`).
+ *
+ * A query which returns one value (`arrayQueryReturnsValue`) compiles on
+ * every dialect which has this: with the dialect's array functions, in
+ * place (`sqlArrayAggregate`), or as a correlated subquery over the
+ * elements (`sqlUnnestPipelineHead` with `isScalarArray`). Any other query
+ * returns its rows as an array of records, always as a correlated subquery,
+ * and only where `arrays` is true.
+ */
+export type ArrayQuerySupport =
+  | {
+      value: 'lambdas';
+      /**
+       * Whether a lambda inside a lambda can read the outer one's
+       * parameter, which an aggregate of an array inside the elements needs
+       * when one condition, or its value, reads both an element and the
+       * inner array.
+       */
+      innerLambdaReadsOuter: boolean;
+      arrays: boolean;
+    }
+  | {value: 'subquery'; arrays: boolean};
+
+/**
+ * One aggregate over the elements of an array (`Dialect.sqlArrayAggregate`):
+ * `function` of `value` over the elements for which `filter` holds. A
+ * `count` is of the elements themselves and has no `value`; a `distinct` is
+ * the number of distinct non-null values, as Malloy's `count(x)` is.
+ * `resultType` is the type of the aggregate, so that a sum of integers can
+ * stay exact.
+ */
+export interface ArrayAggregate {
+  source: string;
+  /**
+   * The lambda parameter which names an element in `value` and `filter`:
+   * an alias of its own, which no column in scope shares, since a column
+   * would hide a lambda parameter of its name.
+   */
+  element: string;
+  function: 'sum' | 'avg' | 'count' | 'distinct' | 'min' | 'max';
+  value?: string;
+  filter?: string;
+  resultType?: AtomicTypeDef;
+  /** Set for an aggregate of an array inside the elements. */
+  nested?: NestedArrayAggregate;
+}
+
+/**
+ * An aggregate of an array inside the elements, `items -> { aggregate:
+ * n is tags.count() }`: the aggregate is over the elements of each
+ * element's `array`, all in one. `ArrayAggregate.filter` then reads only
+ * the outer element, and chooses the elements whose arrays are taken;
+ * `filter` chooses among the inner elements, and `value` is of an inner
+ * element. Both name an inner element `element`, and they may read the
+ * outer element too, where `innerLambdaReadsOuter` allows it.
+ */
+export interface NestedArrayAggregate {
+  /** The inner array, read from the outer element. */
+  array: string;
+  element: string;
+  filter?: string;
+}
 
 /**
  * Order-by entry with field references resolved to SQL expressions
@@ -129,8 +195,20 @@ export interface TimeOffset {
   unit: TimestampUnit;
 }
 
+/**
+ * What a field is read from. An `element[...]` is an element of an array
+ * named by a lambda parameter, where the dialect computes on an array in
+ * place: a record element's fields are read from the parameter, and a
+ * scalar element is the parameter itself.
+ */
 export type FieldReferenceType =
-  'table' | 'nest source' | 'array[scalar]' | 'array[record]' | 'record';
+  | 'table'
+  | 'nest source'
+  | 'array[scalar]'
+  | 'array[record]'
+  | 'record'
+  | 'element[scalar]'
+  | 'element[record]';
 
 const allUnits = [
   'microsecond',
@@ -172,7 +250,7 @@ export function turtleGroupSetCondition(
     return filterSQL;
   }
   return filterSQL
-    ? `group_set=${groupSet} AND ${filterSQL}`
+    ? `group_set=${groupSet} AND (${filterSQL})`
     : `group_set=${groupSet}`;
 }
 
@@ -194,14 +272,47 @@ export interface IntegerTypeMapping {
   numberType: 'integer' | 'bigint';
 }
 
+/**
+ * How a dialect adds a value to the hash of its row, for a symmetric SUM or
+ * AVG. Which form depends on whether an exact decimal type can hold a sum of
+ * the dialect's hashes and still have fractional digits for a value.
+ */
+export type SumDistinctByHash = {
+  /** The SQL type the sum is cast to. Without one it stays an exact decimal. */
+  resultType?: string;
+} & (
+  | {
+      /**
+       * None can: a sum of these hashes needs all 38 digits of DECIMAL(38,0),
+       * so the value is shifted up to an integer. `sqlSumDistinctHashedKey`
+       * is an integer in [0, 2^92) typed DECIMAL(38,0).
+       */
+      form: 'shifty';
+      /**
+       * What the engine does with a decimal product too wide for 38 digits.
+       * True when it rounds fractional digits away, as Databricks and Trino
+       * do.
+       * False when it keeps them all and fails if the result does not fit.
+       */
+      roundsWideProducts: boolean;
+    }
+  | {
+      /** `decimalType` can. The value is cast to it and added to the hash. */
+      form: 'direct';
+      /**
+       * An exact decimal type. `sqlSumDistinctHashedKey` is a number of this
+       * type.
+       */
+      decimalType: string;
+    }
+);
+
 export abstract class Dialect {
   abstract name: string;
   abstract defaultNumberType: string;
-  abstract defaultDecimalType: string;
   abstract udfPrefix: string;
   abstract hasFinalStage: boolean;
   abstract divisionIsInteger: boolean;
-  abstract supportsSumDistinctFunction: boolean;
   abstract unnestWithNumbers: boolean;
   abstract defaultSampling: Sampling;
   abstract supportsAggDistinct: boolean;
@@ -574,6 +685,63 @@ export abstract class Dialect {
     isInNestedPipeline: boolean
   ): string;
 
+  /**
+   * When a filtered join is compiled as a subquery, an array the subquery
+   * unnests itself (`sqlUnnestAlias`, given the same arguments) must be
+   * selected out of it for the outer query to read. Returns those columns,
+   * keyed by the name the outer query's references (`sqlFieldReference`)
+   * expect. Required of every dialect with `supportsComplexFilteredSources`.
+   */
+  sqlSelectUnnestedArray(
+    alias: string,
+    _fieldList: DialectFieldList,
+    _needDistinctKey: boolean,
+    _isArray: boolean
+  ): Map<string, string> {
+    throw new Error(
+      `The ${this.name} dialect writes a filtered join as a subquery but does not implement sqlSelectUnnestedArray, so array '${alias}' cannot be read from outside it`
+    );
+  }
+
+  /**
+   * An aggregate over the elements of an array of the current row, computed
+   * in place without unnesting the array, where `arrayQueries.value` is
+   * 'lambdas'; undefined where the dialect's functions cannot express it.
+   * Sums and counts are 0, and the others null, over no elements, as a
+   * subquery's would be.
+   */
+  sqlArrayAggregate(_aggregate: ArrayAggregate): string | undefined {
+    return undefined;
+  }
+
+  /**
+   * An array of records from a correlated subquery, made empty rather than
+   * null where the subquery has no rows.
+   */
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return arraySQL;
+  }
+
+  /**
+   * How `array -> { ... }`, a query on the elements of an array of the
+   * current row, compiles in this dialect; undefined where it does not.
+   * Experimental.
+   */
+  arrayQueries: ArrayQuerySupport | undefined = undefined;
+
+  /**
+   * Whether this dialect has a correlated subquery for a query on an array:
+   * it computes values that way, or it returns arrays, which are always
+   * one. A value which its array functions cannot compute is then that
+   * subquery.
+   */
+  arrayQueryHasSubquery(): boolean {
+    const support = this.arrayQueries;
+    return (
+      support !== undefined && (support.value === 'subquery' || support.arrays)
+    );
+  }
+
   abstract sqlSumDistinctHashedKey(sqlDistinctKey: string): string;
 
   abstract sqlGenerateUUID(): string;
@@ -585,10 +753,22 @@ export abstract class Dialect {
     childType: string
   ): string;
 
+  /**
+   * The FROM of a query on rows held in a column of the outer row, written
+   * as a correlated subquery and read `AS base`: a later stage of a nest,
+   * over the rows the stage before it made, or a query on an array
+   * (`array -> { ... }`), over the array's elements. The query reads a
+   * record's fields as `base.field`, and an array of scalars' elements as
+   * `base.value`.
+   *
+   * `isSingleton`: the source is one record, not an array of them.
+   * `isScalarArray`: the source is an array of scalars, not of records.
+   */
   abstract sqlUnnestPipelineHead(
     isSingleton: boolean,
     sourceSQLExpression: string,
-    fieldList?: DialectFieldList
+    fieldList?: DialectFieldList,
+    isScalarArray?: boolean
   ): string;
 
   abstract sqlCreateFunction(id: string, funcText: string): string;
@@ -1093,8 +1273,40 @@ export abstract class Dialect {
     }
   }
 
-  sqlSumDistinct(_key: string, _value: string, _funcName: string): string {
-    return 'sqlSumDistinct called but not implemented';
+  /**
+   * How this dialect computes a symmetric SUM or AVG by hashing. A dialect
+   * without one has its own `sqlSumDistinct`.
+   */
+  sumDistinctByHash: SumDistinctByHash | undefined = undefined;
+
+  /**
+   * SUM or AVG of a value over the distinct rows of a fanned-out join: each
+   * value is added to a hash of its row's key, so that SUM(DISTINCT) folds
+   * exactly the rows the join repeated.
+   */
+  sqlSumDistinct(key: string, value: string, funcName: 'SUM' | 'AVG'): string {
+    const byHash = this.sumDistinctByHash;
+    if (byHash === undefined) {
+      throw new Error(
+        `Dialect '${this.name}' has neither sumDistinctByHash nor its own sqlSumDistinct, which is a bug in the dialect`
+      );
+    }
+    const hashedKey = this.sqlSumDistinctHashedKey(key);
+    // The value is cast before any arithmetic, which would otherwise be done
+    // in the type of the value.
+    const exactSum =
+      byHash.form === 'direct'
+        ? `(SUM(DISTINCT ${hashedKey} + CAST(COALESCE(${value},0) AS ${byHash.decimalType})) - SUM(DISTINCT ${hashedKey}))`
+        : sqlShiftySumDistinct(hashedKey, value, byHash.roundsWideProducts);
+    const sqlSum = byHash.resultType
+      ? `CAST(${exactSum} AS ${byHash.resultType})`
+      : exactSum;
+    if (funcName === 'SUM') {
+      return sqlSum;
+    }
+    // The sum is cast to its result type before the division, so that the
+    // quotient has the precision of that type and not of the exact decimal.
+    return `(${sqlSum})/NULLIF(COUNT(DISTINCT CASE WHEN ${value} IS NOT NULL THEN ${key} END),0)`;
   }
 
   // Like sqlSumDistinct, but for an arbitrary aggregate expression
@@ -1239,6 +1451,28 @@ export abstract class Dialect {
       return bv ? '(1=1)' : '(1=0)';
     }
     return bv ? 'true' : 'false';
+  }
+
+  /**
+   * Malloy's `not`: of NULL, true. A dialect with booleanType 'none' has no
+   * boolean value for COALESCE to return, so the test is written as a
+   * condition.
+   */
+  sqlNot(condition: string): string {
+    if (this.booleanType === 'none') {
+      return `(CASE WHEN ${condition} THEN 1 ELSE 0 END = 0)`;
+    }
+    return `COALESCE(NOT ${condition},TRUE)`;
+  }
+
+  /**
+   * A condition Malloy defines as true when SQL says NULL: `!=` and `!~`
+   */
+  sqlNullIsTrue(condition: string): string {
+    if (this.booleanType === 'none') {
+      return `(CASE WHEN NOT (${condition}) THEN 1 ELSE 0 END = 0)`;
+    }
+    return `COALESCE(${condition},true)`;
   }
 
   /**

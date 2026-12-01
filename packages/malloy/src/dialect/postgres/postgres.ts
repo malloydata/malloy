@@ -27,6 +27,7 @@ import {expandOverrideMap, expandBlueprintMap} from '../functions';
 import {
   turtleGroupSetCondition,
   type CompiledOrderBy,
+  type ArrayQuerySupport,
   type DialectFieldList,
   type FieldReferenceType,
   type QueryInfo,
@@ -86,14 +87,15 @@ const postgresToMalloyTypes: {[key: string]: BasicAtomicTypeDef} = {
 export class PostgresDialect extends PostgresBase {
   name = 'postgres';
   defaultNumberType = 'DOUBLE PRECISION';
-  defaultDecimalType = 'NUMERIC';
   udfPrefix = 'pg_temp.__udf';
   hasFinalStage = true;
   divisionIsInteger = true;
-  supportsSumDistinctFunction = true;
   unnestWithNumbers = false;
   defaultSampling = {rows: 50000};
   supportUnnestArrayAgg = true;
+  // A query on an array computes one value, as a correlated subquery:
+  // Postgres has no list lambdas.
+  arrayQueries: ArrayQuerySupport = {value: 'subquery', arrays: false};
   supportsAggDistinct = true;
   supportsCTEinCoorelatedSubQueries = true;
   supportsSafeCast = false;
@@ -188,7 +190,8 @@ export class PostgresDialect extends PostgresBase {
       }
     } else if (needDistinctKey) {
       // return `UNNEST(ARRAY(( SELECT AS STRUCT GENERATE_UUID() as __distinct_key, * FROM UNNEST(${source})))) as ${alias}`;
-      return `LEFT JOIN UNNEST(ARRAY((SELECT jsonb_build_object('__row_number', row_number() over())|| __xx::jsonb as b FROM  JSONB_ARRAY_ELEMENTS(${source}) __xx ))) as ${alias} ON true`;
+      // The key is `__row_id`, as sqlFieldReference reads it.
+      return `LEFT JOIN UNNEST(ARRAY((SELECT jsonb_build_object('__row_id', row_number() over())|| __xx::jsonb as b FROM  JSONB_ARRAY_ELEMENTS(${source}) __xx ))) as ${alias} ON true`;
     } else {
       // return `CROSS JOIN LATERAL JSONB_ARRAY_ELEMENTS(${source}) as ${alias}`;
       return `LEFT JOIN JSONB_ARRAY_ELEMENTS(${source}) as ${alias} ON true`;
@@ -209,6 +212,11 @@ export class PostgresDialect extends PostgresBase {
     childName: string,
     childType: string
   ): string {
+    if (parentType === 'nest source') {
+      // A nest source's element is its `value` column
+      // (sqlUnnestPipelineHead), which a distinct key's wrapper keeps.
+      parentAlias = `${parentAlias}.value`;
+    }
     if (childName === '__row_id') {
       return `(${parentAlias}->>'__row_id')`;
     }
@@ -220,6 +228,9 @@ export class PostgresDialect extends PostgresBase {
           break;
         case 'number':
           ret = `${ret}::double precision`;
+          break;
+        case 'boolean':
+          ret = `${ret}::boolean`;
           break;
         case 'struct':
         case 'array':
@@ -236,12 +247,22 @@ export class PostgresDialect extends PostgresBase {
     }
   }
 
+  // The head of a query over an array. Nested records are JSONB, and an
+  // array of scalars, which may be a native array, is made JSONB and each
+  // element wrapped as {"value": v}, the way sqlUnnestAlias does. Each
+  // head's element is a JSONB column named `value`, as
+  // JSONB_ARRAY_ELEMENTS's is, so that it survives the wrapper which adds a
+  // distinct key to a query's source (`QueryQuery.generateSQLJoins`).
   sqlUnnestPipelineHead(
     isSingleton: boolean,
-    sourceSQLExpression: string
+    sourceSQLExpression: string,
+    _fieldList?: DialectFieldList,
+    isScalarArray = false
   ): string {
     if (isSingleton) {
-      return `UNNEST(ARRAY((SELECT ${sourceSQLExpression})))`;
+      return `(SELECT __e AS value FROM UNNEST(ARRAY((SELECT ${sourceSQLExpression}))) AS __e)`;
+    } else if (isScalarArray) {
+      return `(SELECT JSONB_BUILD_OBJECT('value', __v) AS value FROM JSONB_ARRAY_ELEMENTS(TO_JSONB(${sourceSQLExpression})) AS __v)`;
     } else {
       return `JSONB_ARRAY_ELEMENTS(${sourceSQLExpression})`;
     }
@@ -358,22 +379,24 @@ export class PostgresDialect extends PostgresBase {
   //   )`;
   // }
 
-  sqlSumDistinct(key: string, value: string, funcName: string): string {
+  sqlSumDistinct(key: string, value: string, funcName: 'SUM' | 'AVG'): string {
     const hashKey = this.sqlSumDistinctHashedKey(key);
 
     // PostgreSQL requires CAST to NUMERIC before ROUND, which is different
     // than the generic implementation of sqlSumDistinct, but is OK in
     // PostgreSQL because NUMERIC has arbitrary precision.
+    // The sum stays NUMERIC so later stages and derived expressions see the
+    // exact value. A DOUBLE PRECISION cast would keep only ~16 digits. The
+    // ROUND(..., 9) leaves a scale of 9, which would show up in string
+    // conversions as trailing zeros; trim_scale removes it.
     const roundedValue = `ROUND(CAST(COALESCE(${value}, 0) AS NUMERIC), 9)`;
     const sumSQL = `SUM(DISTINCT ${roundedValue} + ${hashKey}) - SUM(DISTINCT ${hashKey})`;
-    const ret = `CAST(${sumSQL} AS DOUBLE PRECISION)`;
+    const ret = `trim_scale(${sumSQL})`;
 
     if (funcName === 'SUM') {
       return ret;
-    } else if (funcName === 'AVG') {
-      return `(${ret})/NULLIF(COUNT(DISTINCT CASE WHEN ${value} IS NOT NULL THEN ${key} END), 0)`;
     }
-    throw new Error(`Unknown Symmetric Aggregate function ${funcName}`);
+    return `trim_scale((${sumSQL})/NULLIF(COUNT(DISTINCT CASE WHEN ${value} IS NOT NULL THEN ${key} END), 0))`;
   }
 
   // TODO this does not preserve the types of the arguments, meaning we have to hack

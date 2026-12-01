@@ -6,11 +6,11 @@ Dependabot (config, the alerts-vs-PRs distinction, and the deliberate-pin ledger
 
 ## CI
 
-`run-tests.yaml` is the entry point (runs on PRs and pushes to `main`). It first runs a `pull_and_build` job that does `npm ci` + `npm run build` + `npm run build-duckdb-db` once, tars the workspace (excluding `.git`) with zstd, and uploads it as an artifact. Every downstream test job `needs: pull_and_build`, downloads the artifact, and runs only its dialect-specific setup + `npm run ci-<dialect>` — no per-job rebuild. Fan-out goes to reusable workflows — `main.yaml` (two jobs: `main` runs the dialect-agnostic `ci-core`; `lint` runs `lint` and the `scripts/ci-*-sanity-check.sh` guards) and one `db-<dialect>.yaml` per dialect — then a `malloy-tests` rollup job that `needs:` them all. `db-motherduck.yaml` is commented out of CI. The `main` job keeps that name because branch protection requires the check `main / main`.
+`run-tests.yaml` is the entry point (runs on PRs and pushes to `main`). It first runs a `pull_and_build` job that does `npm ci` + `npm run build` + `npm run build-duckdb-db` once, tars the workspace (excluding `.git`) with zstd, and uploads it as an artifact. Every downstream test job `needs: pull_and_build`, downloads the artifact, and runs only its database's setup + `npm run dbtest <database>` — no per-job rebuild. Which tests each job runs is set out in the Testing section of the [root CONTEXT.md](../../CONTEXT.md#testing). Fan-out goes to reusable workflows — `main.yaml` (two jobs: `main` runs `ci-core`, the plain specs; `lint` runs `lint` and the `scripts/ci-*-sanity-check.sh` guards) and one `db-<dialect>.yaml` per dialect — then a `malloy-tests` rollup job that `needs:` them all. `db-motherduck.yaml` and `db-publisher.yaml` are commented out of CI. The `main` job keeps that name because branch protection requires the check `main / main`.
 
-`scripts/ci-test-sanity-check.sh` (run by the `lint` job) fails if any `*.spec.ts(x)` isn't wired into a `jest.config.ts` project — so no test can be silently absent from CI.
+`scripts/ci-test-sanity-check.sh` (run by the `lint` job) fails if any `*.spec.ts(x)` is selected neither by core nor by any database's `dbtest`. It counts every database in `test/src/databases.ts`, including `mssql_via_duckdb` and `motherduck`, which have no CI job, so a file only those two select would pass the check and still never run in CI.
 
-Wall clock is `pull_and_build` plus the slowest dialect job. The dialect jobs are bound by warehouse round-trip latency (about one query per test), not CPU, so `ci-snowflake` runs more jest workers than the runner has cores. The others use jest's default: databricks queues under that concurrency; the trino/presto containers serve the repo's parquet and share the runner's CPU; and bigquery stays at the default because overlapping CI runs stall single queries past the test timeout. `ci-core` runs in parallel; the duckdb test connection is read-only and the writers use `:memory:`.
+Wall clock is `pull_and_build` plus the slowest dialect job. The dialect jobs are bound by warehouse round-trip latency (about one query per test), not CPU, so the snowflake job runs more jest workers than the runner has cores. The others use jest's default: databricks queues under that concurrency; the trino/presto containers serve the repo's parquet and share the runner's CPU; and bigquery stays at the default because overlapping CI runs stall single queries past the test timeout. `ci-core` runs in parallel; the duckdb test connection is read-only and the writers use `:memory:`.
 
 ### The design: why external-PR CI is shaped this way — do not break this
 
@@ -75,17 +75,13 @@ discipline is load-bearing, not decorative: the repo's `default_workflow_permiss
 **`main` is deliberately pre-gate.** It carries no secrets, so external contributors get
 lint and the ~3000 dialect-agnostic tests immediately, without waiting for a maintainer —
 that is the point, and it is most of the value external PR CI provides. It stays that way
-only while `ci-core` is pinned: the script sets `MALLOY_DATABASES=duckdb,postgres` so specs
-cannot fall back to the default database lists hardcoded in their own source. Unpinned,
-`ci-core` is the **only** `ci-*` script that lets such a default select a credentialed
-warehouse — which is exactly how `main` came to require `BIGQUERY_KEY` for a single spec
-file. Both halves matter and catch different mistakes: the pin neutralizes the
-env-driven route, and the absent credential catches a hardcoded one (a literal
-`bigquery.table(...)` in a core spec), which fails loudly rather than quietly spending a
-key, because the harness treats an unreachable connection as an error and not a skip. That
-tripwire assumes the runner carries no ambient cloud credential — true for GitHub-hosted
-runners, and something that would silently void on self-hosted runners with an attached
-service account.
+because no plain spec reaches a database server: a plain spec runs on the stand-in, an
+in-process DuckDB, and only a `db-` file runs on `MALLOY_DATABASE`, which `ci-core` never
+selects. A hardcoded connection to a credentialed warehouse in a core spec fails loudly
+rather than quietly spending a key, because the harness treats an unreachable connection
+as an error and not a skip. That tripwire assumes the runner carries no ambient cloud
+credential — true for GitHub-hosted runners, and something that would silently void on
+self-hosted runners with an attached service account.
 
 ### The security stance on pull_and_build, stated honestly
 
@@ -106,6 +102,10 @@ The artifact lives and dies inside one run, so the runtime gate bounds what it c
 - **Content the consumer verifies.** `pull_and_build` uses `setup-node`'s `cache: npm`, which holds npm's tarball store; `npm ci` checks every tarball against the lockfile's integrity hash, so a poisoned entry cannot be installed.
 - **Never written by a PR run.** `db-presto.yaml` caches the built slim presto image (`docker save`/`load`), because building it pulls the 9 GB official image. The save steps run only on `push` and `workflow_dispatch`; PR runs only restore. A dispatch on a branch writes a cache scoped to that branch, which `main` never reads — that is how a branch exercises the load path before merging (dispatch twice: the first builds and saves, the second loads). `Dockerfile.slim` and `presto_start.sh` are in the key, so a PR that changes either builds from scratch.
 
+### PR status labels (`pr-status-labels.yaml`)
+
+This is the one `pull_request_target` workflow whose token can write: `issues` and `pull-requests` write, to edit labels. That is safe only because it never runs pull request code. It checks out the default branch and runs that branch's `scripts/pr-status-labels.ts`, which reads each PR through the API. Checking out the PR head, or running anything from it, would give fork code a token that can edit this repo's issues and pull requests. It passes no secrets, so it needs no `check-permission` gate. The labels it maintains are described in [`docs/pull-requests/status-labels.md`](../../docs/pull-requests/status-labels.md).
+
 Contributor-facing side (DCO sign-off, licensing, review) is in [CONTRIBUTING.md](../../CONTRIBUTING.md). Adding a dialect: [adding-a-new-database.md](../../packages/malloy/src/doc/adding-a-new-database.md).
 
 ## Publishing (`release.yaml`)
@@ -118,7 +118,7 @@ The artifact pattern (build once, fan out) lives entirely inside `release.yaml` 
 
 **Rules that bite (not guessable):**
 
-- **One trusted publisher per package** — can't trust both `release.yaml` and `prerelease.yaml`; a second registration 409s.
+- **One trusted publisher per package** — it is currently bound to `release.yaml`; registering another publishing workflow conflicts with it and returns 409.
 - **Matching is on the top-level caller workflow filename**, not a reusable workflow it calls.
 - **OIDC auto-enables provenance, which requires `repository.url`** in each published package.json (`{ "type": "git", "url": "https://github.com/malloydata/malloy" }`). Missing it → publish fails with a `422 ... provenance` error. This is the likely failure when adding a new package.
 - **Each package's `LICENSE` is injected at publish time, not committed.** The publish loop copies the root `LICENSE` into every package dir right before `npm publish`, so the MIT text ships in each tarball (npm auto-bundles a package-root `LICENSE` even with a `files` allowlist). Per-file headers are only short `SPDX-License-Identifier: MIT` tags, so this copy is what carries the actual license text plus the historical Google/Meta notices to consumers. `packages/*/LICENSE` is gitignored — don't commit one, and don't drop the `cp` as cleanup.
@@ -126,7 +126,5 @@ The artifact pattern (build once, fan out) lives entirely inside `release.yaml` 
 **Adding a published package:** add the `repository` field, then register the trusted publisher (the two failure modes above).
 
 **Recovering a partial release:** the publish loop skips already-published versions (npm versions are immutable), so fix the cause, merge, and **re-run at the same version** — don't bump. The version bump is the last step, so a failed release correctly leaves the repo at the version it was finishing.
-
-`prerelease.yaml` is currently inert (not OIDC-wired; the single trusted publisher points at `release.yaml`). Restoring prerelease-on-merge collides with the one-publisher rule — part of the planned publish rework.
 
 The CLI (`malloydata/malloy-cli`) and explorer (`malloydata/malloy-explorer`) publish from their own repos with their own registrations.

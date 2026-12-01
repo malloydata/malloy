@@ -66,7 +66,7 @@ Each registered backend provides:
 }
 ```
 
-The `is` field identifies the backend. Any non-`json` property value can be a reference-shaped object — a single-key dict whose value is a string or string[], e.g. `{env: "VAR"}` or `{config: "rootDirectory"}` or `{session: ["credentials", "token"]}`. References are resolved by `MalloyConfig` against a **`ConfigOverlays` dict** at **`lookupConnection()` time** (not at construction), so the registry and connection factories still only ever see plain resolved values. Overlays may be sync or async (`(path) => unknown | Promise<unknown>`); deferring resolution to lookup gives async overlays a natural seam. If a reference fails to resolve (unknown overlay source, or overlay returns undefined), the property is dropped — the factory sees the field as absent — unless it carries `mustHaveValue`, below. Unknown-overlay-source warnings land on `config.log` when the affected connection is looked up.
+The `is` field identifies the backend. Any non-`json` property value can be a reference-shaped object — a single-key dict whose value is a string or string[], e.g. `{env: "VAR"}` or `{config: "rootDirectory"}` or `{session: ["credentials", "token"]}`. References are resolved by `MalloyConfig` against a **`ConfigOverlays` dict** at **`lookupConnection()` time** (not at construction), so the registry and connection factories still only ever see plain resolved values. Overlays may be sync or async (`(path, request?) => unknown | Promise<unknown>`); deferring resolution to lookup gives async overlays a natural seam. If a reference fails to resolve (unknown overlay source, or overlay returns undefined), the property is dropped — the factory sees the field as absent — unless it carries `mustHaveValue`, below. Unknown-overlay-source warnings land on `config.log` when the affected connection is looked up. References are type-checked like literals. The overlay is told the property's type, so `env` turns `"false"` into a boolean and `"5432"` into a number. A value of the wrong type is dropped with a warning, so a factory called through `MalloyConfig` only sees values of the declared types.
 
 Properties declared as `type: 'json'` are never interpreted as references — the entire value passes through literally. This is the security invariant that keeps structured config (SSL options, headers, session objects) from ever invoking overlay lookups.
 
@@ -174,8 +174,8 @@ A service account key can arrive three ways, in this order of precedence: `servi
 `host` (string), `port` (number), `username` (string), `password` (password), `databaseName` (string), `connectionString` (string, advanced), `setupSQL` (text, advanced), `ssl` (json, advanced)
 
 **Snowflake** (`displayName: "Snowflake"`):
-`account` (string, required), `username` (string), `password` (password), `role` (string), `warehouse` (string), `database` (string), `schema` (string), `privateKeyPath` (file), `privateKeyPass` (password), `timeoutMs` (number, advanced), `schemaSampleTimeoutMs` (number, advanced), `schemaSampleRowLimit` (number, advanced), `schemaSampleFullScanMaxBytes` (number, advanced), `setupSQL` (text, advanced), `poolMin` (number, advanced), `poolMax` (number, advanced), `poolTestOnBorrow` (boolean, advanced)
-Factory extracts `name`, `setupSQL`, `timeoutMs`, and the three pool fields; passes remaining properties as snowflake-sdk `ConnectionOptions`. The pool fields are assembled into a `generic-pool` options object via `buildPoolOptions()` and shallow-merged with `SnowflakeExecutor.defaultPoolOptions_` (`{min: 1, max: 1, testOnBorrow: true, testOnReturn: true}`); omitting all three preserves the defaults.
+`account` (string, required), `username` (string), `password` (password), `role` (string), `warehouse` (string), `database` (string), `schema` (string), `privateKeyPath` (file), `privateKey` (password), `privateKeyPass` (password), `authenticator` (string, advanced), `timeoutMs` (number, advanced), `schemaSampleTimeoutMs` (number, advanced), `schemaSampleRowLimit` (number, advanced), `schemaSampleFullScanMaxBytes` (number, advanced), `setupSQL` (text, advanced), `poolMin` (number, advanced), `poolMax` (number, advanced), `poolTestOnBorrow` (boolean, advanced)
+Factory extracts `name`, `setupSQL`, `timeoutMs`, and the three pool fields; passes remaining properties as snowflake-sdk `ConnectionOptions`. The pool fields are assembled into a `generic-pool` options object via `buildPoolOptions()` and shallow-merged with `SnowflakeExecutor.defaultPoolOptions_` (`{min: 1, max: 1, testOnBorrow: true, testOnReturn: true}`); omitting all three preserves the defaults. The connection sets `authenticator: "SNOWFLAKE_JWT"` when a private key is given without an authenticator, even if a password is also set, since snowflake-sdk otherwise ignores the key and demands a password (`withKeyPairAuthenticator()`).
 
 **Trino** (`displayName: "Trino"`):
 `server` (string), `port` (number), `catalog` (string), `schema` (string), `user` (string), `password` (password), `setupSQL` (text, advanced), `source` (string, advanced), `ssl` (json, advanced), `session` (json, advanced), `extraCredential` (json, advanced), `extraHeaders` (json, advanced)
@@ -287,7 +287,7 @@ For a complete end-to-end guide to adding a new database (Dialect + Connection +
 InfoConnection          — Schema reading only (name, dialectName, getDigest, fetchSchema*)
   └─ Connection         — Adds runSQL(), close(), estimateQueryCost(), type guards
        ├─ StreamingConnection  — Adds runSQLStream() (AsyncIterableIterator<QueryRecord>)
-       ├─ PersistSQLResults    — Adds manifestTemporaryTable(sql) → temp table name
+       ├─ PersistSQLResults    — Deprecated. Adds manifestTemporaryTable(sql) → temp table name
        └─ PooledConnection     — Adds drain() for releasing pool resources
 ```
 
@@ -307,6 +307,15 @@ abstract fetchSelectSchema(sqlSource: SQLSourceRequest): Promise<SQLSourceDef | 
 ```
 
 BaseConnection provides default no-op implementations for: `close()`, `idle()`, `estimateQueryCost()`, `fetchMetadata()`, `fetchTableMetadata()`. The type guards `isPool()`, `canPersist()`, `canStream()` all default to `false`.
+
+### Honoring `abortSignal`
+
+An `abortSignal` in `RunSQLOptions` means the caller has stopped waiting. If the database can cancel a running query, `runSQL()` and `runSQLStream()` should cancel it on abort, not just return early. Follow these rules:
+
+- If the signal is already aborted, throw before submitting anything.
+- An abort can fire during any `await` that runs before your abort listener is attached. So once the listener is attached, check `aborted` again and cancel if it's set.
+- Make the cancel unable to reject. Swallow a failed cancel (the query already finished, the network dropped); left unhandled, that rejection can crash the host process.
+- Remove the listener once the query settles.
 
 ### Connection Lifecycle: `close` vs `idle`
 
@@ -336,7 +345,7 @@ BaseConnection wraps `fetchTableSchema()` and `fetchSelectSchema()` with a per-i
 
 ### Error Convention: Return Strings, Don't Throw
 
-`fetchTableSchema()` and `fetchSelectSchema()` return `StructDef | string`. Return a **string** for expected errors (table not found, invalid SQL, permission denied). BaseConnection wraps it into `{error: string}`. If you throw instead, BaseConnection catches it and uses `.message`, but returning strings is the convention.
+`fetchTableSchema()` and `fetchSelectSchema()` return `StructDef | string`. Return a **string** for expected errors (table not found, invalid SQL, permission denied). BaseConnection wraps it into `{error: string}`. If you throw instead, BaseConnection catches it and uses the thrown value's `message`, or the value as a string when it has none, but returning strings is the convention.
 
 ### Async Initialization Pattern
 
@@ -396,11 +405,7 @@ After getting raw database types, map them to Malloy types via `dialect.sqlTypeT
 - Must respect `rowLimit` and `abortSignal` from options
 - Clean up resources (close streams, release connections) on abort or completion
 
-**Persistence** (`canPersist()` → `PersistSQLResults`):
-- Implement `manifestTemporaryTable(sql)` → returns temp table name
-- Convention: `CREATE TEMPORARY TABLE IF NOT EXISTS tt${hash} AS (${sql})`
-- Hash derived from SQL via `makeDigest()` for deterministic naming
-- BigQuery caches temp table names by SQL hash to avoid re-running identical queries
+**Persistence** (`canPersist()` → `PersistSQLResults`): deprecated, along with `ModelMaterializer.search()`, its only caller. A new connection does not implement it and leaves `canPersist()` false.
 
 **Pooling** (`isPool()` → `PooledConnection`):
 - Implement `drain()` to release all pool resources

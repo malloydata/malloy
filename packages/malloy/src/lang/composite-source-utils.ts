@@ -17,6 +17,7 @@ import {
 } from '@malloydata/malloy-filter';
 import type {MalloyElement} from './ast';
 import type {
+  ActiveJoin,
   FieldUsage,
   FieldUsageEntry,
   FieldDef,
@@ -34,6 +35,7 @@ import type {
   FilterCondition,
   StructDef,
 } from '../model/malloy_types';
+import {givenUsageOfRelation} from '../model/sql_compiled';
 import {
   activeName,
   expressionIsScalar,
@@ -44,14 +46,13 @@ import {
   isJoinable,
   isJoined,
   isQuerySegment,
-  isSegmentSource,
-  isSegmentSQL,
   isSourceDef,
   isTimeLiteral,
   isTurtle,
   mkRefSummary,
 } from '../model/malloy_types';
 import {isNotUndefined} from './utils';
+import {markInnerJoins} from './inner-joins';
 import {pathToKey} from '../model/utils';
 import {Annotations} from '../api/foundation/annotation';
 
@@ -419,7 +420,11 @@ export function getExpandedSegment(
     isQuerySegment(segment) || isIndexSegment(segment)
       ? (segment.alwaysJoins ?? [])
       : [];
-  const expanded = expandRefUsage(seed, fields, alwaysJoinNames);
+  const filters = [
+    ...(segment.filterList ?? []),
+    ...(inputSource.filterList ?? []),
+  ];
+  const expanded = expandRefUsage(seed, fields, alwaysJoinNames, filters);
 
   // Merge ungroupings from direct collection and field expansion
   const allUngroupings = [...collectedUngroupings, ...expanded.ungroupings];
@@ -452,8 +457,8 @@ function getJoin(
 
 function findActiveJoins(
   dependencies: Record<string, JoinDependency>
-): FieldUsage {
-  const sorted: FieldUsage = [];
+): ActiveJoin[] {
+  const sorted: ActiveJoin[] = [];
   const visited = new Set<string>();
   const visiting = new Set<string>();
 
@@ -501,17 +506,19 @@ function findActiveJoins(
  * - `fieldUsage`: The expanded field usage, including usages from necessary joins
  * - `givenUsage`: The expanded given usage, seed plus every traversed def/join
  * - `missingFields`: References to fields which could not be resolved
- * - `activeJoins`: Topologically sorted list of joins needed to resolve these uses
+ * - `activeJoins`: Topologically sorted list of joins needed to resolve these
+ *   uses, each marked `inner` when `filters` require it
  */
 function expandRefUsage(
   seed: RefSummary | undefined,
   fields: FieldDef[],
-  alwaysJoinNames: string[] = []
+  alwaysJoinNames: string[] = [],
+  filters: FilterCondition[] = []
 ): {
   fieldUsage: FieldUsage;
   givenUsage: GivenUsage;
   missingFields: FieldUsage;
-  activeJoins: FieldUsage;
+  activeJoins: ActiveJoin[];
   ungroupings: AggregateUngrouping[];
 } {
   const seen: Record<string, FieldUsageEntry> = {};
@@ -537,17 +544,27 @@ function expandRefUsage(
       return true;
     }
     const existing = seen[key];
+    // A path reached weakly, from inside an array query, and also strongly
+    // is a strong reference, and is walked again to activate its joins.
+    let strengthened = false;
+    if (
+      existing.inPlaceDepth !== undefined &&
+      (usage.inPlaceDepth ?? 0) < existing.inPlaceDepth
+    ) {
+      if (usage.inPlaceDepth === undefined) {
+        delete existing.inPlaceDepth;
+      } else {
+        existing.inPlaceDepth = usage.inPlaceDepth;
+      }
+      strengthened = true;
+    }
     if (usage.uniqueKeyRequirement) {
-      existing.uniqueKeyRequirement = {
-        isCount:
-          existing.uniqueKeyRequirement?.isCount ||
-          usage.uniqueKeyRequirement.isCount,
-      };
+      existing.uniqueKeyRequirement = true;
     }
     if (usage.analyticFunctionUse) {
       existing.analyticFunctionUse = true;
     }
-    return false;
+    return strengthened;
   }
 
   // Initialize: mark original inputs and add them to processing queue
@@ -573,16 +590,21 @@ function expandRefUsage(
     addGivens(getJoinGivenUsage(joinDef));
 
     for (const usage of joinFieldUsage) {
-      const key = pathToKey('field', usage.path);
-      if (!seen[key]) {
-        seen[key] = usage;
+      if (mergeIntoSeen(usage)) {
         toProcess.push(usage);
       }
       const isInternalReference =
         usage.path.length === joinPath.length + 1 &&
         pathBegins(usage.path, joinPath);
-      if (!isInternalReference && usage.path.length > 1) {
-        const dependencyPath = usage.path.slice(0, -1);
+      // An `on` or `where:` which reaches into another join makes this join
+      // depend on that one, so that `findActiveJoins` orders it after the
+      // join it reads. A weak reference depends on the join above the array
+      // it reads in place, not on the array.
+      const dependencyPath = usage.path.slice(
+        0,
+        usage.inPlaceDepth === undefined ? -1 : -usage.inPlaceDepth
+      );
+      if (!isInternalReference && dependencyPath.length > 0) {
         const dependencyKey = pathToKey('join', dependencyPath);
         getJoin(activeJoinGraph, dependencyKey, dependencyPath);
         thisDep.dependsOn.add(dependencyKey);
@@ -615,8 +637,23 @@ function expandRefUsage(
       // Add the atomic field's dependencies to the queue
       const refPath = reference.path.slice(0, -1);
       for (const usage of joinedFieldUsage(refPath, fieldUsage)) {
-        if (mergeIntoSeen(usage)) {
-          toProcess.push(usage);
+        // A computed field read in place, inside an array's elements, reads
+        // its own fields in place too.
+        const inPlace =
+          reference.inPlaceDepth === undefined
+            ? usage
+            : {
+                ...usage,
+                inPlaceDepth: Math.max(
+                  usage.inPlaceDepth ?? 0,
+                  reference.inPlaceDepth -
+                    1 +
+                    usage.path.length -
+                    refPath.length
+                ),
+              };
+        if (mergeIntoSeen(inPlace)) {
+          toProcess.push(inPlace);
         }
       }
 
@@ -628,9 +665,13 @@ function expandRefUsage(
     // Track the joins along the path.  A path which ends at a join and carries
     // a unique key requirement is an aggregate computed over that join's rows,
     // which should then include the join's on-clause fields in the field usage.
-    // A path which merely names a join-typed value does not.
+    // A path which merely names a join-typed value does not. A weak path,
+    // from inside an array query, activates only the joins above the array
+    // it reads in place.
     const endsInTraversedJoin = reference.uniqueKeyRequirement !== undefined;
-    const joinDepth = reference.path.length - (endsInTraversedJoin ? 0 : 1);
+    const joinDepth =
+      reference.path.length -
+      (reference.inPlaceDepth ?? (endsInTraversedJoin ? 0 : 1));
     for (let joinLen = 1; joinLen <= joinDepth; joinLen++) {
       const joinPath = reference.path.slice(0, joinLen);
       const joinDef = inNamespace(joinPath, fieldNameSpace);
@@ -639,11 +680,17 @@ function expandRefUsage(
     }
   }
 
+  const activeJoins = markInnerJoins(
+    findActiveJoins(activeJoinGraph),
+    filters,
+    path => inNamespace(path, fieldNameSpace)
+  );
+
   return {
     fieldUsage: Object.values(seen),
     givenUsage,
     missingFields,
-    activeJoins: findActiveJoins(activeJoinGraph),
+    activeJoins,
     ungroupings,
   };
 }
@@ -1282,7 +1329,7 @@ function extractNestLevels(segment: PipeSegment): NestLevels {
         if (hasNestedUniqueKeyReqs) {
           fieldsReferenced.push({
             path: [],
-            uniqueKeyRequirement: {isCount: true},
+            uniqueKeyRequirement: true,
             at: head.referencedAt,
           });
         }
@@ -1574,9 +1621,12 @@ export function computeQueryGivenUsage(pipeline: PipeSegment[]): GivenUsage {
 }
 
 // Returns every given a SourceDef references — its own filterList plus any
-// givens hiding inside an embedded Query. The single point of knowledge for
-// "where can a Query embed in a SourceDef" — when a future SourceDef variant
-// grows an embedded Query, teach this helper.
+// givens hiding inside an embedded Query. For a persistable source the
+// embedded part is `givenUsageOfRelation` (model/sql_compiled.ts), which is
+// also what persistence keys a table on; the filterList is added here because
+// a query over the source applies it, but a table built from the source does
+// not. When a future SourceDef variant grows an embedded Query, teach that
+// helper or this one.
 //
 // Composite sources: composite-source support across the codebase is
 // partial; the givens work isn't chasing it. The `composite` arm here is
@@ -1591,16 +1641,8 @@ export function givenUsageOfSource(sd: SourceDef): GivenUsage {
   );
   switch (sd.type) {
     case 'query_source':
-      return [...fromFilters, ...(sd.query.givenUsage ?? [])];
-    case 'sql_select': {
-      const fromSegments = (sd.selectSegments ?? []).flatMap(seg => {
-        if (isSegmentSQL(seg)) return [];
-        if (isSegmentSource(seg)) return givenUsageOfSource(seg);
-        // Remaining variant of SQLPhraseSegment is `Query`
-        return seg.givenUsage ?? [];
-      });
-      return [...fromFilters, ...fromSegments];
-    }
+    case 'sql_select':
+      return [...fromFilters, ...givenUsageOfRelation(sd)];
     case 'composite':
       return [
         ...fromFilters,
