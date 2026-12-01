@@ -2064,44 +2064,50 @@ describe('number subtype propagation', () => {
       expect(getNumberType(result)).toBe('float');
     });
 
-    test('unknown + bigint has no subtype', () => {
-      // A number cast without a subtype says nothing about its values; on
-      // BigQuery `cast(x as number)` is a FLOAT64. Combining it with a
-      // bigint must not claim the result is a bigint.
+    test('unknown + bigint returns bigint subtype', () => {
       const e = new BetaExpression('ai::number + abig');
       e.compile();
       const result = e.generated();
       expect(result.type).toBe('number');
-      expect(getNumberType(result)).toBeUndefined();
+      expect(getNumberType(result)).toBe('bigint');
     });
 
-    test('bigint * unknown has no subtype', () => {
+    test('bigint * unknown returns bigint subtype', () => {
       const e = new BetaExpression('abig * ai::number');
       e.compile();
       const result = e.generated();
       expect(result.type).toBe('number');
-      expect(getNumberType(result)).toBeUndefined();
+      expect(getNumberType(result)).toBe('bigint');
     });
 
-    test('unknown + integer has no subtype', () => {
-      const e = new BetaExpression('ai::number + ai');
-      e.compile();
-      const result = e.generated();
-      expect(result.type).toBe('number');
-      expect(getNumberType(result)).toBeUndefined();
-    });
-
-    test('unknown + float returns float subtype', () => {
-      const e = new BetaExpression('ai::number + af');
-      e.compile();
-      const result = e.generated();
-      expect(result.type).toBe('number');
-      expect(getNumberType(result)).toBe('float');
+    // A number literal takes the other side's subtype, but never less than
+    // its digits require. bq_a is on BigQuery, where an integer literal is
+    // a bigint by default.
+    describe.each(['ab', 'bq_a'])('on %s', sourceName => {
+      test.each([
+        ['ai::number + 1', undefined],
+        ['1 + ai::number', undefined],
+        ['abig + 1', 'bigint'],
+        ['ai + 1', 'integer'],
+        ['af + 1', 'float'],
+        ['ai + 3000000000', 'bigint'],
+        ['ai::number + 1.5', 'float'],
+        ['ai::number + -1', undefined],
+        ['-1 + ai::number', undefined],
+        ['ai + -1', 'integer'],
+        ['ai + -3000000000', 'bigint'],
+      ])('%s has subtype %s', (src, subtype) => {
+        const e = new BetaExpression(src, undefined, sourceName);
+        e.compile();
+        const result = e.generated();
+        expect(result.type).toBe('number');
+        expect(getNumberType(result)).toBe(subtype);
+      });
     });
 
     test('on BigQuery, cast(x as number) - 1 has no subtype', () => {
-      // An integer literal is a bigint on BigQuery, and the cast is a
-      // FLOAT64 there, so the result holds whatever the cast holds.
+      // On BigQuery an integer literal is a bigint by default, but here it
+      // takes the cast's subtype, which is unknown (it is a FLOAT64).
       const m = new TestTranslator(
         "source: s is _bq_.table('aTable') extend { dimension: yr is astr::number - 1 }"
       );

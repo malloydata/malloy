@@ -18,6 +18,7 @@ import {
   expressionIsAggregate,
   TD,
 } from '../../../model/malloy_types';
+import {numberLiteralType} from '../../../dialect/dialect';
 import * as TDU from '../typedesc-utils';
 import {errorFor} from '../ast-utils';
 import type {ExprValue} from './expr-value';
@@ -646,15 +647,29 @@ function compare(
 }
 
 /**
+ * The digits of a number literal, with its sign when written `-n`, or
+ * undefined if `e` is not a literal.
+ */
+function numberLiteralDigits(e: Expr): string | undefined {
+  if (e.node === 'numberLiteral') {
+    return e.literal;
+  }
+  if (e.node === 'unary-' && e.e.node === 'numberLiteral') {
+    return `-${e.e.literal}`;
+  }
+  return undefined;
+}
+
+/**
  * Computes the result numberType for arithmetic operations.
  * - Division/modulo always return float
- * - Float wins over integer/bigint/unknown
- * - Unknown (no subtype) on either side otherwise = no subtype: a number
- *   whose subtype is unknown may hold fractions (on BigQuery,
- *   `cast(x as number)` is a FLOAT64), so the result cannot be called a
- *   bigint or an integer
+ * - A number literal (or `-literal`) beside a non-literal takes the other
+ *   side's subtype, but never less than its digits require: a decimal is a
+ *   float, an integer outside 32 bits is a bigint
+ * - Float wins over integer/bigint
  * - Bigint wins over integer
  * - Both integer = integer
+ * - Unknown = no subtype
  */
 function mergeNumberTypes(
   lhs: ExprValue,
@@ -671,17 +686,23 @@ function mergeNumberTypes(
     return {type: 'number'};
   }
 
-  const leftSubtype = lhs.numberType;
-  const rightSubtype = rhs.numberType;
+  let leftSubtype = lhs.numberType;
+  let rightSubtype = rhs.numberType;
+
+  // A literal's dialect subtype is only the dialect's default (on BigQuery
+  // every integer literal is a bigint). When one side is a literal, use
+  // only what its digits require, so the other side decides.
+  const leftLiteral = numberLiteralDigits(lhs.value);
+  const rightLiteral = numberLiteralDigits(rhs.value);
+  if (leftLiteral !== undefined && rightLiteral === undefined) {
+    leftSubtype = numberLiteralType(leftLiteral).numberType;
+  } else if (rightLiteral !== undefined && leftLiteral === undefined) {
+    rightSubtype = numberLiteralType(rightLiteral).numberType;
+  }
 
   // If either is float, result is float
   if (leftSubtype === 'float' || rightSubtype === 'float') {
     return {type: 'number', numberType: 'float'};
-  }
-
-  // If either subtype is unknown, so is the result's
-  if (leftSubtype === undefined || rightSubtype === undefined) {
-    return {type: 'number'};
   }
 
   // If either is bigint, result is bigint
