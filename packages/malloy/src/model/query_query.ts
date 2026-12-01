@@ -328,6 +328,16 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
 }
 
 /** Query builder object. */
+// The types a window's ORDER BY accepts on every dialect.
+const orderableTypes = new Set([
+  'string',
+  'number',
+  'boolean',
+  'date',
+  'timestamp',
+  'timestamptz',
+]);
+
 export class QueryQuery extends QueryField {
   fieldDef: TurtleDef;
   firstSegment: PipeSegment;
@@ -2095,6 +2105,7 @@ export class QueryQuery extends QueryField {
         if (limit) {
           limitValues[result.groupSet] = limit;
           const obSQL: string[] = [];
+          const ordered = new Set<string>();
           let orderingField;
           const orderByDef =
             (result.firstSegment as QuerySegment).orderBy ||
@@ -2110,6 +2121,7 @@ export class QueryQuery extends QueryField {
             } else {
               orderingField = result.getFieldByNumber(ordering.field);
             }
+            ordered.add(orderingField.name);
             obSQL.push(
               ' ' +
                 this.parent.dialect.sqlQuoteIdentifier(
@@ -2123,14 +2135,19 @@ export class QueryQuery extends QueryField {
           // them within the partition, so the rows a limit keeps are the same
           // every time the stage is computed (an engine which computes a CTE
           // once per reference computes this one twice for a tail query).
-          const ordered = new Set(obSQL.map(o => o.trim().split(' ')[0]));
+          // Only types every dialect can order by: not records, arrays or
+          // JSON, which some dialects can group by but not order by.
           for (const name of result.fieldNames(
-            fi => fi.fieldUsage.type === 'result' && isScalarField(fi.f)
+            fi =>
+              fi.fieldUsage.type === 'result' &&
+              isScalarField(fi.f) &&
+              orderableTypes.has(fi.f.fieldDef.type)
           )) {
-            const column = this.parent.dialect.sqlQuoteIdentifier(
-              `${name}__${result.groupSet}`
-            );
-            if (!ordered.has(column)) obSQL.push(` ${column} ASC`);
+            if (!ordered.has(name)) {
+              obSQL.push(
+                ` ${this.parent.dialect.sqlQuoteIdentifier(`${name}__${result.groupSet}`)} ASC`
+              );
+            }
           }
 
           // partition for a row number is the parent if it exists.
@@ -3390,20 +3407,31 @@ export class QueryQuery extends QueryField {
         );
       }
       // `from -> { group_by: keys; nest: __tail is P2 -> … }`. P2's `extend:`
-      // extends its source, P1's output, which is `from`: the source of the
-      // tail query, not of the nest in it.
+      // and `where:` belong to its source, P1's output, which is `from`: they
+      // go on the tail query, not on the nest in it, where a `where:` would
+      // not filter the rows `all()` and `exclude()` read.
+      const wheres = query.filterList?.filter(c =>
+        expressionIsScalar(c.expressionType)
+      );
+      const havings = query.filterList?.filter(
+        c => !expressionIsScalar(c.expressionType)
+      );
       const tailQuery = (from: FinalizeSourceDef, keys: FieldDef[]) => {
         const keyReads = keys.map(k => ({path: [k.name]}));
         const tail: QuerySegment = {
           type: 'reduce',
           isRepeated: keys.length > 0,
           extendSource: query.extendSource,
+          filterList: wheres,
           queryFields: [
             ...keys.map(k => ({type: 'fieldref' as const, path: [k.name]})),
             {
               type: 'turtle',
               name: '__tail',
-              pipeline: [{...query, extendSource: undefined}, ...after],
+              pipeline: [
+                {...query, extendSource: undefined, filterList: havings},
+                ...after,
+              ],
               ...(fi.turtleDef.forceTailQuery && {forceTailQuery: true}),
             },
           ],

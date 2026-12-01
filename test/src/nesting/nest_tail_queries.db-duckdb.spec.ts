@@ -480,6 +480,26 @@ describe('what a later stage can say', () => {
       }
     `));
 
+  // A later stage's where: filters the rows its all() and exclude() read,
+  // as in place. (A one-stage nest's where: doesn't, on main too.)
+  test('where: with all() and exclude() in a later stage', () =>
+    bothWays(`
+      run: db.table('malloytest.airports') -> {
+        where: state = 'AK' or state = 'CA'
+        group_by: state
+        nest: n is {
+          group_by: county, fac_type
+          aggregate: cc is count()
+        } -> {
+          where: fac_type != 'AIRPORT'
+          group_by: fac_type
+          aggregate: t is cc.sum(), a is all(cc.sum()), e is exclude(cc.sum(), fac_type)
+          order_by: fac_type
+        }
+        order_by: state
+      }
+    `));
+
   test('a first stage field with the name of a key', () =>
     bothWays(`
       run: flights -> {
