@@ -29,12 +29,14 @@ const leaf = `
 describe('a having: that reads all() or exclude()', () => {
   test('is a QUALIFY where the dialect has one', () => {
     const sql = sqlFor('_db_', leaf);
-    expect(sql).toMatch(/^\s*QUALIFY /m);
+    // QUALIFY ends stage 0's SELECT, which a line starting with ) closes
+    const qualify = sql.split(/\n\s*QUALIFY /)[1]?.split(/\n\s*\)/)[0];
+    expect(qualify).toMatch(/OVER \(/);
     expect(sql).not.toMatch(/HAVING/);
     expect(sql).not.toMatch(/__delete__/);
   });
 
-  test('is applied in a later stage on Presto, which has no QUALIFY', () => {
+  test('is applied in a later CTE on Presto, which has no QUALIFY', () => {
     const sql = sqlFor('_presto_', leaf);
     expect(sql).not.toMatch(/QUALIFY/);
     expect(sql).not.toMatch(/HAVING/);

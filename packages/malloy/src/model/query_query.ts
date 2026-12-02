@@ -1990,7 +1990,7 @@ export class QueryQuery extends QueryField {
         (!readsUngrouped || this.parent.dialect.supportsQualify)
       ) {
         const root = resultSet.root();
-        (readsUngrouped ? root.qualifies : root.havings).add(
+        (readsUngrouped ? root.qualifyConditions : root.havings).add(
           `(group_set<>${resultSet.groupSet} OR (group_set=${
             resultSet.groupSet
           } AND (${having.sql()})))`
@@ -2101,6 +2101,7 @@ export class QueryQuery extends QueryField {
     const partitionSQL: string[] = [];
     let hasAnyLimits = false;
     let hasResultsWithChildren = false;
+    let hasLeafDeleteColumns = false;
 
     const resultsWithHavingOrLimit = this.rootResult.selectStructs(
       [],
@@ -2142,6 +2143,14 @@ export class QueryQuery extends QueryField {
       }
 
       for (const result of resultsWithHavingOrLimit) {
+        // A result with no children whose having: is a column drops the rows
+        // it rejects with the leaf limits.
+        if (result.hasHaving && result.childGroups.length === 1) {
+          hasLeafDeleteColumns = true;
+          limitSimpleFilters.push(
+            `(GROUP_SET = ${result.groupSet} AND __delete__${result.groupSet} = 1)`
+          );
+        }
         const limit = result.getLimit();
         // if we have a limit
         if (limit) {
@@ -2207,17 +2216,6 @@ export class QueryQuery extends QueryField {
               `CASE WHEN ${filterClause} THEN 1 ELSE 0 END`;
           }
         }
-      }
-    }
-    // A result with no children whose having: is a column drops the rows it
-    // rejects with the leaf limits.
-    let hasLeafDeleteColumns = false;
-    for (const result of resultsWithHavingOrLimit) {
-      if (result.hasHaving && result.childGroups.length === 1) {
-        hasLeafDeleteColumns = true;
-        limitSimpleFilters.push(
-          `(GROUP_SET = ${result.groupSet} AND __delete__${result.groupSet} = 1)`
-        );
       }
     }
     // generate over_limit flag
@@ -2327,7 +2325,7 @@ export class QueryQuery extends QueryField {
       wheres +
       groupBy +
       this.rootResult.havings.sql('having') +
-      this.rootResult.qualifies.sql('qualify');
+      this.rootResult.qualifyConditions.sql('qualify');
 
     // generate the stage
     const resultStage = stageWriter.addStage(s);

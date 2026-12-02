@@ -573,7 +573,7 @@ export class FieldInstanceResultRoot extends FieldInstanceResult {
   joins = new Map<string, JoinInstance>();
   havings = new AndChain();
   // Leaf `having:`s which read all() or exclude(), on a dialect with QUALIFY
-  qualifies = new AndChain();
+  qualifyConditions = new AndChain();
   isComplexQuery = false;
   // True when the query emits a `group_set` column to demux fanned-out rows
   // (the general path). The single-group-set fast path (generateSingleGroupSetSQL)

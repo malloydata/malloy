@@ -86,8 +86,8 @@ export function generateSQLStringLiteral(input: string): string {
 }
 
 /**
- * WHERE and HAVING clauses are built out of a chain of boolean experssions
- * joined with AND.
+ * WHERE, HAVING and QUALIFY clauses are built out of a chain of boolean
+ * experssions joined with AND.
  */
 export class AndChain {
   private clauses: string[] = [];
@@ -128,15 +128,15 @@ export class AndChain {
     return this.clauses.map(c => `(${c})`).join('OR ') + '\n';
   }
 
-  sql(whereOrHaving?: 'where' | 'having' | 'qualify'): string {
+  sql(keyword?: 'where' | 'having' | 'qualify'): string {
     if (this.empty()) {
       return '';
     }
 
     let prefix = '';
     let postfix = '';
-    if (whereOrHaving) {
-      prefix = whereOrHaving.toUpperCase() + ' ';
+    if (keyword) {
+      prefix = keyword.toUpperCase() + ' ';
       postfix = '\n';
     }
     if (this.clauses.length === 1) {

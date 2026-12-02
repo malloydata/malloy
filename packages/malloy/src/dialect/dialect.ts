@@ -319,6 +319,8 @@ export abstract class Dialect {
   abstract supportUnnestArrayAgg: boolean; // won't need UDFs for nested pipelines
   abstract supportsCTEinCoorelatedSubQueries: boolean;
   abstract dontUnionIndex: boolean;
+  // QUALIFY is accepted after GROUP BY, with aggregates and window functions
+  // in its condition.
   abstract supportsQualify: boolean;
   abstract supportsSafeCast: boolean;
   abstract supportsNesting: boolean;

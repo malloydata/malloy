@@ -64,4 +64,33 @@ describe('Query expandedGrouping', () => {
       ]);
     }
   });
+
+  test('ungroupings in a having:, at top level and in a nest', () => {
+    const q = model`
+    run: ab -> {
+      group_by: astr
+      having: acount / all(acount) > 0.1
+      nest: nested_view is {
+        group_by: ai
+        aggregate: acount
+        having: acount / exclude(acount, ai) > 0.1
+      }
+    }`;
+    expect(q).toTranslate();
+    const qSeg = q.translator.getQuery(0)?.pipeline[0];
+    expect(qSeg?.type).toBe('reduce');
+    if (qSeg && qSeg.type === 'reduce') {
+      expect(qSeg.expandedUngroupings).toMatchObject([
+        {
+          exclude: true,
+          refFields: ['ai'],
+          path: ['nested_view'],
+        },
+        {
+          exclude: false,
+          path: [],
+        },
+      ]);
+    }
+  });
 });

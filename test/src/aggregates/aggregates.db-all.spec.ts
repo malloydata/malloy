@@ -1378,7 +1378,7 @@ describe('a having: that reads all() or exclude()', () => {
       group_by: state
       aggregate: c is count(), a is all(count())
     } -> {
-      where: c / a < 0.01 and c > 50
+      where: c / a < 0.01 and c < 185
       select: state, c
       order_by: c desc, state
       limit: 3
@@ -1387,7 +1387,7 @@ describe('a having: that reads all() or exclude()', () => {
     await expect(`run: ${source} -> {
       group_by: state
       aggregate: c is count()
-      having: count() / all(count()) < 0.01, c > 50
+      having: count() / all(count()) < 0.01, c < 185
       order_by: c desc, state
       limit: 3
     }`).toEqualResult(emptyModel, expected);
@@ -1412,7 +1412,7 @@ describe('a having: that reads all() or exclude()', () => {
   });
 
   test.when(testDatabase.dialect.supportsNesting)(
-    'in a nest, with limit:',
+    'in a nest, with limit: counting only the rows it keeps',
     async () => {
       const rows = await rowsOf(`run: ${source} -> {
         where: fac_type = 'SEAPLANE BASE' or fac_type = 'STOLPORT'
@@ -1421,7 +1421,7 @@ describe('a having: that reads all() or exclude()', () => {
       } -> {
         where: c / a > 0.05
         select: fac_type, state, c
-        order_by: fac_type, c desc, state
+        order_by: fac_type, c, state
       }`);
       const nested = (fac_type: string) =>
         rows
@@ -1435,7 +1435,7 @@ describe('a having: that reads all() or exclude()', () => {
           group_by: state
           aggregate: c is count()
           having: count() / exclude(count(), state) > 0.05
-          order_by: c desc, state
+          order_by: c, state
           limit: 2
         }
         order_by: fac_type
