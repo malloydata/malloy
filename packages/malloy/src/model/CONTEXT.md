@@ -307,7 +307,8 @@ from `prepare()`, builds the join tree and decides what each join needs:
    later turns into `JoinInstance.makeUniqueKey`) and for `analyticFunctionUse`
    (→ `queryUsesPartitioning`, and on BigQuery `isComplexQuery`);
 3. it walks `expandedUngroupings` to mark the result sets that need ungrouped
-   partitions.
+   partitions, and registers their compute-only group sets (see "Ungrouped
+   aggregates read compute-only group sets" below).
 
 It reads no field names — each entry collapses to which join it is and whether
 that join needs a key. `QueryQuery.packedColumnsByJoin` is the reader that does
@@ -421,6 +422,27 @@ nest); per group_set, scalars become `CASE WHEN group_set=N …` and nests an ar
 `… FILTER (WHERE group_set=N)`. `computeGroups` (`field_instance.ts`) assigns the
 numbers — a `reduce` nest recurses and gets its own group_set; a `project` nest rides
 the enclosing group_set (it's grain-preserving, one element per in-scope row).
+
+**Ungrouped aggregates read compute-only group sets.** `all()` and `exclude()` are
+windows (`MAX(CASE WHEN group_set=K …) OVER (PARTITION BY …)`) over rows of other
+group sets: an `all(x)` in a nest reads its parent's, and `all(x, f)`, `exclude()`, and
+an `all(x)` in a nest with a `where:` read *compute-only* group sets of their own
+(`ungroupedSets`, `computeOnlyGroups`) that no result keeps. Those rows have to stand
+for exactly the rows the aggregate means, which takes two rules:
+
+- **A filter reaches them.** A nest's `where:` filters its own group sets
+  (`childGroups`) and the compute-only group sets of the nest and of every nest in it
+  (`generateSQLWhereChildren`). A `having:` condition on a dimension is a scalar too,
+  but it reads output fields (`outputField`) and keeps or drops result rows: it
+  filters `childGroups` only, so it changes no ungrouped aggregate. `isSourceWhere`
+  tells the two apart.
+- **A dimension is gated by the group sets that keep it.** A dimension is `CASE WHEN
+  group_set IN (childGroups, additionalGroupSets) …`; `additionalGroupSets` are the
+  compute-only group sets whose partitions include it (`assignFieldsToGroups`,
+  `getUngroupPartitions`), so a group set that ungroups it has NULL there and its rows
+  are not split by it. That holds for the top level's dimensions too, which are left
+  ungated only when every compute-only group set keeps them. An `all()` ungroups its
+  own level's fields only; an outer field with the same name stays a partition.
 
 **One group set, no fan-out.** When the only nests are single-stage grain-preserving
 projections — no `reduce` nest, ungrouping, or total, so `maxGroupSet === 0` — there is

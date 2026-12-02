@@ -80,11 +80,13 @@ export class FieldInstanceField implements FieldInstance {
     let exp = this.generateExpression(); // Changed from this.f.generateExpression(this.parent)
     if (isScalarField(this.f)) {
       // The top level's dimensions are on every row, so need no gate, unless
-      // the query has a group set which drops some of them: one that an
-      // ungrouped aggregate reads (#3161).
+      // a group set an ungrouped aggregate reads drops this one.
+      const root = this.parent.root();
       exp = caseGroup(
         this.parent.groupSet > 0 ||
-          this.parent.root().computeOnlyGroups.length > 0
+          root.computeOnlyGroups.some(
+            g => !this.additionalGroupSets.includes(g)
+          )
           ? this.parent.childGroups.concat(this.additionalGroupSets)
           : [],
         exp
@@ -507,12 +509,16 @@ export class FieldInstanceResult implements FieldInstance {
             .map(fi => fi.f.getIdentifier())
         );
       }
+      // An all() ungroups this level's fields only: a field of an outer
+      // level with the same name as one here stays a partition.
+      const excluded =
+        firstScope || ungroupSet?.type === 'exclude' ? excludeFields : [];
       ret = ret.concat(
         p.fields(
           fi =>
             isScalarField(fi.f) &&
             fi.fieldUsage.type === 'result' &&
-            excludeFields.indexOf(fi.f.getIdentifier()) === -1
+            excluded.indexOf(fi.f.getIdentifier()) === -1
         )
       );
       p = p.parent;
