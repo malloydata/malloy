@@ -79,8 +79,12 @@ export class FieldInstanceField implements FieldInstance {
   getSQL() {
     let exp = this.generateExpression(); // Changed from this.f.generateExpression(this.parent)
     if (isScalarField(this.f)) {
+      // The top level's dimensions are on every row, so need no gate, unless
+      // the query has a group set which drops some of them: one that an
+      // ungrouped aggregate reads (#3161).
       exp = caseGroup(
-        this.parent.groupSet > 0
+        this.parent.groupSet > 0 ||
+          this.parent.root().computeOnlyGroups.length > 0
           ? this.parent.childGroups.concat(this.additionalGroupSets)
           : [],
         exp

@@ -1019,9 +1019,8 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
-// The same, through two nests' where:s, and with a nest's having: and limit:.
-// (An exclude() of the parent's dimension is left out: on main it gives the
-// largest parent's value, not the total over parents.)
+// The same, through two nests' where:s, for an exclude() of the parent's
+// dimension (#3161), and with a nest's having: and limit:.
 test.when(testDatabase.dialect.supportsNesting)(
   'nested where:s filter what all() and exclude() read, with having: and limit:',
   async () => {
@@ -1034,6 +1033,7 @@ test.when(testDatabase.dialect.supportsNesting)(
         c is count()
         a is all(count())
         x is exclude(count(), fac_type)
+        xs is exclude(count(), state)
       having: c > 1
       order_by: c desc, fac_type
       limit: 3`;
@@ -1066,15 +1066,59 @@ test.when(testDatabase.dialect.supportsNesting)(
             c is count()
             a is all(count(), state)
             x is exclude(count(), fac_type)
+            xs is exclude(count(), state)
         } -> {
           where: state = '${state}' and c > 1
-          select: fac_type, c, a, x
+          select: fac_type, c, a, x, xs
           order_by: c desc, fac_type
           limit: 3
         }`
       );
       const [row] = (nested.data as {o: {i: unknown}[]}[]).slice(i);
       expect(rows(row.o[0].i)).toEqual(rows(query.data));
+    }
+  }
+);
+
+// exclude() of an outer dimension in a nest is over every value of it, with
+// no ungrouped aggregate at the outer level (#3161).
+test.when(testDatabase.dialect.supportsNesting)(
+  'exclude() of an outer dimension in a nest',
+  async () => {
+    const tm = wrapTestModel(testDatabase, '');
+    const source = "db.table('malloytest.airports')";
+    const nested = await runQuery(
+      tm.model,
+      `run: ${source} -> {
+        where: state = 'AK' or state = 'AL'
+        group_by: state
+        nest: n is {
+          group_by: fac_type
+          aggregate: c is count(), x is exclude(count(), state)
+          order_by: fac_type
+        }
+        order_by: state
+      }`
+    );
+    const query = await runQuery(
+      tm.model,
+      `run: ${source} -> {
+        where: state = 'AK' or state = 'AL'
+        group_by: fac_type
+        aggregate: x is count()
+        order_by: fac_type
+      }`
+    );
+    const total = new Map(
+      (query.data as {fac_type: string; x: number}[]).map(r => [
+        r.fac_type,
+        Number(r.x),
+      ])
+    );
+    for (const row of nested.data as {n: {fac_type: string; x: number}[]}[]) {
+      for (const n of row.n) {
+        expect(Number(n.x)).toEqual(total.get(n.fac_type));
+      }
     }
   }
 );
