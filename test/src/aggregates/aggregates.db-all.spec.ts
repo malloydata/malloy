@@ -1373,30 +1373,12 @@ describe('a having: that reads all() or exclude()', () => {
   const rowsOf = async (query: string) =>
     (await runQuery(emptyModel.model, query)).data as Row[];
 
-  it('keeps the rows whose share of all() passes', async () => {
+  it('applies limit: after the having:, with a plain condition', async () => {
     const expected = await rowsOf(`run: ${source} -> {
       group_by: state
       aggregate: c is count(), a is all(count())
     } -> {
-      where: c / a > 0.03 and c < 1000
-      select: state, c
-      order_by: c desc, state
-    }`);
-    expect(expected.length).toBeGreaterThan(1);
-    await expect(`run: ${source} -> {
-      group_by: state
-      aggregate: c is count()
-      having: count() / all(count()) > 0.03, c < 1000
-      order_by: c desc, state
-    }`).toEqualResult(emptyModel, expected);
-  });
-
-  it('applies limit: after the having:', async () => {
-    const expected = await rowsOf(`run: ${source} -> {
-      group_by: state
-      aggregate: c is count(), a is all(count())
-    } -> {
-      where: c / a < 0.01
+      where: c / a < 0.01 and c > 50
       select: state, c
       order_by: c desc, state
       limit: 3
@@ -1405,7 +1387,7 @@ describe('a having: that reads all() or exclude()', () => {
     await expect(`run: ${source} -> {
       group_by: state
       aggregate: c is count()
-      having: count() / all(count()) < 0.01
+      having: count() / all(count()) < 0.01, c > 50
       order_by: c desc, state
       limit: 3
     }`).toEqualResult(emptyModel, expected);
@@ -1452,7 +1434,7 @@ describe('a having: that reads all() or exclude()', () => {
         nest: n is {
           group_by: state
           aggregate: c is count()
-          having: count() / all(count()) > 0.05
+          having: count() / exclude(count(), state) > 0.05
           order_by: c desc, state
           limit: 2
         }

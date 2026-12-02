@@ -446,13 +446,14 @@ takes two rules:
   group set ungroups them, which is always the case when the top level has an
   ungrouped aggregate of its own: its group set 0 keeps no dimension.
 
-**A `having:` that reads `all()` or `exclude()` is a `QUALIFY`, or runs a stage later.**
-Those are windows, which SQL does not allow in `HAVING`. On a leaf, where the dialect
-has `supportsQualify`, such a condition (`havingReadsUngrouped`) goes in stage 0's
-`QUALIFY` (`root.qualifies`) instead of its `HAVING`. Otherwise it is written as the
-`__delete__N` column a nest with children already uses for its `having:`, and
-`generateSQLHavingLimit` drops the rows it rejects before any `limit:` counts them. The condition carries its `ungroupings` like a field does, so
-`getExpandedSegment` collects them and the group sets they read exist.
+**A `having:` that reads `all()` or `exclude()` goes in `QUALIFY`, or in a later
+stage.** Those are windows, which SQL does not allow in `HAVING`. On a result with no
+nests (`childGroups` of one) and a dialect with `supportsQualify`, such a condition
+(`havingReadsUngrouped`) goes in stage 0's `QUALIFY` (`root.qualifies`). Otherwise it
+is the `__delete__N` column a result with nests already uses for its `having:`, and
+`generateSQLHavingLimit` drops the rows it rejects before a `limit:` counts them. A
+`FilterCondition` carries its `ungroupings` as a field does, and `getExpandedSegment`
+collects them, so the group sets they read exist.
 
 **One group set, no fan-out.** When the only nests are single-stage grain-preserving
 projections — no `reduce` nest, ungrouping, or total, so `maxGroupSet === 0` — there is

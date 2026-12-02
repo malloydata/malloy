@@ -336,11 +336,9 @@ type FilterKind = 'where' | 'dimensionHaving' | 'having';
 
 /**
  * Does a `having:` of this result read `all()` or `exclude()`? Those compile
- * to window functions, which SQL does not allow in `HAVING`, so the condition
- * is computed as a column and the rows it rejects are removed in a later stage.
+ * to window functions, which SQL does not allow in `HAVING`.
  */
 function havingReadsUngrouped(resultSet: FieldInstanceResult): boolean {
-  if (isRawSegment(resultSet.firstSegment)) return false;
   return (resultSet.firstSegment.filterList ?? []).some(
     cond =>
       filterKind(cond) === 'having' &&
@@ -1983,17 +1981,16 @@ export class QueryQuery extends QueryField {
     //  children.
     const having = this.generateSQLFilters(resultSet, 'having');
     if (!having.empty()) {
-      // if we have no children, the having can run at the root level. One
-      // which reads a window function (all() or exclude()) can't be in
-      // HAVING; it goes in QUALIFY where the dialect has one, and otherwise
-      // in a later stage (the else below).
-      const readsWindow = havingReadsUngrouped(resultSet);
+      // if we have no children, the having can run at the root level: in
+      // HAVING, or in QUALIFY when it reads all() or exclude(). A dialect
+      // with no QUALIFY computes it as a column, like a result with children.
+      const readsUngrouped = havingReadsUngrouped(resultSet);
       if (
         resultSet.childGroups.length === 1 &&
-        (!readsWindow || this.parent.dialect.supportsQualify)
+        (!readsUngrouped || this.parent.dialect.supportsQualify)
       ) {
         const root = resultSet.root();
-        (readsWindow ? root.qualifies : root.havings).add(
+        (readsUngrouped ? root.qualifies : root.havings).add(
           `(group_set<>${resultSet.groupSet} OR (group_set=${
             resultSet.groupSet
           } AND (${having.sql()})))`
@@ -2212,13 +2209,12 @@ export class QueryQuery extends QueryField {
         }
       }
     }
-    // A leaf whose having: was computed as a column (it reads a window
-    // function and the dialect has no QUALIFY) drops its rejected rows with
-    // the leaf limits.
-    let hasLeafHavings = false;
+    // A result with no children whose having: is a column drops the rows it
+    // rejects with the leaf limits.
+    let hasLeafDeleteColumns = false;
     for (const result of resultsWithHavingOrLimit) {
       if (result.hasHaving && result.childGroups.length === 1) {
-        hasLeafHavings = true;
+        hasLeafDeleteColumns = true;
         limitSimpleFilters.push(
           `(GROUP_SET = ${result.groupSet} AND __delete__${result.groupSet} = 1)`
         );
@@ -2239,7 +2235,7 @@ export class QueryQuery extends QueryField {
       if (limitSimpleFilters.length > 0) {
         simpleLimits = ` NOT (${limitSimpleFilters.join('\n OR ')})`;
       }
-      if ((hasAnyLimits || hasLeafHavings) && !hasResultsWithChildren) {
+      if ((hasAnyLimits || hasLeafDeleteColumns) && !hasResultsWithChildren) {
         lastStageName = stageWriter.addStage(
           `SELECT * FROM ${lastStageName}\n WHERE ${simpleLimits}\n`
         );
