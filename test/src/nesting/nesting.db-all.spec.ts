@@ -238,7 +238,7 @@ describe('limits', () => {
         nest: n is {
           group_by: state, r is {s is state, b is births}
           aggregate: c is count()
-          order_by: c desc
+          order_by: c desc, state
           limit: 2
         }
       }
