@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import type {QueryRunStats} from './model/malloy_types';
 import type {QueryMetadata} from './query_metadata';
 
 export interface RunSQLOptions {
@@ -14,6 +15,16 @@ export interface RunSQLOptions {
    * connector according to its capabilities. See {@link QueryMetadata}.
    */
   queryMetadata?: QueryMetadata;
+  /**
+   * Called once by a streaming read (`runSQLStream`) with what the database
+   * reported about the query, such as the bytes it scanned, before the
+   * stream ends: a caller iterating the stream has it once its loop
+   * finishes. It may come before the caller has read every row. Not called
+   * when the stream fails or is aborted, nor by a connection that reports
+   * nothing. `runSQL` returns the same in its result's `runStats` and does
+   * not call it.
+   */
+  onRunStats?: (stats: QueryRunStats) => void;
 }
 
 export type QueryOptionsReader = RunSQLOptions | (() => RunSQLOptions);

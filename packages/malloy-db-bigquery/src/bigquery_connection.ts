@@ -431,6 +431,22 @@ function delay(ms: number, abortSignal?: AbortSignal): Promise<void> {
  * that returns sooner than requested does not spin the loop. `now` and `wait`
  * are injectable for testing.
  */
+/**
+ * A finished query job's stats as Malloy reports them: the bytes it
+ * processed, which `runSQL` reads off the same job's results.
+ */
+export function jobRunStats(metadata: {
+  statistics?: {
+    totalBytesProcessed?: string | number;
+    query?: {totalBytesProcessed?: string | number};
+  };
+}): QueryRunStats {
+  const bytes =
+    metadata.statistics?.query?.totalBytesProcessed ??
+    metadata.statistics?.totalBytesProcessed;
+  return {queryCostBytes: bytes !== undefined ? Number(bytes) : undefined};
+}
+
 export async function getQueryResultsUntilComplete(
   job: Pick<Job, 'getQueryResults' | 'cancel'>,
   getQueryResultsOptions: QueryResultsOptions,
@@ -1196,7 +1212,7 @@ export class BigQueryConnection
 
   public runSQLStream(
     sqlCommand: string,
-    {rowLimit, abortSignal, queryMetadata}: RunSQLOptions = {}
+    {rowLimit, abortSignal, queryMetadata, onRunStats}: RunSQLOptions = {}
   ): AsyncIterableIterator<QueryRecord> {
     const labels = toBigQueryLabels(this.queryMetadataBag(queryMetadata));
     const streamBigQuery = (
@@ -1219,11 +1235,39 @@ export class BigQueryConnection
         }
       }
       const query = this.prependSetupSQL(sqlCommand);
+      if (!onRunStats) {
+        this.bigQuery
+          .createQueryStream(labels ? {query, labels} : query)
+          .on('error', onError)
+          .on('data', handleData)
+          .on('end', onEnd);
+        return;
+      }
+      // The caller wants the query's stats, which only its job holds, so
+      // the job is created here rather than inside createQueryStream, and
+      // read once its rows have streamed. A failed read leaves the stats
+      // unreported; the rows already streamed stand.
       this.bigQuery
-        .createQueryStream(labels ? {query, labels} : query)
-        .on('error', onError)
-        .on('data', handleData)
-        .on('end', onEnd);
+        .createQueryJob(labels ? {query, labels} : {query})
+        .then(([job]) => {
+          job
+            .getQueryResultsStream()
+            .on('error', onError)
+            .on('data', handleData)
+            .on('end', () => {
+              if (abortSignal?.aborted) {
+                onEnd();
+                return;
+              }
+              job.getMetadata().then(
+                ([metadata]) => {
+                  onRunStats(jobRunStats(metadata));
+                  onEnd();
+                },
+                () => onEnd()
+              );
+            });
+        }, onError);
     };
     return toAsyncGenerator<QueryRecord>(streamBigQuery);
   }

@@ -259,6 +259,8 @@ export class PublisherConnection
       for (const row of queryData.rows) {
         yield row;
       }
+      // The remote's stats for the query, as its answer carries them.
+      if (queryData.runStats) options.onRunStats?.(queryData.runStats);
     } catch (error: AxiosError | unknown) {
       this.extractAndThrowError(error, 'Failed to execute streaming SQL query');
       return;

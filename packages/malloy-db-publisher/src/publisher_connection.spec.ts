@@ -783,6 +783,52 @@ describe('db:Publisher', () => {
         );
       });
 
+      it('reports the remote run stats by the time the stream ends, and never sends the callback', async () => {
+        const remote: MalloyQueryData = {
+          rows: [{id: 1}],
+          totalRows: 1,
+          runStats: {queryCostBytes: 1234},
+        };
+        mockConnectionsApi.getConnection.mockResolvedValueOnce({
+          data: {
+            attributes: {
+              dialectName: 'bigquery',
+              isPool: false,
+              canPersist: true,
+              canStream: true,
+            },
+          },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: {} as AxiosResponse['config'],
+        });
+        mockConnectionsApi.postQuerydata.mockResolvedValueOnce({
+          data: {data: JSON.stringify(remote)},
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: {} as AxiosResponse['config'],
+        });
+        const connection = await PublisherConnection.create('test-connection', {
+          connectionUri:
+            'http://test.com/api/v0/projects/test-project/connections/test-connection',
+          accessToken: 'test-token',
+        });
+
+        const seen: string[] = [];
+        for await (const row of connection.runSQLStream('SELECT 1', {
+          onRunStats: stats => seen.push(`stats ${stats.queryCostBytes}`),
+        })) {
+          seen.push(`row ${row['id']}`);
+        }
+
+        expect(seen).toEqual(['row 1', 'stats 1234']);
+        expect(mockConnectionsApi.postQuerydata.mock.calls[0][2].options).toBe(
+          '{}'
+        );
+      });
+
       it('should stream SQL query results with options', async () => {
         const mockQueryData: MalloyQueryData = {
           rows: [

@@ -4,6 +4,7 @@
  */
 
 import type {BigQueryOptions} from '@google-cloud/bigquery';
+import {PassThrough} from 'stream';
 import {BigQueryConnection} from './bigquery_connection';
 
 // The callback overload yields (err, rows, nextQuery, apiResponse).
@@ -228,5 +229,77 @@ describe('BigQueryConnection dbmeta', () => {
         dbmeta,
       }).getDigest();
     expect(digest(true)).toBe(digest(false));
+  });
+});
+
+describe('BigQueryConnection.runSQLStream run stats', () => {
+  // A connection whose SDK serves `rows` from a stubbed job, as
+  // createQueryJob -> getQueryResultsStream does, and from a stubbed
+  // createQueryStream for a caller that asks for no stats.
+  function streamingConnection(
+    rows: object[],
+    getMetadata: jest.Mock = jest.fn(async () => [
+      {statistics: {query: {totalBytesProcessed: '1234'}}},
+    ])
+  ) {
+    const conn = new BigQueryConnection('hermetic');
+    const streamOf = () => {
+      const stream = new PassThrough({objectMode: true});
+      for (const row of rows) stream.write(row);
+      stream.end();
+      return stream;
+    };
+    const job = {getQueryResultsStream: jest.fn(streamOf), getMetadata};
+    const createQueryJob = jest.fn(async (_options: unknown) => [job]);
+    const createQueryStream = jest.fn(streamOf);
+    (conn as unknown as {bigQuery: unknown}).bigQuery = {
+      createQueryJob,
+      createQueryStream,
+    };
+    (conn as unknown as {config: object}).config = {};
+    return {conn, createQueryJob, createQueryStream, getMetadata};
+  }
+
+  it('reports the bytes the job processed by the time the stream ends', async () => {
+    const {conn, createQueryJob, createQueryStream} = streamingConnection([
+      {n: 1},
+      {n: 2},
+    ]);
+    const onRunStats = jest.fn();
+    const rows: unknown[] = [];
+    for await (const row of conn.runSQLStream('SELECT 1', {onRunStats})) {
+      rows.push(row);
+    }
+    expect(rows).toEqual([{n: 1}, {n: 2}]);
+    expect(onRunStats.mock.calls).toEqual([[{queryCostBytes: 1234}]]);
+    expect(createQueryJob.mock.calls[0][0]).toEqual({query: 'SELECT 1'});
+    expect(createQueryStream).not.toHaveBeenCalled();
+  });
+
+  it('streams as before, creating no job of its own, when no caller asks for stats', async () => {
+    const {conn, createQueryJob, createQueryStream} = streamingConnection([
+      {n: 1},
+    ]);
+    const rows: unknown[] = [];
+    for await (const row of conn.runSQLStream('SELECT 1')) rows.push(row);
+    expect(rows).toEqual([{n: 1}]);
+    expect(createQueryStream).toHaveBeenCalledWith('SELECT 1');
+    expect(createQueryJob).not.toHaveBeenCalled();
+  });
+
+  it('keeps the rows and reports nothing when the job cannot be read', async () => {
+    const {conn} = streamingConnection(
+      [{n: 1}],
+      jest.fn(async () => {
+        throw new Error('jobs.get failed');
+      })
+    );
+    const onRunStats = jest.fn();
+    const rows: unknown[] = [];
+    for await (const row of conn.runSQLStream('SELECT 1', {onRunStats})) {
+      rows.push(row);
+    }
+    expect(rows).toEqual([{n: 1}]);
+    expect(onRunStats).not.toHaveBeenCalled();
   });
 });
