@@ -1018,3 +1018,63 @@ test.when(testDatabase.dialect.supportsNesting)(
     expect(rows(row.o[0].i)).toEqual(rows(query.data));
   }
 );
+
+// The same, through two nests' where:s, and with a nest's having: and limit:.
+// (An exclude() of the parent's dimension is left out: on main it gives the
+// largest parent's value, not the total over parents.)
+test.when(testDatabase.dialect.supportsNesting)(
+  'nested where:s filter what all() and exclude() read, with having: and limit:',
+  async () => {
+    const tm = wrapTestModel(testDatabase, '');
+    const source = "db.table('malloytest.airports')";
+    const states = "state = 'AK' or state = 'AL'";
+    const stage = `
+      group_by: fac_type
+      aggregate:
+        c is count()
+        a is all(count())
+        x is exclude(count(), fac_type)
+      having: c > 1
+      order_by: c desc, fac_type
+      limit: 3`;
+    const nested = await runQuery(
+      tm.model,
+      `run: ${source} -> {
+        where: ${states}
+        group_by: state
+        nest: o is {
+          where: elevation > 100
+          group_by: one is 1
+          nest: i is { where: fac_type != 'HELIPORT'; ${stage} }
+        }
+        order_by: state
+      }`
+    );
+    const rows = (d: unknown) =>
+      JSON.stringify(d, (_k, v) => (typeof v === 'bigint' ? Number(v) : v));
+    // Each state's nest is that state's rows of the query with both where:s.
+    // The query's own having: and limit: would apply across states, so they
+    // are applied per state in a second stage.
+    const both = `(${states}) and elevation > 100 and fac_type != 'HELIPORT'`;
+    for (const [i, state] of ['AK', 'AL'].entries()) {
+      const query = await runQuery(
+        tm.model,
+        `run: ${source} -> {
+          where: ${both}
+          group_by: state, fac_type
+          aggregate:
+            c is count()
+            a is all(count(), state)
+            x is exclude(count(), fac_type)
+        } -> {
+          where: state = '${state}' and c > 1
+          select: fac_type, c, a, x
+          order_by: c desc, fac_type
+          limit: 3
+        }`
+      );
+      const [row] = (nested.data as {o: {i: unknown}[]}[]).slice(i);
+      expect(rows(row.o[0].i)).toEqual(rows(query.data));
+    }
+  }
+);

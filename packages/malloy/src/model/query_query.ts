@@ -556,20 +556,6 @@ export class QueryQuery extends QueryField {
             groupSet: -1,
           });
         }
-      }
-
-      destResult.resultUsesUngrouped = true;
-
-      if (ungrouping.refFields && ungrouping.refFields.length > 0) {
-        const refType = ungrouping.exclude ? 'exclude' : 'all';
-        const key = groupingKey(refType, ungrouping.refFields);
-        if (destResult.ungroupedSets.get(key) === undefined) {
-          destResult.ungroupedSets.set(key, {
-            type: refType,
-            fields: ungrouping.refFields,
-            groupSet: -1,
-          });
-        }
       } else if (
         destResult.parent !== undefined &&
         (destResult.firstSegment.filterList ?? []).some(f =>
