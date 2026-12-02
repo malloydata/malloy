@@ -11,11 +11,11 @@ import '../util/db-jest-matchers';
 afterAll(() => testDatabase.shutdown());
 
 /*
- * A nest of more than one stage can run its later stages as a query of its
- * first stage's rows (`runsAsTailQuery`), which is how it runs on a dialect
- * that cannot run them in place. DuckDB runs both ways, so each query here
- * is run both ways and the results must be the same.
- * `##! experimental.nest_tail_queries` forces the tail query.
+ * A nest of more than one stage runs its later stages as a query of its first
+ * stage's rows (`runsAsTailQuery`) on a dialect without
+ * `supportsPipelinesInViews`. DuckDB runs them in place, and runs tail queries
+ * with that flag off, so each query here runs both ways and the results must
+ * be the same.
  */
 const model = `
   source: flights is db.table('malloytest.flights') extend {
@@ -46,13 +46,16 @@ function rows(data: unknown): string {
 
 async function bothWays(query: string) {
   const inPlace = await runQuery(testModel.model, query);
-  const tailed = await runQuery(
-    testModel.model,
-    `##! experimental.nest_tail_queries\n${query}`
-  );
-  // It does run as a tail query.
-  expect(tailed.sql).toContain('__tail');
-  expect(rows(tailed.data)).toEqual(rows(inPlace.data));
+  const dialect = testDatabase.dialect;
+  dialect.supportsPipelinesInViews = false;
+  try {
+    const tailed = await runQuery(testModel.model, query);
+    // It does run as a tail query.
+    expect(tailed.sql).toContain('__tail');
+    expect(rows(tailed.data)).toEqual(rows(inPlace.data));
+  } finally {
+    dialect.supportsPipelinesInViews = true;
+  }
 }
 
 describe('a nest run per row of its query', () => {
@@ -549,27 +552,6 @@ describe('what a later stage can say', () => {
         limit: 4
       }
     `));
-});
-
-// The experiment leaves in place a nest a tail query can't run: a select:
-// stage with calculate:, which the dialects that run tail queries refuse.
-test('the experiment leaves a select: stage with calculate: in place', async () => {
-  const query = `
-    run: db.table('malloytest.airports') -> {
-      where: state = 'AK' or state = 'AL'
-      group_by: state
-      nest: n is { group_by: county; aggregate: cc is count() }
-        -> { select: county, cc; calculate: r is row_number(); order_by: cc desc, county }
-        -> { aggregate: m is r.max() }
-      order_by: state
-    }`;
-  const inPlace = await runQuery(testModel.model, query);
-  const flagged = await runQuery(
-    testModel.model,
-    `##! experimental.nest_tail_queries\n${query}`
-  );
-  expect(flagged.sql).not.toContain('__tail');
-  expect(rows(flagged.data)).toEqual(rows(inPlace.data));
 });
 
 describe('a last stage of only aggregates is one record', () => {

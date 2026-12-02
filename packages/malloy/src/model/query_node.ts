@@ -802,7 +802,6 @@ export class QueryStruct {
       pipeline,
       annotations,
       location: turtleDef.location,
-      ...(turtleDef.forceTailQuery && {forceTailQuery: true}),
     };
     return flatTurtleDef;
   }

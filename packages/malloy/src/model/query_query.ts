@@ -3462,7 +3462,6 @@ export class QueryQuery extends QueryField {
                 {...query, extendSource: undefined, filterList: havings},
                 ...after,
               ],
-              ...(fi.turtleDef.forceTailQuery && {forceTailQuery: true}),
             },
           ],
           outputStruct: {

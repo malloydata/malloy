@@ -17,7 +17,6 @@ import {
   type SourceDef,
 } from '../../../model/malloy_types';
 import {ErrorFactory} from '../error-factory';
-import {forceTailQueries} from './tail-queries';
 import {MalloyElement} from '../types/malloy-element';
 import type {QueryComp} from '../types/query-comp';
 
@@ -31,16 +30,8 @@ export abstract class QueryBase extends MalloyElement {
     const ret: PipeSegment[] = [];
     let stageInput = inputSource;
 
-    // Only the named flag: a bare `##! experimental` leaves the SQL of
-    // queries which already run as it was.
-    const forceTail =
-      this.translator()
-        ?.getCompilerFlags()
-        .tag('experimental')
-        ?.has('nest_tail_queries') ?? false;
     for (const segment of pipeline) {
-      const expanded = getExpandedSegment(segment, stageInput);
-      const newSegment = forceTail ? forceTailQueries(expanded) : expanded;
+      const newSegment = getExpandedSegment(segment, stageInput);
       ret.push(newSegment);
       // Get the output struct for the next stage
       stageInput = newSegment.outputStruct || ErrorFactory.structDef;

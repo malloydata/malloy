@@ -477,10 +477,9 @@ without a seed, a `limit:` cutting a tie in an earlier stage) still gives a nest
 can disagree with its parent row, or an extra row with no parent, on Presto, Snowflake
 and MySQL (Databricks fixes its seeds per query); this is a documented limit. A later
 stage's `where:` goes on the tail query, not on its nest: a nest's `where:` does not
-filter what its `all()` and `exclude()` read. `##! experimental.nest_tail_queries`
-(`TurtleDef.forceTailQuery`) forces tail queries where in place would run;
-`test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` checks them against in place
-on DuckDB.
+filter what its `all()` and `exclude()` read.
+`test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` runs each query in place and
+with DuckDB's `supportsPipelinesInViews` off, and compares the results.
 
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is

@@ -101,7 +101,7 @@ export function nestStrategy(
  * A stage with `calculate:`: a `select:` stage like that can't run in a tail
  * query (see `nestStrategy`).
  */
-export function hasCalculate(segment: PipeSegment): boolean {
+function hasCalculate(segment: PipeSegment): boolean {
   return (
     isQuerySegment(segment) &&
     segment.queryFields.some(
@@ -120,6 +120,6 @@ export function runsAsTailQuery(turtle: TurtleDef, dialect: Dialect): boolean {
   return (
     turtle.pipeline.length > 1 &&
     first.type === 'reduce' &&
-    (turtle.forceTailQuery === true || !dialect.supportsPipelinesInViews)
+    !dialect.supportsPipelinesInViews
   );
 }
