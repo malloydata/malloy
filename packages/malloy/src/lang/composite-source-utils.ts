@@ -400,6 +400,11 @@ export function getExpandedSegment(
     });
 
     updatedSegment = {...segment, queryFields: updatedQueryFields};
+
+    // A `having:` can read all() or exclude() too
+    for (const cond of segment.filterList ?? []) {
+      collectedUngroupings.push(...(cond.ungroupings ?? []));
+    }
   }
 
   // Seed for the walker:

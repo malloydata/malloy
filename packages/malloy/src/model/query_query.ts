@@ -56,6 +56,7 @@ import {
   isIndexSegment,
   isBaseTable,
   expressionIsAnalytic,
+  expressionIsUngroupedAggregate,
   isTemporalType,
   fieldUsageFrom,
 } from './malloy_types';
@@ -332,6 +333,20 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
  * aggregate.
  */
 type FilterKind = 'where' | 'dimensionHaving' | 'having';
+
+/**
+ * Does a `having:` of this result read `all()` or `exclude()`? Those compile
+ * to window functions, which SQL does not allow in `HAVING`, so the condition
+ * is computed as a column and the rows it rejects are removed in a later stage.
+ */
+function havingReadsUngrouped(resultSet: FieldInstanceResult): boolean {
+  if (isRawSegment(resultSet.firstSegment)) return false;
+  return (resultSet.firstSegment.filterList ?? []).some(
+    cond =>
+      filterKind(cond) === 'having' &&
+      expressionIsUngroupedAggregate(cond.expressionType)
+  );
+}
 
 function filterKind(cond: FilterCondition): FilterKind | undefined {
   if (expressionIsCalculation(cond.expressionType)) return 'having';
@@ -1968,8 +1983,12 @@ export class QueryQuery extends QueryField {
     //  children.
     const having = this.generateSQLFilters(resultSet, 'having');
     if (!having.empty()) {
-      // if we have no children, the having can run at the root level
-      if (resultSet.childGroups.length === 1) {
+      // if we have no children, the having can run at the root level, unless
+      // it reads a window function (all() or exclude()), which HAVING can't
+      if (
+        resultSet.childGroups.length === 1 &&
+        !havingReadsUngrouped(resultSet)
+      ) {
         resultSet
           .root()
           .havings.add(
@@ -2191,6 +2210,17 @@ export class QueryQuery extends QueryField {
         }
       }
     }
+    // A leaf whose having: was computed as a column (it reads a window
+    // function) drops its rejected rows with the leaf limits.
+    let hasLeafHavings = false;
+    for (const result of resultsWithHavingOrLimit) {
+      if (result.hasHaving && result.childGroups.length === 1) {
+        hasLeafHavings = true;
+        limitSimpleFilters.push(
+          `(GROUP_SET = ${result.groupSet} AND __delete__${result.groupSet} = 1)`
+        );
+      }
+    }
     // generate over_limit flag
     if (resultsWithHavingOrLimit.length > 0) {
       if (limitExpressions.length > 0) {
@@ -2206,7 +2236,7 @@ export class QueryQuery extends QueryField {
       if (limitSimpleFilters.length > 0) {
         simpleLimits = ` NOT (${limitSimpleFilters.join('\n OR ')})`;
       }
-      if (hasAnyLimits && !hasResultsWithChildren) {
+      if ((hasAnyLimits || hasLeafHavings) && !hasResultsWithChildren) {
         lastStageName = stageWriter.addStage(
           `SELECT * FROM ${lastStageName}\n WHERE ${simpleLimits}\n`
         );

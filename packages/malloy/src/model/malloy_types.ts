@@ -166,6 +166,8 @@ export interface FilterCondition extends ExprE {
   code: string;
   expressionType: ExpressionType;
   refSummary?: RefSummary;
+  // The all() and exclude() this condition reads (only a `having:` can)
+  ungroupings?: AggregateUngrouping[];
   // Attached to filters which come from a view rather than direct in the query
   // allows the renderer to know which filters should NOT be included in drill queries
   filterView?: string;

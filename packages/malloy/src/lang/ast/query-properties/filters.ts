@@ -98,6 +98,9 @@ export class FilterElement extends MalloyElement {
       stableFilter,
       isSourceFilter: false,
     };
+    if (exprVal.ungroupings !== undefined) {
+      exprCond.ungroupings = exprVal.ungroupings;
+    }
     return exprCond;
   }
 
