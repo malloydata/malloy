@@ -504,6 +504,26 @@ describe('a tail query gives what in place gives', () => {
       }
     `));
 
+    // A having: on a dimension keeps or drops the stage's rows and changes
+    // no aggregate, all() included.
+    test('a having: on a dimension in a later stage', () =>
+      bothWays(`
+        run: db.table('malloytest.airports') -> {
+          where: state = 'AK' or state = 'AL'
+          group_by: state
+          nest: n is {
+            group_by: county, fac_type
+            aggregate: cc is count()
+          } -> {
+            group_by: fac_type
+            aggregate: t is cc.sum(), a is all(cc.sum())
+            having: fac_type != 'AIRPORT'
+            order_by: fac_type
+          }
+          order_by: state
+        }
+      `));
+
     // The tail query's internal names (its keys, the nest it adds, the row
     // number of a select: stage) are none of the names the stages define.
     test('a select: field named like the row number', () =>

@@ -3455,9 +3455,8 @@ export class QueryQuery extends QueryField {
   /**
    * `{ group_by: keys; nest: tailName is stage -> …laterStages }`, the tail
    * query over the rows of the stage before `stage`. `stage`'s `extend:` and
-   * `where:` belong to its source, which is those rows: they go on the tail
-   * query, not on the nest in it, where a `where:` would not filter the rows
-   * `all()` and `exclude()` read.
+   * `where:` belong to its source, which is those rows, so they go on the tail
+   * query; its `having:`s, a `having:` on a dimension included, stay with it.
    */
   private tailQuerySegment(
     stage: QuerySegment,
@@ -3467,11 +3466,11 @@ export class QueryQuery extends QueryField {
     tailName: string,
     tailType: FieldDef
   ): QuerySegment {
-    const where = (stage.filterList ?? []).filter(c =>
-      expressionIsScalar(c.expressionType)
+    const where = (stage.filterList ?? []).filter(
+      c => filterKind(c) === 'where'
     );
     const having = (stage.filterList ?? []).filter(
-      c => !expressionIsScalar(c.expressionType)
+      c => filterKind(c) !== 'where'
     );
     return {
       type: 'reduce',
