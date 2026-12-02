@@ -79,8 +79,9 @@ export class FieldInstanceField implements FieldInstance {
   getSQL() {
     let exp = this.generateExpression(); // Changed from this.f.generateExpression(this.parent)
     if (isScalarField(this.f)) {
-      // The top level's dimensions are on every row, so need no gate, unless
-      // a group set an ungrouped aggregate reads drops this one.
+      // A top-level dimension is on every row and needs no gate, except when
+      // a compute-only group set ungroups it: on that group set's rows it
+      // must be NULL.
       const root = this.parent.root();
       exp = caseGroup(
         this.parent.groupSet > 0 ||
@@ -383,6 +384,14 @@ export class FieldInstanceResult implements FieldInstance {
       }
     }
     return ret;
+  }
+
+  /** The compute-only group sets of this result and of every nest in it. */
+  ungroupedGroupSets(): number[] {
+    return [
+      ...[...this.ungroupedSets.values()].map(u => u.groupSet),
+      ...this.structs().flatMap(s => s.ungroupedGroupSets()),
+    ];
   }
 
   structs(): FieldInstanceResult[] {

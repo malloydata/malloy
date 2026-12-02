@@ -424,25 +424,27 @@ numbers — a `reduce` nest recurses and gets its own group_set; a `project` nes
 the enclosing group_set (it's grain-preserving, one element per in-scope row).
 
 **Ungrouped aggregates read compute-only group sets.** `all()` and `exclude()` are
-windows (`MAX(CASE WHEN group_set=K …) OVER (PARTITION BY …)`) over rows of other
-group sets: an `all(x)` in a nest reads its parent's, and `all(x, f)`, `exclude()`, and
-an `all(x)` in a nest with a `where:` read *compute-only* group sets of their own
-(`ungroupedSets`, `computeOnlyGroups`) that no result keeps. Those rows have to stand
-for exactly the rows the aggregate means, which takes two rules:
+windows (`MAX(CASE WHEN group_set=K …) OVER (PARTITION BY …)`) over the rows of one
+group set. A field-less `all(x)` reads its parent's (at the top level, group set 0);
+`all(x, f)`, `exclude()`, and a field-less `all(x)` in a nest with a `where:` read
+*compute-only* group sets of their own (`ungroupedSets`, `computeOnlyGroups`), which no
+result keeps. Those rows have to stand for exactly the rows the aggregate means, which
+takes two rules:
 
 - **A filter reaches them.** A nest's `where:` filters its own group sets
   (`childGroups`) and the compute-only group sets of the nest and of every nest in it
-  (`generateSQLWhereChildren`). A `having:` condition on a dimension is a scalar too,
-  but it reads output fields (`outputField`) and keeps or drops result rows: it
-  filters `childGroups` only, so it changes no ungrouped aggregate. `isSourceWhere`
+  (`generateSQLWhereChildren`, `ungroupedGroupSets`). A `having:` on a dimension is a
+  scalar too, but reads output fields (`outputField`) and keeps or drops result rows:
+  it filters `childGroups` only, in a nest and at the top level
+  (`generateSQLWhereTurtled`), so it changes no ungrouped aggregate. `filterKind`
   tells the two apart.
 - **A dimension is gated by the group sets that keep it.** A dimension is `CASE WHEN
   group_set IN (childGroups, additionalGroupSets) …`; `additionalGroupSets` are the
   compute-only group sets whose partitions include it (`assignFieldsToGroups`,
   `getUngroupPartitions`), so a group set that ungroups it has NULL there and its rows
-  are not split by it. That holds for the top level's dimensions too, which are left
-  ungated only when every compute-only group set keeps them. An `all()` ungroups its
-  own level's fields only; an outer field with the same name stays a partition.
+  are not split by it. The top level's dimensions are gated too when a compute-only
+  group set ungroups them, which is always the case when the top level has an
+  ungrouped aggregate of its own: its group set 0 keeps no dimension.
 
 **One group set, no fan-out.** When the only nests are single-stage grain-preserving
 projections — no `reduce` nest, ungrouping, or total, so `maxGroupSet === 0` — there is

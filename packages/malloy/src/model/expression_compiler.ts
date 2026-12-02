@@ -991,8 +991,9 @@ export function generateUngroupedFragment(
     }
     totalGroupSet = ungroupSet.groupSet;
   } else {
-    // A nest with a `where:` has its own group set for `all(x)`; see
-    // QueryQuery's ungrouping registration.
+    // A field-less all() in a nest with a `where:` has a group set of its
+    // own (QueryQuery.dependenciesFromFieldUsage); otherwise it reads the
+    // parent's.
     ungroupSet = resultSet.ungroupedSets.get(groupingKey('all', []));
     totalGroupSet =
       ungroupSet?.groupSet ??

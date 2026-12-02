@@ -1194,17 +1194,20 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
-// Ungrouped aggregates in a nest: a nest gives what its stage gives as a
-// query with the nest's where: added. A having: keeps or drops result rows,
-// and changes no aggregate.
+// Each test compares a nest, or a query with a having:, with the same
+// aggregates computed by a plain query: a nest's where: filters what its
+// all() and exclude() read, and a having: keeps or drops result rows and
+// changes no aggregate.
 describe('ungrouped aggregates in a nest', () => {
   const source = "db.table('malloytest.airports')";
-  const run = (query: string) => runQuery(emptyModel.model, query);
-  const rows = (d: unknown) =>
-    JSON.stringify(d, (_k, v) => (typeof v === 'bigint' ? Number(v) : v));
-  const nests = testDatabase.dialect.supportsNesting;
+  type Row = Record<string, unknown>;
+  const rowsOf = async (query: string) =>
+    (await runQuery(emptyModel.model, query)).data as Row[];
+  // The rows of `rows` whose `key` is `value`, without `key`.
+  const rowsWhere = (rows: Row[], key: string, value: unknown) =>
+    rows.filter(r => r[key] === value).map(({[key]: _, ...rest}) => rest);
 
-  test.when(nests)(
+  test.when(testDatabase.dialect.supportsNesting)(
     "a nest's where: filters what its all() and exclude() read",
     async () => {
       const stage = `
@@ -1215,7 +1218,10 @@ describe('ungrouped aggregates in a nest', () => {
           f is all(count(), fac_type)
           x is exclude(count(), fac_type)
         order_by: fac_type`;
-      const nested = await run(`run: ${source} -> {
+      const expected = await rowsOf(
+        `run: ${source} -> { where: state = 'AK' and elevation > 100; ${stage} }`
+      );
+      await expect(`run: ${source} -> {
         where: state = 'AK'
         group_by: state
         nest: n is { where: elevation > 100; ${stage} }
@@ -1224,21 +1230,34 @@ describe('ungrouped aggregates in a nest', () => {
           group_by: one is 1
           nest: i is { ${stage} }
         }
-      }`);
-      const query = await run(
-        `run: ${source} -> { where: state = 'AK' and elevation > 100; ${stage} }`
-      );
-      const [row] = nested.data as {n: unknown; o: {i: unknown}[]}[];
-      expect(rows(row.n)).toEqual(rows(query.data));
-      expect(rows(row.o[0].i)).toEqual(rows(query.data));
+      }`).toEqualResult(emptyModel, [
+        {state: 'AK', n: expected, o: [{one: 1, i: expected}]},
+      ]);
     }
   );
 
-  test.when(nests)(
-    "two nests' where:s, an exclude() of an outer dimension, having: and limit:",
+  test.when(testDatabase.dialect.supportsNesting)(
+    'the where:s of a nest and of the nest inside it both filter what all() and exclude() read, with having: and limit:',
     async () => {
       const states = "state = 'AK' or state = 'AL'";
-      const nested = await run(`run: ${source} -> {
+      // The query's having: and limit: would apply across states, so they
+      // are applied per state, in a second stage.
+      const expected = async (state: string) =>
+        rowsOf(`run: ${source} -> {
+          where: (${states}) and elevation > 100 and fac_type != 'HELIPORT'
+          group_by: state, fac_type
+          aggregate:
+            c is count()
+            a is all(count(), state)
+            x is exclude(count(), fac_type)
+            xs is exclude(count(), state)
+        } -> {
+          where: state = '${state}' and c > 1
+          select: fac_type, c, a, x, xs
+          order_by: c desc, fac_type
+          limit: 3
+        }`);
+      await expect(`run: ${source} -> {
         where: ${states}
         group_by: state
         nest: o is {
@@ -1258,34 +1277,23 @@ describe('ungrouped aggregates in a nest', () => {
           }
         }
         order_by: state
-      }`);
-      // The query's having: and limit: would apply across states, so they are
-      // applied per state, in a second stage.
-      for (const [i, state] of ['AK', 'AL'].entries()) {
-        const query = await run(`run: ${source} -> {
-          where: (${states}) and elevation > 100 and fac_type != 'HELIPORT'
-          group_by: state, fac_type
-          aggregate:
-            c is count()
-            a is all(count(), state)
-            x is exclude(count(), fac_type)
-            xs is exclude(count(), state)
-        } -> {
-          where: state = '${state}' and c > 1
-          select: fac_type, c, a, x, xs
-          order_by: c desc, fac_type
-          limit: 3
-        }`);
-        const row = (nested.data as {o: {i: unknown}[]}[])[i];
-        expect(rows(row.o[0].i)).toEqual(rows(query.data));
-      }
+      }`).toEqualResult(emptyModel, [
+        {state: 'AK', o: [{one: 1, i: await expected('AK')}]},
+        {state: 'AL', o: [{one: 1, i: await expected('AL')}]},
+      ]);
     }
   );
 
-  test.when(nests)(
+  test.when(testDatabase.dialect.supportsNesting)(
     'exclude() of an outer dimension is over every value of it',
     async () => {
-      const nested = await run(`run: ${source} -> {
+      const rows = await rowsOf(`run: ${source} -> {
+        where: state = 'AK' or state = 'AL'
+        group_by: state, fac_type
+        aggregate: x is exclude(count(), state)
+        order_by: state, fac_type
+      }`);
+      await expect(`run: ${source} -> {
         where: state = 'AK' or state = 'AL'
         group_by: state
         nest: n is {
@@ -1294,63 +1302,41 @@ describe('ungrouped aggregates in a nest', () => {
           order_by: fac_type
         }
         order_by: state
-      }`);
-      const query = await run(`run: ${source} -> {
-        where: state = 'AK' or state = 'AL'
-        group_by: fac_type
-        aggregate: x is count()
-        order_by: fac_type
-      }`);
-      const total = new Map(
-        (query.data as {fac_type: string; x: unknown}[]).map(r => [
-          r.fac_type,
-          Number(r.x),
-        ])
-      );
-      for (const row of nested.data as {
-        n: {fac_type: string; x: unknown}[];
-      }[]) {
-        for (const n of row.n) {
-          expect(Number(n.x)).toEqual(total.get(n.fac_type));
-        }
-      }
+      }`).toEqualResult(emptyModel, [
+        {state: 'AK', n: rowsWhere(rows, 'state', 'AK')},
+        {state: 'AL', n: rowsWhere(rows, 'state', 'AL')},
+      ]);
     }
   );
 
-  test.when(nests)(
-    "all() keeps an outer dimension named like one of the nest's",
+  test.when(testDatabase.dialect.supportsNesting)(
+    "all() keeps an outer dimension named like one of the nest's fields",
     async () => {
-      const nested = await run(`run: ${source} -> {
+      const rows = await rowsOf(`run: ${source} -> {
+        where: (state = 'AK' or state = 'AL') and elevation > 100
+        group_by: state, fac_type
+        aggregate: a is all(count(), state)
+        order_by: state, fac_type
+      }`);
+      const nested = (state: string) => rows.filter(r => r['state'] === state);
+      await expect(`run: ${source} -> {
         where: state = 'AK' or state = 'AL'
         group_by: state
         nest: n is {
           where: elevation > 100
           group_by: state, fac_type
           aggregate: a is all(count())
+          order_by: fac_type
         }
         order_by: state
-      }`);
-      const query = await run(`run: ${source} -> {
-        where: (state = 'AK' or state = 'AL') and elevation > 100
-        group_by: state
-        aggregate: a is count()
-        order_by: state
-      }`);
-      const total = new Map(
-        (query.data as {state: string; a: unknown}[]).map(r => [
-          r.state,
-          Number(r.a),
-        ])
-      );
-      for (const row of nested.data as {state: string; n: {a: unknown}[]}[]) {
-        for (const n of row.n) {
-          expect(Number(n.a)).toEqual(total.get(row.state));
-        }
-      }
+      }`).toEqualResult(emptyModel, [
+        {state: 'AK', n: nested('AK')},
+        {state: 'AL', n: nested('AL')},
+      ]);
     }
   );
 
-  test.when(nests)(
+  test.when(testDatabase.dialect.supportsNesting)(
     'a having: on a dimension changes no ungrouped aggregate',
     async () => {
       const stage = `
@@ -1361,26 +1347,19 @@ describe('ungrouped aggregates in a nest', () => {
           f is all(count(), cntl_twr)
           x is exclude(count(), fac_type)
         order_by: fac_type, cntl_twr`;
-      const filtered = await run(`run: ${source} -> {
+      const airports = (
+        await rowsOf(`run: ${source} -> { where: state = 'AK'; ${stage} }`)
+      ).filter(r => r['fac_type'] === 'AIRPORT');
+      await expect(`run: ${source} -> {
         where: state = 'AK'
         ${stage}
         having: fac_type = 'AIRPORT'
-      }`);
-      const unfiltered = await run(
-        `run: ${source} -> { where: state = 'AK'; ${stage} }`
-      );
-      const airports = (unfiltered.data as {fac_type: string}[]).filter(
-        r => r.fac_type === 'AIRPORT'
-      );
-      expect(rows(filtered.data)).toEqual(rows(airports));
-      const nested = await run(`run: ${source} -> {
+      }`).toEqualResult(emptyModel, airports);
+      await expect(`run: ${source} -> {
         where: state = 'AK'
         group_by: state
         nest: n is { ${stage}; having: fac_type = 'AIRPORT' }
-      }`);
-      expect(rows((nested.data as {n: unknown}[])[0].n)).toEqual(
-        rows(airports)
-      );
+      }`).toEqualResult(emptyModel, [{state: 'AK', n: airports}]);
     }
   );
 });
