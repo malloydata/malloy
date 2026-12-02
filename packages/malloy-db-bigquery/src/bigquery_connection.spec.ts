@@ -4,7 +4,6 @@
  */
 
 import type {BigQueryOptions} from '@google-cloud/bigquery';
-import {PassThrough} from 'stream';
 import {BigQueryConnection} from './bigquery_connection';
 
 // The callback overload yields (err, rows, nextQuery, apiResponse).
@@ -232,74 +231,148 @@ describe('BigQueryConnection dbmeta', () => {
   });
 });
 
-describe('BigQueryConnection.runSQLStream run stats', () => {
-  // A connection whose SDK serves `rows` from a stubbed job, as
-  // createQueryJob -> getQueryResultsStream does, and from a stubbed
-  // createQueryStream for a caller that asks for no stats.
-  function streamingConnection(
-    rows: object[],
-    getMetadata: jest.Mock = jest.fn(async () => [
-      {statistics: {query: {totalBytesProcessed: '1234'}}},
-    ])
-  ) {
-    const conn = new BigQueryConnection('hermetic');
-    const streamOf = () => {
-      const stream = new PassThrough({objectMode: true});
-      for (const row of rows) stream.write(row);
-      stream.end();
-      return stream;
-    };
-    const job = {getQueryResultsStream: jest.fn(streamOf), getMetadata};
-    const createQueryJob = jest.fn(async (_options: unknown) => [job]);
-    const createQueryStream = jest.fn(streamOf);
-    (conn as unknown as {bigQuery: unknown}).bigQuery = {
-      createQueryJob,
-      createQueryStream,
-    };
-    (conn as unknown as {config: object}).config = {};
-    return {conn, createQueryJob, createQueryStream, getMetadata};
+describe('BigQueryConnection.runSQLStream', () => {
+  // The SDK's page callback: (err, rows, nextQuery, apiResponse).
+  type PageCb = (
+    err: Error | null,
+    rows: object[] | null,
+    nextQuery: object | null,
+    response?: object
+  ) => void;
+  interface Page {
+    rows: object[];
+    response?: object;
+    error?: Error;
   }
 
-  it('reports the bytes the job processed by the time the stream ends', async () => {
-    const {conn, createQueryJob, createQueryStream} = streamingConnection([
+  // A connection whose SDK serves `pages` in order: the first from query(),
+  // the rest from the job's getQueryResults, as the SDK pages a query.
+  function pagedConnection(pages: Page[]) {
+    const conn = new BigQueryConnection('hermetic');
+    let next = 0;
+    const serve = (cb: PageCb) => {
+      const page = pages[next++];
+      if (page.error) {
+        cb(page.error, null, null);
+        return;
+      }
+      const more = next < pages.length;
+      cb(null, page.rows, more ? {job, pageToken: `p${next}`} : null, {
+        ...page.response,
+      });
+    };
+    const job = {
+      getQueryResults: jest.fn((_q: unknown, cb: PageCb) => serve(cb)),
+    };
+    const query = jest.fn((_q: unknown, _o: unknown, cb: PageCb) => serve(cb));
+    (conn as unknown as {bigQuery: unknown}).bigQuery = {query};
+    (conn as unknown as {config: object}).config = {};
+    return {conn, query, job};
+  }
+
+  async function drain(
+    iterator: AsyncIterableIterator<unknown>
+  ): Promise<unknown[]> {
+    const rows: unknown[] = [];
+    for await (const row of iterator) rows.push(row);
+    return rows;
+  }
+
+  it('streams every page and reports the bytes the last response names', async () => {
+    const {conn, query} = pagedConnection([
+      {rows: [{n: 1}], response: {totalBytesProcessed: '1234'}},
+      {rows: [{n: 2}], response: {totalBytesProcessed: '1234'}},
+    ]);
+    const onRunStats = jest.fn();
+    const rows = await drain(conn.runSQLStream('SELECT 1', {onRunStats}));
+    expect(rows).toEqual([{n: 1}, {n: 2}]);
+    expect(onRunStats.mock.calls).toEqual([[{queryCostBytes: 1234}]]);
+    expect(query.mock.calls[0][0]).toEqual({query: 'SELECT 1'});
+    expect(query.mock.calls[0][1]).toEqual({autoPaginate: false});
+  });
+
+  it('keeps polling a page that is still running, and takes the bytes once it completes', async () => {
+    const {conn} = pagedConnection([
+      {rows: [], response: {jobComplete: false}},
+      {rows: [{n: 1}], response: {jobComplete: true, totalBytesProcessed: 7}},
+    ]);
+    const onRunStats = jest.fn();
+    expect(await drain(conn.runSQLStream('SELECT 1', {onRunStats}))).toEqual([
+      {n: 1},
+    ]);
+    expect(onRunStats.mock.calls).toEqual([[{queryCostBytes: 7}]]);
+  });
+
+  it('passes the query metadata as labels', async () => {
+    const {conn, query} = pagedConnection([{rows: [{n: 1}]}]);
+    await drain(conn.runSQLStream('SELECT 1', {queryMetadata: {team: 'core'}}));
+    expect(query.mock.calls[0][0]).toMatchObject({
+      query: 'SELECT 1',
+      labels: {team: 'core'},
+    });
+  });
+
+  it('stops paging at the row limit', async () => {
+    const {conn, job} = pagedConnection([
+      {rows: [{n: 1}, {n: 2}]},
+      {rows: [{n: 3}]},
+    ]);
+    expect(await drain(conn.runSQLStream('SELECT 1', {rowLimit: 2}))).toEqual([
       {n: 1},
       {n: 2},
     ]);
-    const onRunStats = jest.fn();
-    const rows: unknown[] = [];
-    for await (const row of conn.runSQLStream('SELECT 1', {onRunStats})) {
-      rows.push(row);
-    }
-    expect(rows).toEqual([{n: 1}, {n: 2}]);
-    expect(onRunStats.mock.calls).toEqual([[{queryCostBytes: 1234}]]);
-    expect(createQueryJob.mock.calls[0][0]).toEqual({query: 'SELECT 1'});
-    expect(createQueryStream).not.toHaveBeenCalled();
+    expect(job.getQueryResults).not.toHaveBeenCalled();
   });
 
-  it('streams as before, creating no job of its own, when no caller asks for stats', async () => {
-    const {conn, createQueryJob, createQueryStream} = streamingConnection([
-      {n: 1},
+  it('streams as before, and reports nothing, when no caller asks for stats', async () => {
+    const {conn} = pagedConnection([
+      {rows: [{n: 1}], response: {totalBytesProcessed: '1234'}},
     ]);
-    const rows: unknown[] = [];
-    for await (const row of conn.runSQLStream('SELECT 1')) rows.push(row);
-    expect(rows).toEqual([{n: 1}]);
-    expect(createQueryStream).toHaveBeenCalledWith('SELECT 1');
-    expect(createQueryJob).not.toHaveBeenCalled();
+    expect(await drain(conn.runSQLStream('SELECT 1'))).toEqual([{n: 1}]);
   });
 
-  it('keeps the rows and reports nothing when the job cannot be read', async () => {
-    const {conn} = streamingConnection(
-      [{n: 1}],
-      jest.fn(async () => {
-        throw new Error('jobs.get failed');
-      })
-    );
+  it('reports nothing when no response names the bytes', async () => {
+    const {conn} = pagedConnection([{rows: [{n: 1}]}]);
     const onRunStats = jest.fn();
-    const rows: unknown[] = [];
-    for await (const row of conn.runSQLStream('SELECT 1', {onRunStats})) {
-      rows.push(row);
-    }
-    expect(rows).toEqual([{n: 1}]);
+    await drain(conn.runSQLStream('SELECT 1', {onRunStats}));
+    expect(onRunStats).not.toHaveBeenCalled();
+  });
+
+  it('fails the stream with the error a page answers', async () => {
+    const {conn} = pagedConnection([
+      {rows: [{n: 1}]},
+      {rows: [], error: new Error('page failed')},
+    ]);
+    await expect(drain(conn.runSQLStream('SELECT 1'))).rejects.toThrow(
+      'page failed'
+    );
+  });
+
+  it('fails the stream, rather than hanging, when the stats callback throws', async () => {
+    const {conn} = pagedConnection([
+      {rows: [{n: 1}], response: {totalBytesProcessed: '1'}},
+    ]);
+    await expect(
+      drain(
+        conn.runSQLStream('SELECT 1', {
+          onRunStats: () => {
+            throw new Error('callback failed');
+          },
+        })
+      )
+    ).rejects.toThrow('callback failed');
+  });
+
+  it('reports nothing after an abort', async () => {
+    const {conn} = pagedConnection([
+      {rows: [{n: 1}], response: {totalBytesProcessed: '1'}},
+    ]);
+    const abort = new AbortController();
+    abort.abort();
+    const onRunStats = jest.fn();
+    await drain(
+      conn.runSQLStream('SELECT 1', {abortSignal: abort.signal, onRunStats})
+    );
     expect(onRunStats).not.toHaveBeenCalled();
   });
 });

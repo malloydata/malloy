@@ -9,7 +9,9 @@ import type {
   PagedResponse,
   Query,
   QueryResultsOptions,
+  QueryRowsCallback,
   RowMetadata,
+  SimpleQueryRowsCallback,
 } from '@google-cloud/bigquery';
 import {BigQuery as BigQuerySDK} from '@google-cloud/bigquery';
 import type bigquery from '@google-cloud/bigquery/build/src/types';
@@ -431,22 +433,6 @@ function delay(ms: number, abortSignal?: AbortSignal): Promise<void> {
  * that returns sooner than requested does not spin the loop. `now` and `wait`
  * are injectable for testing.
  */
-/**
- * A finished query job's stats as Malloy reports them: the bytes it
- * processed, which `runSQL` reads off the same job's results.
- */
-export function jobRunStats(metadata: {
-  statistics?: {
-    totalBytesProcessed?: string | number;
-    query?: {totalBytesProcessed?: string | number};
-  };
-}): QueryRunStats {
-  const bytes =
-    metadata.statistics?.query?.totalBytesProcessed ??
-    metadata.statistics?.totalBytesProcessed;
-  return {queryCostBytes: bytes !== undefined ? Number(bytes) : undefined};
-}
-
 export async function getQueryResultsUntilComplete(
   job: Pick<Job, 'getQueryResults' | 'cancel'>,
   getQueryResultsOptions: QueryResultsOptions,
@@ -1215,59 +1201,71 @@ export class BigQueryConnection
     {rowLimit, abortSignal, queryMetadata, onRunStats}: RunSQLOptions = {}
   ): AsyncIterableIterator<QueryRecord> {
     const labels = toBigQueryLabels(this.queryMetadataBag(queryMetadata));
+    const query = this.prependSetupSQL(sqlCommand);
     const streamBigQuery = (
       onError: (error: Error) => void,
       onData: (data: QueryRecord) => void,
       onEnd: () => void
     ) => {
       let index = 0;
-      function handleData(
-        this: ResourceStream<RowMetadata>,
-        rowMetadata: RowMetadata
-      ) {
-        onData(rowMetadata);
-        index += 1;
-        if (
-          (rowLimit !== undefined && index >= rowLimit) ||
-          abortSignal?.aborted
-        ) {
-          this.end();
+      let bytesProcessed: string | number | undefined;
+      const fail = (error: unknown) =>
+        onError(error instanceof Error ? error : new Error(String(error)));
+      // Paged as the SDK's own query stream (createQueryStream) pages: the
+      // first page from query(), the rest from the job's getQueryResults.
+      // Paged here rather than through that stream because the stream keeps
+      // each page's response, which carries the bytes the query processed,
+      // to itself.
+      const onPage: QueryRowsCallback = (err, rows, nextQuery, response) => {
+        try {
+          if (err) {
+            fail(err);
+            return;
+          }
+          if (response?.totalBytesProcessed !== undefined) {
+            bytesProcessed = response.totalBytesProcessed ?? undefined;
+          }
+          const job = (nextQuery as {job?: Job} | null | undefined)?.job;
+          let more = job !== undefined;
+          for (const row of rows ?? []) {
+            onData(row);
+            index += 1;
+            if (
+              (rowLimit !== undefined && index >= rowLimit) ||
+              abortSignal?.aborted
+            ) {
+              more = false;
+              break;
+            }
+          }
+          if (more && job && !abortSignal?.aborted) {
+            job.getQueryResults(nextQuery as QueryResultsOptions, onPage);
+            return;
+          }
+          if (
+            onRunStats &&
+            bytesProcessed !== undefined &&
+            !abortSignal?.aborted
+          ) {
+            onRunStats({queryCostBytes: Number(bytesProcessed)});
+          }
+          onEnd();
+        } catch (error) {
+          fail(error);
         }
+      };
+      try {
+        // Typed with a one-shot callback for a query object, but with
+        // autoPaginate false the SDK calls it once per page with
+        // (err, rows, nextQuery, response), as its own query stream relies on.
+        this.bigQuery.query(
+          labels ? {query, labels} : {query},
+          {autoPaginate: false},
+          onPage as unknown as SimpleQueryRowsCallback
+        );
+      } catch (error) {
+        fail(error);
       }
-      const query = this.prependSetupSQL(sqlCommand);
-      if (!onRunStats) {
-        this.bigQuery
-          .createQueryStream(labels ? {query, labels} : query)
-          .on('error', onError)
-          .on('data', handleData)
-          .on('end', onEnd);
-        return;
-      }
-      // The caller wants the query's stats, which only its job holds, so
-      // the job is created here rather than inside createQueryStream, and
-      // read once its rows have streamed. A failed read leaves the stats
-      // unreported; the rows already streamed stand.
-      this.bigQuery
-        .createQueryJob(labels ? {query, labels} : {query})
-        .then(([job]) => {
-          job
-            .getQueryResultsStream()
-            .on('error', onError)
-            .on('data', handleData)
-            .on('end', () => {
-              if (abortSignal?.aborted) {
-                onEnd();
-                return;
-              }
-              job.getMetadata().then(
-                ([metadata]) => {
-                  onRunStats(jobRunStats(metadata));
-                  onEnd();
-                },
-                () => onEnd()
-              );
-            });
-        }, onError);
     };
     return toAsyncGenerator<QueryRecord>(streamBigQuery);
   }
