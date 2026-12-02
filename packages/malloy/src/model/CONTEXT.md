@@ -446,11 +446,12 @@ takes two rules:
   group set ungroups them, which is always the case when the top level has an
   ungrouped aggregate of its own: its group set 0 keeps no dimension.
 
-**A `having:` that reads `all()` or `exclude()` runs a stage later.** Those are windows,
-which SQL does not allow in `HAVING`. Such a condition (`havingReadsUngrouped`) is
-written as the `__delete__N` column a nest with children already uses for its
-`having:`, and `generateSQLHavingLimit` drops the rows it rejects before any `limit:`
-counts them. The condition carries its `ungroupings` like a field does, so
+**A `having:` that reads `all()` or `exclude()` is a `QUALIFY`, or runs a stage later.**
+Those are windows, which SQL does not allow in `HAVING`. On a leaf, where the dialect
+has `supportsQualify`, such a condition (`havingReadsUngrouped`) goes in stage 0's
+`QUALIFY` (`root.qualifies`) instead of its `HAVING`. Otherwise it is written as the
+`__delete__N` column a nest with children already uses for its `having:`, and
+`generateSQLHavingLimit` drops the rows it rejects before any `limit:` counts them. The condition carries its `ungroupings` like a field does, so
 `getExpandedSegment` collects them and the group sets they read exist.
 
 **One group set, no fan-out.** When the only nests are single-stage grain-preserving

@@ -1983,19 +1983,21 @@ export class QueryQuery extends QueryField {
     //  children.
     const having = this.generateSQLFilters(resultSet, 'having');
     if (!having.empty()) {
-      // if we have no children, the having can run at the root level, unless
-      // it reads a window function (all() or exclude()), which HAVING can't
+      // if we have no children, the having can run at the root level. One
+      // which reads a window function (all() or exclude()) can't be in
+      // HAVING; it goes in QUALIFY where the dialect has one, and otherwise
+      // in a later stage (the else below).
+      const readsWindow = havingReadsUngrouped(resultSet);
       if (
         resultSet.childGroups.length === 1 &&
-        !havingReadsUngrouped(resultSet)
+        (!readsWindow || this.parent.dialect.supportsQualify)
       ) {
-        resultSet
-          .root()
-          .havings.add(
-            `(group_set<>${resultSet.groupSet} OR (group_set=${
-              resultSet.groupSet
-            } AND (${having.sql()})))`
-          );
+        const root = resultSet.root();
+        (readsWindow ? root.qualifies : root.havings).add(
+          `(group_set<>${resultSet.groupSet} OR (group_set=${
+            resultSet.groupSet
+          } AND (${having.sql()})))`
+        );
       } else {
         resultSet.hasHaving = true;
         output.columns.push(
@@ -2211,7 +2213,8 @@ export class QueryQuery extends QueryField {
       }
     }
     // A leaf whose having: was computed as a column (it reads a window
-    // function) drops its rejected rows with the leaf limits.
+    // function and the dialect has no QUALIFY) drops its rejected rows with
+    // the leaf limits.
     let hasLeafHavings = false;
     for (const result of resultsWithHavingOrLimit) {
       if (result.hasHaving && result.childGroups.length === 1) {
@@ -2323,7 +2326,12 @@ export class QueryQuery extends QueryField {
         f.lateralJoinSQLExpressions
       );
     }
-    s += from + wheres + groupBy + this.rootResult.havings.sql('having');
+    s +=
+      from +
+      wheres +
+      groupBy +
+      this.rootResult.havings.sql('having') +
+      this.rootResult.qualifies.sql('qualify');
 
     // generate the stage
     const resultStage = stageWriter.addStage(s);

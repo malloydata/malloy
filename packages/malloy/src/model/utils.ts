@@ -128,7 +128,7 @@ export class AndChain {
     return this.clauses.map(c => `(${c})`).join('OR ') + '\n';
   }
 
-  sql(whereOrHaving?: 'where' | 'having'): string {
+  sql(whereOrHaving?: 'where' | 'having' | 'qualify'): string {
     if (this.empty()) {
       return '';
     }
