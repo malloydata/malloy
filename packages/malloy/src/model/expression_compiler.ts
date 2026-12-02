@@ -55,6 +55,7 @@ import {
   composeSQLExpr,
   range,
   AndChain,
+  FIELDLESS_ALL_KEY,
   groupingKey,
   GenerateState,
   caseGroup,
@@ -991,7 +992,12 @@ export function generateUngroupedFragment(
     }
     totalGroupSet = ungroupSet.groupSet;
   } else {
-    totalGroupSet = resultSet.parent ? resultSet.parent.groupSet : 0;
+    // A field-less all() in a nest with a `where:` has a group set of its
+    // own; otherwise it reads the parent's.
+    ungroupSet = resultSet.ungroupedSets.get(FIELDLESS_ALL_KEY);
+    totalGroupSet =
+      ungroupSet?.groupSet ??
+      (resultSet.parent ? resultSet.parent.groupSet : 0);
   }
 
   const s = exprToSQL(

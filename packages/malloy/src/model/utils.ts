@@ -300,6 +300,13 @@ export function groupingKey(node: string, fields: string[]): string {
   return pathToKey(node, sortedFields);
 }
 
+/**
+ * The `ungroupedSets` key of the group set a field-less `all()` in a nest with
+ * a `where:` reads: registered by `QueryQuery.dependenciesFromFieldUsage`,
+ * looked up by `generateUngroupedFragment`.
+ */
+export const FIELDLESS_ALL_KEY = groupingKey('all', []);
+
 export function caseGroup(groupSets: number[], s: string): string {
   if (groupSets.length === 0) {
     return s;
