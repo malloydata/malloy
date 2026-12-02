@@ -452,40 +452,32 @@ explicit column list.
 
 **Tail queries — a multi-stage nest where it can't run in place.** A dialect
 without `supportsPipelinesInViews` runs a nest `P1 -> P2 -> … -> Pk` whose first
-stage is grouped as a query of its first stage's rows (`runsAsTailQuery`,
-`generateTailQueries`). Just before the stage that aggregates the nest's depth, its
-rows R are in the stream (its group set), its own nests already aggregated into
-them, each carrying the dimensions K of every result it is in. `R -> {group_by: K;
-nest: __tail is P2 -> … -> Pk}` is a query with a nest one stage shorter; a tail of
-more than one stage runs this way in turn. P2's `extend:` goes on that query, since
-it extends P2's source, R. The rows go back into the stream in place of R by
-`UNION ALL`, K in the dimension columns, and the stage that aggregates the nest
-takes the one `__tail` of each row (`tailQuerySQL`). A row with no rows in R has
-no `__tail`: an array nest is then `[]`, and a record nest is what the tail query
-gives over no rows (the same query, keyless, over an empty R). Each later grouped stage is the
-first stage of a nest, so its `all()`, `limit:` and order are per row of K, and it
-reads P1's nests through array joins with symmetric aggregates. A later `select:`
-stage is one row per row before it, so it runs over those rows keeping K
-(`selectOverRows`), its `limit:` per K by `ROW_NUMBER()`. `nestStrategy` refuses
-there what that can't do: a `select:` first stage with a stage after it (its rows are
-never rows of the stream) and `calculate:` in a `select:` stage. The stream is read
-twice (for R and in the `UNION ALL`), and an engine that computes a CTE once per
-reference (Presto) computes it twice, so a nest's `limit:` must keep the same
-rows each time: `generateSQLHavingLimit` breaks ties on the nest's own dimensions.
-A source that is not the same on both reads (`RANDOM()` in a SQL source, `sample:`
-without a seed, a `limit:` cutting a tie in an earlier stage) still gives a nest which
-can disagree with its parent row, or an extra row with no parent, on Presto, Snowflake
-and MySQL (Databricks fixes its seeds per query); this is a documented limit. A later
-stage's `where:` goes on the tail query, not on its nest: a nest's `where:` does not
-filter what its `all()` and `exclude()` read.
+stage is grouped as a query of P1's rows (`runsAsTailQuery`, `generateTailQueries`).
+Just before the pass that aggregates the nest's depth, those rows R are the nest's
+group set in the stream, each carrying the dimensions K of every result the nest is
+in. `R -> {group_by: K; nest: __tail is P2 -> … -> Pk}` is compiled like any query,
+a tail of more than one stage in turn; its rows go back into the stream in place of
+R by `UNION ALL` (`spliceTailRows`), and the pass that aggregates the nest takes each
+parent's `__tail` (`tailQuerySQL`). A later `select:` stage runs over the rows before
+it, keeping K (`selectOverRows`).
+
+Two rules hold across files. The stream is read twice, for R and in the `UNION ALL`,
+and an engine that computes a CTE once per reference computes it twice: whatever
+picks rows has to pick the same rows both times, which is why a nest's `limit:`
+breaks ties on its dimensions (`generateSQLHavingLimit`); a source that differs
+between reads is not covered, and nothing reports it. And a tail query can't run
+everything in place can: `nestStrategy` refuses a `select:` first stage with a
+stage after it, and `calculate:` in a `select:` stage, on these dialects.
+
 `test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` runs each query in place and
 with DuckDB's `supportsPipelinesInViews` off, and compares the results.
 
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is
 reached **only** by Trino (`supportsSelectReplace=false`), the group_set remap **only**
-by Databricks (`hasLateralColumnAliasInSelect`), and the lateral-join-bag `GROUP BY` by
-BigQuery/standardsql and Databricks (`cantPartitionWindowFunctionsOnExpressions`). A
+by Databricks (`hasLateralColumnAliasInSelect`), the lateral-join-bag `GROUP BY` by
+BigQuery/standardsql and Databricks (`cantPartitionWindowFunctionsOnExpressions`), and
+tail queries by Presto, MySQL, Snowflake and Databricks (`supportsPipelinesInViews`). A
 green duckdb precheck says nothing about them — run `npm run dbtest trino`/
 `databricks`/`bigquery` (or a single-dialect connection).
 
