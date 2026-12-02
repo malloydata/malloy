@@ -719,11 +719,13 @@ export abstract class Dialect {
   }
 
   /**
-   * A nest's array, made empty rather than null where it has no rows: a
-   * nest which is an array is never null.
+   * `arraySQL`, with an empty array where it is NULL. Every dialect with
+   * `supportsNesting` implements it.
    */
-  sqlArrayOrEmpty(arraySQL: string): string {
-    return arraySQL;
+  sqlArrayOrEmpty(_arraySQL: string): string {
+    throw new Error(
+      `Internal Error: the ${this.name} dialect has supportsNesting but does not implement sqlArrayOrEmpty`
+    );
   }
 
   /**
@@ -788,17 +790,16 @@ export abstract class Dialect {
     orderBy: OrderBy[] | undefined
   ): string;
   /**
-   * The one row of a nest's last stage as a record, for a nest whose last
-   * stage has no dimensions; `sqlCreateFunctionCombineLastStage` is the
-   * array of its rows otherwise. Only a dialect which runs a nest's later
-   * stages in place (`supportsPipelinesInViews`) needs it.
+   * The one row of `lastStageName` as a record; `sqlCreateFunctionCombineLastStage`
+   * gives its rows as an array. Every dialect with `supportsPipelinesInViews`
+   * implements it.
    */
   sqlCreateFunctionCombineLastStageRecord(
     _lastStageName: string,
     _fieldList: DialectFieldList
   ): string {
     throw new Error(
-      `Internal Error: '${this.name}' runs no nest's later stages in place`
+      `Internal Error: the ${this.name} dialect has supportsPipelinesInViews but does not implement sqlCreateFunctionCombineLastStageRecord`
     );
   }
   abstract sqlCreateTableAsSelect(tableName: string, sql: string): string;
@@ -1363,6 +1364,22 @@ export abstract class Dialect {
    * isBaseOrdering is a hack to allow the MySQL dialect to partially implement
    * NULLs last, but should go away once MySQL fully implements NULLs last.
    */
+  /**
+   * Whether an ORDER BY, a window's included, can sort values of this type.
+   * Records, arrays and JSON can be grouped by on some dialects and not
+   * ordered by.
+   */
+  canOrderBy(type: string): boolean {
+    return [
+      'string',
+      'number',
+      'boolean',
+      'date',
+      'timestamp',
+      'timestamptz',
+    ].includes(type);
+  }
+
   sqlOrderBy(orderTerms: string[], _orderFor?: OrderByRequest): string {
     return `ORDER BY ${orderTerms.join(',')}`;
   }

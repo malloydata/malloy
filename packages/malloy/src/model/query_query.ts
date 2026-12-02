@@ -25,7 +25,6 @@ import type {
   ResultMetadataDef,
   PipeSegment,
   QuerySegment,
-  AtomicTypeDef,
   AtomicFieldDef,
   QueryFieldDef,
   SegmentFieldDef,
@@ -353,16 +352,17 @@ function readingKeys(
   };
 }
 
-/** Query builder object. */
-// `base`, or `base` with leading underscores until no name in `taken` has it:
-// an internal name which can't be a user's field.
+/**
+ * `base`, or `base` with leading underscores until no name in `taken` has it:
+ * an internal name which can't be a user's field.
+ */
 function unusedName(base: string, taken: Set<string>): string {
   let name = base;
   while (taken.has(name)) name = `_${name}`;
   return name;
 }
 
-// The names a stage's fields and `extend:` define.
+/** The names a stage's fields and `extend:` define. */
 function stageNames(segment: PipeSegment): string[] {
   if (!isQuerySegment(segment)) return [];
   return [
@@ -373,16 +373,7 @@ function stageNames(segment: PipeSegment): string[] {
   ];
 }
 
-// The types a window's ORDER BY accepts on every dialect.
-const orderableTypes = new Set([
-  'string',
-  'number',
-  'boolean',
-  'date',
-  'timestamp',
-  'timestamptz',
-]);
-
+/** Query builder object. */
 export class QueryQuery extends QueryField {
   fieldDef: TurtleDef;
   firstSegment: PipeSegment;
@@ -2178,13 +2169,12 @@ export class QueryQuery extends QueryField {
           // them within the partition, so the rows a limit keeps are the same
           // every time the stage is computed (an engine which computes a CTE
           // once per reference computes this one twice for a tail query).
-          // Only types every dialect can order by: not records, arrays or
-          // JSON, which some dialects can group by but not order by.
+          // Only dimensions the dialect can order by (canOrderBy).
           for (const name of result.fieldNames(
             fi =>
               fi.fieldUsage.type === 'result' &&
               isScalarField(fi.f) &&
-              orderableTypes.has(fi.f.fieldDef.type)
+              this.parent.dialect.canOrderBy(fi.f.fieldDef.type)
           )) {
             if (!ordered.has(name)) {
               obSQL.push(
@@ -2690,18 +2680,18 @@ export class QueryQuery extends QueryField {
     // projection's own `where:`.
     omitGroupSetFilter = false
   ): string {
+    // A nest whose later stages ran as a tail query takes that query's value.
+    const tail = this.tailQuerySQL.get(resultStruct);
+    if (tail !== undefined) return tail;
     // How to emit this nest's first stage — and the last line of defense before
     // broken SQL for IR that didn't pass through the translator (cached,
     // deserialized, or query-builder IR). Same `nestStrategy` the translator
     // uses, so the two can't disagree.
-    const tail = this.tailQuerySQL.get(resultStruct);
-    if (tail !== undefined) return tail;
     const pipeline = resultStruct.turtleDef.pipeline;
-    const strategy = nestStrategy(
-      pipeline[0],
-      this.parent.dialect,
-      pipeline.length > 1
-    );
+    const strategy = nestStrategy(pipeline[0], this.parent.dialect, {
+      hasSuccessor: pipeline.length > 1,
+      isFirstStage: true,
+    });
     if (strategy.kind === 'unsupported') {
       throw new MalloyCompileError(
         `dialect '${this.parent.dialect.name}' cannot emit this nested query (${strategy.reason})`,
@@ -2805,7 +2795,7 @@ export class QueryQuery extends QueryField {
       const sql = newStageWriter.generateCoorelatedSubQuery(
         this.parent.dialect,
         structDef,
-        repeatedResultType !== 'nested'
+        repeatedResultType
       );
 
       if (this.parent.dialect.supportUnnestArrayAgg) {
@@ -3276,7 +3266,7 @@ export class QueryQuery extends QueryField {
     );
     const {outputStruct} = query.generateSQLFromPipeline(stageWriter);
     if (!returnsValue) {
-      return `(${stageWriter.generateCoorelatedSubQuery(dialect, outputStruct, false)})`;
+      return `(${stageWriter.generateCoorelatedSubQuery(dialect, outputStruct, 'nested')})`;
     }
     const [result] = outputStruct.fields;
     if (result === undefined) {

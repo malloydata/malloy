@@ -52,12 +52,10 @@ export class NestFieldDeclaration
       const dialect = fs.dialectObj();
       if (dialect) {
         for (let i = 0; i < checkedPipeline.length; i++) {
-          const strategy = nestStrategy(
-            checkedPipeline[i],
-            dialect,
-            i < checkedPipeline.length - 1,
-            i === 0
-          );
+          const strategy = nestStrategy(checkedPipeline[i], dialect, {
+            hasSuccessor: i < checkedPipeline.length - 1,
+            isFirstStage: i === 0,
+          });
           if (strategy.kind === 'unsupported') {
             this.logError(strategy.reason, {dialect: dialect.name});
             break;

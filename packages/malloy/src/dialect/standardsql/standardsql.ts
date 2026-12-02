@@ -338,8 +338,10 @@ ${indent(sql)}
     return `SELECT ARRAY((SELECT AS STRUCT * FROM ${lastStageName}))\n`;
   }
 
-  // sqlArrayOrEmpty: BigQuery returns a NULL array as [], so the default,
-  // which leaves the array as it is, is enough.
+  // BigQuery returns a NULL array as [].
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return arraySQL;
+  }
 
   sqlCreateFunctionCombineLastStageRecord(lastStageName: string): string {
     return `SELECT AS STRUCT * FROM ${lastStageName}\n`;
