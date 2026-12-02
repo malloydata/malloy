@@ -58,9 +58,10 @@ async function bothWays(query: string) {
   }
 }
 
-describe('a nest run per row of its query', () => {
-  test('rows, after the first stage', () =>
-    bothWays(`
+describe('a tail query gives what in place gives', () => {
+  describe('a nest run per row of its query', () => {
+    test('rows, after the first stage', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -78,8 +79,8 @@ describe('a nest run per row of its query', () => {
       }
     `));
 
-  test('three stages', () =>
-    bothWays(`
+    test('three stages', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -97,8 +98,8 @@ describe('a nest run per row of its query', () => {
       }
     `));
 
-  test('a query with no dimensions', () =>
-    bothWays(`
+    test('a query with no dimensions', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         aggregate: flight_count
@@ -113,8 +114,8 @@ describe('a nest run per row of its query', () => {
       }
     `));
 
-  test('a dimension which is null', () =>
-    bothWays(`
+    test('a dimension which is null', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: aa is pick carrier when carrier = 'AA' else null
@@ -130,8 +131,8 @@ describe('a nest run per row of its query', () => {
       }
     `));
 
-  test('a row of the query which the nest has no rows for', () =>
-    bothWays(`
+    test('a row of the query which the nest has no rows for', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -148,8 +149,8 @@ describe('a nest run per row of its query', () => {
       }
     `));
 
-  test('all() in the nest', () =>
-    bothWays(`
+    test('all() in the nest', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -165,8 +166,8 @@ describe('a nest run per row of its query', () => {
       }
     `));
 
-  test('next to other nests', () =>
-    bothWays(`
+    test('next to other nests', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -197,15 +198,15 @@ describe('a nest run per row of its query', () => {
       }
     `));
 
-  test('a view of the source', () =>
-    bothWays(`
+    test('a view of the source', () =>
+      bothWays(`
       run: flights -> busiest_routes
     `));
-});
+  });
 
-describe('a nest run per row of the nest it is in', () => {
-  test('in a one-stage nest', () =>
-    bothWays(`
+  describe('a nest run per row of the nest it is in', () => {
+    test('in a one-stage nest', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO' or origin = 'OAK'
         group_by: carrier
@@ -226,8 +227,8 @@ describe('a nest run per row of the nest it is in', () => {
       }
     `));
 
-  test('three deep, with all()', () =>
-    bothWays(`
+    test('three deep, with all()', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO' or origin = 'OAK'
         group_by: carrier
@@ -253,8 +254,8 @@ describe('a nest run per row of the nest it is in', () => {
       }
     `));
 
-  test('next to a tail query in the query', () =>
-    bothWays(`
+    test('next to a tail query in the query', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -283,11 +284,11 @@ describe('a nest run per row of the nest it is in', () => {
         limit: 4
       }
     `));
-});
+  });
 
-describe('a nest whose first stage has a nest', () => {
-  test('the histogram pattern', () =>
-    bothWays(`
+  describe('a nest whose first stage has a nest', () => {
+    test('the histogram pattern', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -306,8 +307,8 @@ describe('a nest whose first stage has a nest', () => {
       }
     `));
 
-  test('a first stage row with no inner rows', () =>
-    bothWays(`
+    test('a first stage row with no inner rows', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -329,8 +330,8 @@ describe('a nest whose first stage has a nest', () => {
       }
     `));
 
-  test('aggregates of the first stage, which repeat over its nest', () =>
-    bothWays(`
+    test('aggregates of the first stage, which repeat over its nest', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -354,8 +355,8 @@ describe('a nest whose first stage has a nest', () => {
       }
     `));
 
-  test('grouped by one nest, aggregating the other', () =>
-    bothWays(`
+    test('grouped by one nest, aggregating the other', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO' and carrier = 'UA'
         group_by: carrier
@@ -371,11 +372,11 @@ describe('a nest whose first stage has a nest', () => {
         }
       }
     `));
-});
+  });
 
-describe('what a later stage can say', () => {
-  test('a limit between stages', () =>
-    bothWays(`
+  describe('what a later stage can say', () => {
+    test('a limit between stages', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -396,8 +397,8 @@ describe('what a later stage can say', () => {
       }
     `));
 
-  test('a select: stage, keeping rows which are the same, with a limit', () =>
-    bothWays(`
+    test('a select: stage, keeping rows which are the same, with a limit', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -418,8 +419,8 @@ describe('what a later stage can say', () => {
       }
     `));
 
-  test('select: stages in a row, with a where:', () =>
-    bothWays(`
+    test('select: stages in a row, with a where:', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -442,8 +443,8 @@ describe('what a later stage can say', () => {
       }
     `));
 
-  test('calculate in a later stage', () =>
-    bothWays(`
+    test('calculate in a later stage', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -461,8 +462,8 @@ describe('what a later stage can say', () => {
       }
     `));
 
-  test('extend: in a later stage extends the stage before it', () =>
-    bothWays(`
+    test('extend: in a later stage extends the stage before it', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -483,10 +484,10 @@ describe('what a later stage can say', () => {
       }
     `));
 
-  // A later stage's where: filters the rows its all() and exclude() read,
-  // as in place. (A one-stage nest's where: doesn't, on main too.)
-  test('where: with all() and exclude() in a later stage', () =>
-    bothWays(`
+    // A later stage's where: filters the rows its all() and exclude() read,
+    // as in place.
+    test('where: with all() and exclude() in a later stage', () =>
+      bothWays(`
       run: db.table('malloytest.airports') -> {
         where: state = 'AK' or state = 'CA'
         group_by: state
@@ -503,10 +504,10 @@ describe('what a later stage can say', () => {
       }
     `));
 
-  // The tail query's internal names (its keys, the nest it adds, the row
-  // number of a select: stage) are none of the names the stages define.
-  test('a select: field named like the row number', () =>
-    bothWays(`
+    // The tail query's internal names (its keys, the nest it adds, the row
+    // number of a select: stage) are none of the names the stages define.
+    test('a select: field named like the row number', () =>
+      bothWays(`
       run: db.table('malloytest.airports') -> {
         where: state = 'AK' or state = 'AL'
         group_by: state
@@ -515,8 +516,8 @@ describe('what a later stage can say', () => {
       }
     `));
 
-  test('a first stage nest and dimension named like the tail', () =>
-    bothWays(`
+    test('a first stage nest and dimension named like the tail', () =>
+      bothWays(`
       run: db.table('malloytest.airports') -> {
         where: state = 'AK' or state = 'AL'
         group_by: state
@@ -525,8 +526,8 @@ describe('what a later stage can say', () => {
       }
     `));
 
-  test('a select: stage which defines a field named like a key', () =>
-    bothWays(`
+    test('a select: stage which defines a field named like a key', () =>
+      bothWays(`
       run: db.table('malloytest.airports') -> {
         where: state = 'AK' or state = 'AL'
         group_by: state
@@ -535,8 +536,8 @@ describe('what a later stage can say', () => {
       }
     `));
 
-  test('a first stage field with the name of a key', () =>
-    bothWays(`
+    test('a first stage field with the name of a key', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -552,11 +553,11 @@ describe('what a later stage can say', () => {
         limit: 4
       }
     `));
-});
+  });
 
-describe('a last stage of only aggregates is one record', () => {
-  test('after two stages', () =>
-    bothWays(`
+  describe('a last stage of only aggregates is one record', () => {
+    test('after two stages', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -571,8 +572,8 @@ describe('a last stage of only aggregates is one record', () => {
       }
     `));
 
-  test('after three stages', () =>
-    bothWays(`
+    test('after three stages', () =>
+      bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -589,4 +590,5 @@ describe('a last stage of only aggregates is one record', () => {
         limit: 3
       }
     `));
+  });
 });

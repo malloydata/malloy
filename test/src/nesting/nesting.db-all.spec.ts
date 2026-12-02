@@ -231,22 +231,18 @@ describe('limits', () => {
   test.when(
     testDatabase.dialect.supportsNesting && testDatabase.name !== 'bigquery'
   )('limit nest grouped by a record', async () => {
-    const {data} = await runQuery(
-      havinglimitTestModel,
-      `
-        run: db.table('malloytest.state_facts') -> {
-          where: popular_name = 'Isabella'
-          group_by: popular_name
-          nest: n is {
-            group_by: state, r is {s is state, b is births}
-            aggregate: c is count()
-            order_by: c desc
-            limit: 2
-          }
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        where: popular_name = 'Isabella'
+        group_by: popular_name
+        nest: n is {
+          group_by: state, r is {s is state, b is births}
+          aggregate: c is count()
+          order_by: c desc
+          limit: 2
         }
-        `
-    );
-    expect(data[0]).toHaveProperty('n.length', 2);
+      }
+    `).toMatchResult(tm, {n: [{state: 'AZ'}, {state: 'CA'}]});
   });
 
   test('limit index 2 stage', async () => {
@@ -869,39 +865,35 @@ describe('Nested Source Table', () => {
 });
 
 // Trino runs a nest's later stages in place, as a correlated subquery, and
-// refuses one which filters ("Given correlated subquery is not supported"),
-// on main too. These tests have a later stage with a where: or a limit:.
-const laterStagesFilter =
+// refuses one which filters ("Given correlated subquery is not supported").
+// These tests have a later stage with a where: or a limit:.
+const laterStageCanFilter =
   testDatabase.dialect.supportsNesting && testDatabase.name !== 'trino';
 
 // A select: stage with stages after it keeps a row per row before it, rows
 // which are the same included, and its limit: is per row of the nest's
 // parent: 5 for each name, not 5 in all.
-test.when(laterStagesFilter)(
+test.when(laterStageCanFilter)(
   'a select: stage between stages keeps its rows and its limit per parent',
   async () => {
-    const {data} = await runQuery(
-      wrapTestModel(testDatabase, '').model,
-      `
-        run: db.table('malloytest.state_facts') -> {
-          where: popular_name = 'Isabella' or popular_name = 'Sophia'
-          group_by: popular_name
-          nest: n is {
-            group_by: state
-            aggregate: b is births.sum()
-          } -> {
-            select: big is b > 1000000
-            order_by: big desc
-            limit: 5
-          } -> {
-            group_by: big
-            aggregate: k is count()
-          }
-          order_by: popular_name
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        where: popular_name = 'Isabella' or popular_name = 'Sophia'
+        group_by: popular_name
+        nest: n is {
+          group_by: state
+          aggregate: b is births.sum()
+        } -> {
+          select: big is b > 1000000
+          order_by: big desc
+          limit: 5
+        } -> {
+          group_by: big
+          aggregate: k is count()
         }
-      `
-    );
-    expect(data).toMatchObject([
+        order_by: popular_name
+      }
+    `).toEqualResult(tm, [
       {popular_name: 'Isabella', n: [{big: true, k: 5}]},
       {popular_name: 'Sophia', n: [{big: true, k: 5}]},
     ]);
@@ -910,51 +902,51 @@ test.when(laterStagesFilter)(
 
 // A nest which is an array is never null: with no rows it is [], whether it
 // has one stage or several, and whichever stage keeps no rows.
-test.when(laterStagesFilter)(
+test.when(laterStageCanFilter)(
   'a nest with no rows is an empty array',
   async () => {
-    const {data} = await runQuery(
-      wrapTestModel(testDatabase, '').model,
-      `
-        run: db.table('malloytest.state_facts') -> {
-          where: popular_name = 'Ava'
-          group_by: popular_name
-          nest: one_stage is { where: state = 'XX'; group_by: state }
-          nest: one_select is { where: state = 'XX'; select: state }
-          nest: empty_first is {
-            where: state = 'XX'
-            group_by: state
-            aggregate: c is count()
-          } -> {
-            group_by: state, c
-          }
-          nest: empty_later is {
-            group_by: state
-            aggregate: c is count()
-          } -> {
-            where: c > 1000
-            group_by: state, c
-          }
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        where: popular_name = 'Ava'
+        group_by: popular_name
+        nest: one_stage is { where: state = 'XX'; group_by: state }
+        nest: one_select is { where: state = 'XX'; select: state }
+        nest: empty_first is {
+          where: state = 'XX'
+          group_by: state
+          aggregate: c is count()
+        } -> {
+          group_by: state, c
         }
-      `
-    );
-    expect(data[0]).toMatchObject({
-      one_stage: [],
-      one_select: [],
-      empty_first: [],
-      empty_later: [],
-    });
+        nest: empty_later is {
+          group_by: state
+          aggregate: c is count()
+        } -> {
+          where: c > 1000
+          group_by: state, c
+        }
+      }
+    `).toEqualResult(tm, [
+      {
+        popular_name: 'Ava',
+        one_stage: [],
+        one_select: [],
+        empty_first: [],
+        empty_later: [],
+      },
+    ]);
   }
 );
 
 // A nest whose last stage has no dimensions is a record, never null, even
-// when a stage keeps no rows. (What its aggregates are over no rows is not
-// the same everywhere yet: 0 in place, null in a one-stage nest.)
-test.when(laterStagesFilter)(
+// when a stage keeps no rows. What its aggregates are over no rows is not the
+// same everywhere yet (0 in place, null in a one-stage nest), so this checks
+// the shape, not the values a result matcher would need.
+test.when(laterStageCanFilter)(
   'a record nest with no rows is a record',
   async () => {
     const {data} = await runQuery(
-      wrapTestModel(testDatabase, '').model,
+      tm.model,
       `
         run: db.table('malloytest.state_facts') -> {
           where: popular_name = 'Ava'
@@ -988,36 +980,30 @@ test.when(laterStagesFilter)(
 test.when(testDatabase.dialect.supportsNesting)(
   'a last stage of only aggregates is a record after any number of stages',
   async () => {
-    const {data} = await runQuery(
-      wrapTestModel(testDatabase, '').model,
-      `
-        run: db.table('malloytest.state_facts') -> {
-          where: popular_name = 'Ava'
-          group_by: popular_name
-          nest: one is { aggregate: s is count() }
-          nest: two is {
-            group_by: state
-            aggregate: c is count()
-          } -> {
-            aggregate: s is c.sum()
-          }
-          nest: three is {
-            group_by: state, births
-            aggregate: c is count()
-          } -> {
-            group_by: state
-            aggregate: t is c.sum()
-          } -> {
-            aggregate: s is t.sum()
-          }
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        where: popular_name = 'Ava'
+        group_by: popular_name
+        nest: one is { aggregate: s is count() }
+        nest: two is {
+          group_by: state
+          aggregate: c is count()
+        } -> {
+          aggregate: s is c.sum()
         }
-      `
-    );
-    expect(data[0]).toMatchObject({
-      one: {s: 3},
-      two: {s: 3},
-      three: {s: 3},
-    });
+        nest: three is {
+          group_by: state, births
+          aggregate: c is count()
+        } -> {
+          group_by: state
+          aggregate: t is c.sum()
+        } -> {
+          aggregate: s is t.sum()
+        }
+      }
+    `).toEqualResult(tm, [
+      {popular_name: 'Ava', one: {s: 3}, two: {s: 3}, three: {s: 3}},
+    ]);
   }
 );
 
@@ -1027,57 +1013,51 @@ test.when(testDatabase.dialect.supportsNesting)(
 test.when(testDatabase.dialect.supportsNesting)(
   'a multi-stage nest under a limit which cuts a tie',
   async () => {
-    const {data} = await runQuery(
-      wrapTestModel(testDatabase, '').model,
-      `
-        run: db.table('malloytest.state_facts') -> {
-          nest: least is {
-            group_by: popular_name
-            aggregate: c is count()
-            order_by: c
-            limit: 1
-            nest: n is {
-              group_by: state
-              aggregate: x is count()
-            } -> {
-              group_by: any is x > 0
-              aggregate: states is x.sum()
-            }
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        nest: least is {
+          group_by: popular_name
+          aggregate: c is count()
+          order_by: c
+          limit: 1
+          nest: n is {
+            group_by: state
+            aggregate: x is count()
+          } -> {
+            group_by: any is x > 0
+            aggregate: states is x.sum()
           }
         }
-      `
-    );
-    expect(data[0]['least']).toHaveLength(1);
-    expect(data[0]).toMatchObject({least: [{c: 3, n: [{states: 3}]}]});
+      }
+    `).toEqualResult(tm, [
+      {
+        least: [{popular_name: 'Ava', c: 3, n: [{any: true, states: 3}]}],
+      },
+    ]);
   }
 );
 
 test.when(testDatabase.dialect.supportsNesting)(
   'a query of an array keeps the rows whose array is empty',
   async () => {
-    const model = wrapTestModel(testDatabase, '').model;
     const {data} = await runQuery(
-      model,
-      `
-        run: db.table('malloytest.state_facts') -> {
-          group_by: popular_name
-          nest: ca is { where: state = 'CA'; group_by: state }
-        } -> {
-          group_by: popular_name
-          aggregate: n is count(ca.state)
-        } -> {
-          aggregate: names is count(), with_ca is n.sum()
-        }
-      `
-    );
-    const {data: all} = await runQuery(
-      model,
+      tm.model,
       `run: db.table('malloytest.state_facts') -> {
         aggregate: names is count(popular_name)
       }`
     );
-    expect(Number(data[0]['names'])).toBe(Number(all[0]['names']));
-    expect(Number(data[0]['with_ca'])).toBe(1);
+    const [{names}] = data as {names: number}[];
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        group_by: popular_name
+        nest: ca is { where: state = 'CA'; group_by: state }
+      } -> {
+        group_by: popular_name
+        aggregate: n is count(ca.state)
+      } -> {
+        aggregate: names is count(), with_ca is n.sum()
+      }
+    `).toEqualResult(tm, [{names, with_ca: 1}]);
   }
 );
 
