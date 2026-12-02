@@ -65,15 +65,15 @@ describe('Query expandedGrouping', () => {
     }
   });
 
-  test('ungroupings in a having:, at top level and in a nest', () => {
+  test('ungroupings in a qualify:, at top level and in a nest', () => {
     const q = model`
     run: ab -> {
       group_by: astr
-      having: acount / all(acount) > 0.1
+      qualify: acount / all(acount) > 0.1
       nest: nested_view is {
         group_by: ai
         aggregate: acount
-        having: acount / exclude(acount, ai) > 0.1
+        qualify: acount / exclude(acount, ai) > 0.1
       }
     }`;
     expect(q).toTranslate();

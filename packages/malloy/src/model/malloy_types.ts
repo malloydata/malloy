@@ -166,8 +166,10 @@ export interface FilterCondition extends ExprE {
   code: string;
   expressionType: ExpressionType;
   refSummary?: RefSummary;
-  // The all() and exclude() this condition reads (only a `having:` can)
+  // The all() and exclude() this condition reads (only a `qualify:` can)
   ungroupings?: AggregateUngrouping[];
+  // From `qualify:`: applied after window functions, which see every row
+  isQualify?: boolean;
   // Attached to filters which come from a view rather than direct in the query
   // allows the renderer to know which filters should NOT be included in drill queries
   filterView?: string;
@@ -509,6 +511,9 @@ export function arrayQueryOnlyAggregates(segment: QuerySegment): boolean {
 export function arrayValueNotOneAggregate(
   segment: QuerySegment
 ): string | undefined {
+  if ((segment.filterList ?? []).some(f => f.isQualify)) {
+    return 'it has a `qualify:`';
+  }
   if (
     (segment.filterList ?? []).some(f => !expressionIsScalar(f.expressionType))
   ) {

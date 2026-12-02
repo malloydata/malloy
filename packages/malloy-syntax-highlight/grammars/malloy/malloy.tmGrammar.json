@@ -505,7 +505,7 @@
       "comment": "Two buckets, both keyword.control.malloy. Colon-keywords (the lexer tokens that REQUIRE a trailing ':') only highlight in keyword position via a (?=:) lookahead — so a field named `query`/`index`/`sample` is NOT mis-colored, and the ':' itself stays uncolored. No \\s* before the ':' on purpose (mtoy is killing the lexer's SPACE* allowance; don't replicate it). Bare keywords (incl. dual-form extend/internal/private/public/source) match anywhere, matching their bare lexer tokens.",
       "patterns": [
         {
-          "match": "(?i)\\b(accept|aggregate|calculate|calculation|connection|declare|dimension|drill|except|given|group_by|grouped_by|having|index|join_cross|join_many|join_one|limit|measure|nest|order_by|partition_by|primary_key|query|rename|run|sample|select|timezone|top|type|view|where)(?=:)",
+          "match": "(?i)\\b(accept|aggregate|calculate|calculation|connection|declare|dimension|drill|except|given|group_by|grouped_by|having|index|join_cross|join_many|join_one|limit|measure|nest|order_by|partition_by|primary_key|qualify|query|rename|run|sample|select|timezone|top|type|view|where)(?=:)",
           "name": "keyword.control.malloy"
         },
         {

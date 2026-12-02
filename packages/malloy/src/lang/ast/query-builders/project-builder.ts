@@ -40,7 +40,7 @@ export class ProjectBuilder
   }
 
   execute(qp: QueryProperty): void {
-    if (qp.elementType === 'having') {
+    if (qp.elementType === 'having' || qp.elementType === 'qualify') {
       qp.logError(
         'illegal-operation-in-select-segment',
         'Illegal statement in a select query operation'

@@ -1041,7 +1041,7 @@ export class MalloyToAST
 
   visitWhereStatement(pcx: parse.WhereStatementContext): ast.Filter {
     const where = this.visitFilterClauseList(pcx.filterClauseList());
-    where.having = false;
+    where.setClause('where');
     return this.astAt(where, pcx);
   }
 
@@ -1052,8 +1052,14 @@ export class MalloyToAST
 
   visitHavingStatement(pcx: parse.HavingStatementContext): ast.Filter {
     const having = this.visitFilterClauseList(pcx.filterClauseList());
-    having.having = true;
+    having.setClause('having');
     return this.astAt(having, pcx);
+  }
+
+  visitQualifyStatement(pcx: parse.QualifyStatementContext): ast.Filter {
+    const qualify = this.visitFilterClauseList(pcx.filterClauseList());
+    qualify.setClause('qualify');
+    return this.astAt(qualify, pcx);
   }
 
   visitDefExploreQuery(pcx: parse.DefExploreQueryContext): ast.Views {

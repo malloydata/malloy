@@ -242,6 +242,7 @@ type MessageParameterTypes = {
   'group-by-aggregate': string;
   'non-boolean-filter': string;
   'analytic-in-having': string;
+  'ungrouped-in-having': string;
   'analytic-in-where': string;
   'aggregate-in-where': string;
   'order-by-not-found-in-output': string;

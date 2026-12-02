@@ -160,7 +160,8 @@ export class FieldInstanceResult implements FieldInstance {
   depth = 0;
   childGroups: number[] = [];
   firstSegment: PipeSegment;
-  hasHaving = false;
+  // Its having: or qualify: is the __delete__N column
+  hasDeleteColumn = false;
   ungroupedSets = new Map<string, UngroupSet>();
   // query: QueryQuery;
 
@@ -572,7 +573,7 @@ export interface FieldInstance {
 export class FieldInstanceResultRoot extends FieldInstanceResult {
   joins = new Map<string, JoinInstance>();
   havings = new AndChain();
-  // Leaf `having:`s which read all() or exclude(), on a dialect with QUALIFY
+  // The `qualify:`s of results with no children, on a dialect with QUALIFY
   qualifyConditions = new AndChain();
   isComplexQuery = false;
   // True when the query emits a `group_set` column to demux fanned-out rows

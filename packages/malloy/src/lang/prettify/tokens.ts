@@ -35,6 +35,7 @@ export const SECTION_TOKENS = new Set<number>([
   L.GROUP_BY,
   L.GROUPED_BY,
   L.HAVING,
+  L.QUALIFY,
   L.INDEX,
   L.INTERNAL,
   L.JOIN_CROSS,

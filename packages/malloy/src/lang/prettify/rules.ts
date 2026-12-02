@@ -131,6 +131,12 @@ export const SECTION_STATEMENT_RULES: SectionRule[] = [
     c => c.filterClauseList(),
     'fieldExpr'
   ),
+  rule(
+    parser.QualifyStatementContext,
+    [L.QUALIFY],
+    c => c.filterClauseList(),
+    'fieldExpr'
+  ),
   rule(parser.DefJoinOneContext, [L.JOIN_ONE], c => c.joinList(), 'joinDef'),
   rule(parser.DefJoinManyContext, [L.JOIN_MANY], c => c.joinList(), 'joinDef'),
   rule(
@@ -179,6 +185,7 @@ export const STATEMENT_KIND_BY_CTX: Array<{
   {ctxClass: parser.NestStatementContext, kind: 'nest'},
   {ctxClass: parser.WhereStatementContext, kind: 'where'},
   {ctxClass: parser.HavingStatementContext, kind: 'having'},
+  {ctxClass: parser.QualifyStatementContext, kind: 'qualify'},
   {ctxClass: parser.OrderByStatementContext, kind: 'order_by'},
   {ctxClass: parser.ProjectStatementContext, kind: 'select'},
   {ctxClass: parser.DefExploreEditFieldContext, kind: 'edit_field'},

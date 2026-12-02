@@ -271,8 +271,8 @@ stage's input source. Three consequences, and one exception:
   when it concatenates the source's `filterList` onto the segment, so the
   expanded fields survive; the filters it adds were already seeded into the
   walk as the input source's `where:`.
-- **`having:` and `calculate:` are output-rooted**, in the same list. They name
-  fields of the query's *output*, so `having: t > 0` contributes `['t']`
+- **`having:`, `qualify:` and `calculate:` are output-rooted**, in the same list.
+  They name fields of the query's *output*, so `having: t > 0` contributes `['t']`
   whether or not the source has a `t`. Nothing in the entry says which rooting
   it has, and an output name which happens to match a source column resolves
   as though it were one — so a consumer resolving paths against the source must
@@ -446,15 +446,22 @@ takes two rules:
   group set ungroups them, which is always the case when the top level has an
   ungrouped aggregate of its own: its group set 0 keeps no dimension.
 
-**A `having:` that reads `all()` or `exclude()` goes in `QUALIFY`, or in a later
-CTE.** Those are windows, which SQL does not allow in `HAVING`. On a result with no
-`group_by:`/`aggregate:` nest below it (`childGroups` of one) and a dialect with
-`supportsQualify`, such a condition (`havingReadsUngrouped`) goes in stage 0's `QUALIFY`
-(`root.qualifyConditions`), so every `QUALIFY` holds a window. Otherwise it is the
-`__delete__N` column a result with nests already uses for its `having:`, and
-`generateSQLHavingLimit` drops the rows it rejects, in a later CTE of the same query,
-before a `limit:` counts them. A `FilterCondition` carries its `ungroupings` as a field
-does; `getExpandedSegment` and `extractNestLevels` collect them from both.
+**`having:` filters before windows, `qualify:` after them.** As in SQL, a `having:`
+cannot read a window function (the translator refuses `all()`, `exclude()` and
+calculations there) and a `calculate:` sees only the rows it keeps. A `qualify:` keeps
+or drops result rows after every window, `all()` and `exclude()` included, has read
+them; its conditions are marked `isQualify` (`filterKind` `'qualify'`). On a result
+with no `group_by:`/`aggregate:` nest below it (`childGroups` of one), where the
+dialect has `supportsQualify` and the condition reads a window (`qualifyIsClause`), it
+goes in the stage's `QUALIFY` (`root.qualifyConditions`, or the single-scan
+`generateSimpleSQL`), so every `QUALIFY` holds a window. Otherwise it is the
+`__delete__N` column, which a result with nests also uses for its `having:`, and
+`generateSQLHavingLimit` drops the rows it rejects in a later CTE of the same query,
+before a `limit:` counts them; a top-level `qualify:` that needs that CTE takes the
+group-set path (`qualifyNeedsLaterCTE`). A result with nests computes its `having:` in
+that column too, so there its `calculate:` sees the rows the `having:` drops, unlike
+SQL. A `FilterCondition` carries its `ungroupings` as a field does; `getExpandedSegment`
+and `extractNestLevels` collect them from both.
 
 **One group set, no fan-out.** When the only nests are single-stage grain-preserving
 projections — no `reduce` nest, ungrouping, or total, so `maxGroupSet === 0` — there is

@@ -1429,7 +1429,33 @@ describe('query:', () => {
       expect(
         'run:ab->{ calculate: prevc is lag(count()); group_by: astr; having: prevc > 10 }'
       ).toLog(
-        errorMessage('Analytic expressions are not allowed in `having:`')
+        errorMessage(
+          'Analytic expressions are not allowed in `having:`; use `qualify:`'
+        )
+      );
+    });
+    test('all() cannot be used in having', () => {
+      expect(
+        'run:ab->{ group_by: astr; having: acount / all(acount) > 0.1 }'
+      ).toLog(
+        errorMessage(
+          '`all()` and `exclude()` are not allowed in `having:`; use `qualify:`'
+        )
+      );
+    });
+    test('qualify reads analytics and all()', () => {
+      expect(
+        `run:ab->{
+          group_by: astr
+          aggregate: acount
+          calculate: r is rank()
+          qualify: r <= 3, acount / all(acount) > 0.1
+        }`
+      ).toTranslate();
+    });
+    test('qualify is not allowed in select', () => {
+      expect('run:a->{ select: astr; qualify: astr = "x" }').toLog(
+        errorMessage('Illegal statement in a select query operation')
       );
     });
     test('where single', () => {

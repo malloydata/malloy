@@ -8,6 +8,7 @@ import type {FilterCondition} from '../../../model/malloy_types';
 import {
   expressionIsAggregate,
   expressionIsAnalytic,
+  expressionIsUngroupedAggregate,
 } from '../../../model/malloy_types';
 import {isNotUndefined} from '../../utils';
 import {ExprCompare, ExprEquality} from '../expressions/expr-compare';
@@ -155,21 +156,28 @@ export class FilterElement extends MalloyElement {
   }
 }
 
+/**
+ * `where:` filters rows before they are grouped, `having:` filters grouped
+ * rows before window functions run, and `qualify:` filters after them.
+ */
+export type FilterClause = 'where' | 'having' | 'qualify';
+
 export class Filter
   extends ListOf<FilterElement>
   implements QueryPropertyInterface
 {
   elementType = 'filter';
-  havingClause?: boolean;
+  clause?: FilterClause;
   forceQueryClass = undefined;
   queryRefinementStage = LegalRefinementStage.Head;
 
-  set having(isHaving: boolean) {
-    this.elementType = isHaving ? 'having' : 'where';
-    this.havingClause = isHaving;
-    this.queryRefinementStage = isHaving
-      ? LegalRefinementStage.Tail
-      : LegalRefinementStage.Head;
+  setClause(clause: FilterClause) {
+    this.clause = clause;
+    this.elementType = clause;
+    this.queryRefinementStage =
+      clause === 'where'
+        ? LegalRefinementStage.Head
+        : LegalRefinementStage.Tail;
   }
 
   protected checkedFilterCondition(
@@ -180,31 +188,39 @@ export class Filter
 
     // Aggregates are ALSO checked at SQL generation time, but checking
     // here allows better reflection of errors back to user.
-    if (this.havingClause !== undefined) {
-      const isAggregate = expressionIsAggregate(fExpr.expressionType);
-      const isAnalytic = expressionIsAnalytic(fExpr.expressionType);
-      if (this.havingClause) {
-        if (isAnalytic) {
-          filter.logError(
-            'analytic-in-having',
-            'Analytic expressions are not allowed in `having:`'
-          );
-          return;
-        }
-      } else {
-        if (isAnalytic) {
-          filter.logError(
-            'analytic-in-where',
-            'Analytic expressions are not allowed in `where:`'
-          );
-          return;
-        } else if (isAggregate) {
-          filter.logError(
-            'aggregate-in-where',
-            'Aggregate expressions are not allowed in `where:`; use `having:`'
-          );
-        }
+    const isAggregate = expressionIsAggregate(fExpr.expressionType);
+    const isAnalytic = expressionIsAnalytic(fExpr.expressionType);
+    const isUngrouped = expressionIsUngroupedAggregate(fExpr.expressionType);
+    if (this.clause === 'having') {
+      if (isAnalytic) {
+        filter.logError(
+          'analytic-in-having',
+          'Analytic expressions are not allowed in `having:`; use `qualify:`'
+        );
+        return;
       }
+      if (isUngrouped) {
+        filter.logError(
+          'ungrouped-in-having',
+          '`all()` and `exclude()` are not allowed in `having:`; use `qualify:`'
+        );
+        return;
+      }
+    } else if (this.clause === 'where') {
+      if (isAnalytic) {
+        filter.logError(
+          'analytic-in-where',
+          'Analytic expressions are not allowed in `where:`'
+        );
+        return;
+      } else if (isAggregate) {
+        filter.logError(
+          'aggregate-in-where',
+          'Aggregate expressions are not allowed in `where:`; use `having:`'
+        );
+      }
+    } else if (this.clause === 'qualify') {
+      fExpr.isQualify = true;
     }
     return fExpr;
   }
@@ -216,9 +232,10 @@ export class Filter
   }
 
   queryExecute(executeFor: QueryBuilder) {
-    const filterFS = this.havingClause
-      ? executeFor.resultFS
-      : executeFor.inputFS;
+    const filterFS =
+      this.clause === 'having' || this.clause === 'qualify'
+        ? executeFor.resultFS
+        : executeFor.inputFS;
     for (const filter of this.list) {
       const fExpr = this.checkedFilterCondition(filterFS, filter);
       if (fExpr !== undefined) {

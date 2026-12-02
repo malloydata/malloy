@@ -471,6 +471,10 @@ havingStatement
   : HAVING filterClauseList
   ;
 
+qualifyStatement
+  : QUALIFY filterClauseList
+  ;
+
 subQueryDefList
   : exploreQueryDef (COMMA? exploreQueryDef)* COMMA?
   ;
@@ -503,6 +507,7 @@ queryStatement
   | orderByStatement
   | whereStatement
   | havingStatement
+  | qualifyStatement
   | nestStatement
   | sampleStatement
   | timezoneStatement

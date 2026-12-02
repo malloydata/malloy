@@ -180,7 +180,7 @@ export const monarch: Monaco.IMonarchLanguage = {
     keywords: [[/\b(and|for|in|like|not|or|to)\b/, 'keyword.operator.malloy']],
     properties: [
       [
-        /\b(accept|aggregate|calculate|calculation|connection|declare|dimension|drill|except|given|group_by|grouped_by|having|index|join_cross|join_many|join_one|limit|measure|nest|order_by|partition_by|primary_key|query|rename|run|sample|select|timezone|top|type|view|where)(?=:)/,
+        /\b(accept|aggregate|calculate|calculation|connection|declare|dimension|drill|except|given|group_by|grouped_by|having|index|join_cross|join_many|join_one|limit|measure|nest|order_by|partition_by|primary_key|qualify|query|rename|run|sample|select|timezone|top|type|view|where)(?=:)/,
         'keyword.control.malloy',
       ],
       [

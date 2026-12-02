@@ -7,8 +7,7 @@ import {TestTranslator} from '../../lang/test/test-translator';
 import '../../lang/test/parse-expects';
 import {makeQueryModel} from '../query_model';
 
-// all() and exclude() compile to window functions, which SQL does not allow
-// in HAVING. The results are checked in
+// Where a `qualify:` goes in the SQL. The results are checked in
 // test/src/aggregates/aggregates.db-all.spec.ts.
 
 function sqlFor(connection: string, stage: string): string {
@@ -21,36 +20,49 @@ function sqlFor(connection: string, stage: string): string {
   return makeQueryModel(modelDef).compileQuery(query, undefined, false).sql;
 }
 
-const leaf = `
+// The condition of the QUALIFY clause, which ends its SELECT
+function qualifyClause(sql: string): string | undefined {
+  return sql.split(/\n\s*QUALIFY /)[1]?.split(/\n\s*(\)|ORDER BY)/)[0];
+}
+
+const readsAll = `
   group_by: astr
   aggregate: c is count()
-  having: count() / all(count()) > 0.05`;
+  qualify: count() / all(count()) > 0.05`;
 
-describe('a having: that reads all() or exclude()', () => {
-  test('is a QUALIFY where the dialect has one', () => {
-    const sql = sqlFor('_db_', leaf);
-    // QUALIFY ends stage 0's SELECT, which a line starting with ) closes
-    const qualify = sql.split(/\n\s*QUALIFY /)[1]?.split(/\n\s*\)/)[0];
-    expect(qualify).toMatch(/OVER \(/);
-    expect(sql).not.toMatch(/HAVING/);
+describe('qualify:', () => {
+  test('is a QUALIFY clause where the dialect has one', () => {
+    const sql = sqlFor('_db_', readsAll);
+    expect(qualifyClause(sql)).toMatch(/OVER \(/);
     expect(sql).not.toMatch(/__delete__/);
   });
 
-  test('is applied in a later CTE on Presto, which has no QUALIFY', () => {
-    const sql = sqlFor('_presto_', leaf);
-    expect(sql).not.toMatch(/QUALIFY/);
-    expect(sql).not.toMatch(/HAVING/);
-    expect(sql).toMatch(/__delete__\d+ = 1/);
-  });
-
-  test('a having: which reads neither stays in HAVING', () => {
+  test('with no nest, is a QUALIFY on the one SELECT', () => {
     const sql = sqlFor(
       '_db_',
       `group_by: astr
-      aggregate: c is count(), a is all(count())
-      having: c > 1`
+      aggregate: c is count()
+      calculate: r is rank()
+      qualify: r <= 3`
     );
-    expect(sql).toMatch(/^\s*HAVING /m);
+    expect(sql).not.toMatch(/WITH/);
+    expect(qualifyClause(sql)).toMatch(/RANK\(\) OVER/);
+  });
+
+  test('is applied in a later CTE on Presto, which has no QUALIFY', () => {
+    const sql = sqlFor('_presto_', readsAll);
     expect(sql).not.toMatch(/QUALIFY/);
+    expect(sql).toMatch(/__delete__\d+ = 1/);
+  });
+
+  test('which reads no window function is applied in a later CTE', () => {
+    const sql = sqlFor(
+      '_db_',
+      `group_by: astr
+      aggregate: c is count()
+      qualify: c > 3`
+    );
+    expect(sql).not.toMatch(/QUALIFY/);
+    expect(sql).toMatch(/__delete__\d+ = 1/);
   });
 });

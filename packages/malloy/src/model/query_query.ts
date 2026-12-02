@@ -330,29 +330,51 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
  * source and filters the rows every aggregate reads, ungrouped ones included.
  * A `having:` on a dimension is a scalar too, but reads output fields: it keeps
  * or drops result rows and changes no aggregate. Any other `having:` reads an
- * aggregate.
+ * aggregate. A `qualify:` keeps or drops result rows after window functions
+ * have read them.
  */
-type FilterKind = 'where' | 'dimensionHaving' | 'having';
-
-/**
- * Does a `having:` of this result read `all()` or `exclude()`? Those compile
- * to window functions, which SQL does not allow in `HAVING`.
- */
-function havingReadsUngrouped(resultSet: FieldInstanceResult): boolean {
-  return (resultSet.firstSegment.filterList ?? []).some(
-    cond =>
-      filterKind(cond) === 'having' &&
-      expressionIsUngroupedAggregate(cond.expressionType)
-  );
-}
+type FilterKind = 'where' | 'dimensionHaving' | 'having' | 'qualify';
 
 function filterKind(cond: FilterCondition): FilterKind | undefined {
+  if (cond.isQualify) return 'qualify';
   if (expressionIsCalculation(cond.expressionType)) return 'having';
   if (!expressionIsScalar(cond.expressionType)) return undefined;
   for (const e of exprWalk(cond.e)) {
     if (e.node === 'outputField') return 'dimensionHaving';
   }
   return 'where';
+}
+
+/**
+ * Can this result's `qualify:` be a SQL QUALIFY clause? Only where the
+ * dialect has one, and only when the condition reads a window function, since
+ * some dialects refuse a QUALIFY with none. Otherwise it is computed as a
+ * column and the rows it rejects are dropped in a later CTE.
+ */
+function qualifyIsClause(
+  resultSet: FieldInstanceResult,
+  dialect: Dialect
+): boolean {
+  return (
+    dialect.supportsQualify &&
+    (resultSet.firstSegment.filterList ?? []).some(
+      cond =>
+        filterKind(cond) === 'qualify' &&
+        (expressionIsAnalytic(cond.expressionType) ||
+          expressionIsUngroupedAggregate(cond.expressionType))
+    )
+  );
+}
+
+/** Does this result have a `qualify:` which has to run in a later CTE? */
+function qualifyNeedsLaterCTE(
+  resultSet: FieldInstanceResult,
+  dialect: Dialect
+): boolean {
+  const hasQualify = (resultSet.firstSegment.filterList ?? []).some(
+    cond => filterKind(cond) === 'qualify'
+  );
+  return hasQualify && !qualifyIsClause(resultSet, dialect);
 }
 
 /** Query builder object. */
@@ -1785,6 +1807,8 @@ export class QueryQuery extends QueryField {
     s += sqlGroupBy(this.parent.dialect, columns);
 
     s += this.generateSQLFilters(this.rootResult, 'having').sql('having');
+    // Reached only when the qualify: is a QUALIFY clause (generateSQL)
+    s += this.generateSQLFilters(this.rootResult, 'qualify').sql('qualify');
 
     // order by, limit
     s += this.parent.dialect.sqlOrderByLimit(
@@ -1979,34 +2003,43 @@ export class QueryQuery extends QueryField {
     //  leaf turtles can have their having clauses in the main query
     //  turtles with leaves need to promote their state to their
     //  children.
+    // A result with no children puts its having: in HAVING and its qualify:
+    // in QUALIFY when it can. Anything else is computed as the __delete__N
+    // column, and generateSQLHavingLimit drops the rows it rejects.
+    const root = resultSet.root();
+    const isLeaf = resultSet.childGroups.length === 1;
+    const inGroupSet = (cond: AndChain) =>
+      `(group_set<>${resultSet.groupSet} OR (group_set=${
+        resultSet.groupSet
+      } AND (${cond.sql()})))`;
+    const deleteUnless = new AndChain();
     const having = this.generateSQLFilters(resultSet, 'having');
     if (!having.empty()) {
-      // if we have no children, the having can run at the root level: in
-      // HAVING, or in QUALIFY when it reads all() or exclude(). A dialect
-      // with no QUALIFY computes it as a column, like a result with children.
-      const readsUngrouped = havingReadsUngrouped(resultSet);
-      if (
-        resultSet.childGroups.length === 1 &&
-        (!readsUngrouped || this.parent.dialect.supportsQualify)
-      ) {
-        const root = resultSet.root();
-        (readsUngrouped ? root.qualifyConditions : root.havings).add(
-          `(group_set<>${resultSet.groupSet} OR (group_set=${
-            resultSet.groupSet
-          } AND (${having.sql()})))`
-        );
+      if (isLeaf) {
+        root.havings.add(inGroupSet(having));
       } else {
-        resultSet.hasHaving = true;
-        output.columns.push(
-          aliasedColumn(
-            `CASE WHEN group_set=${
-              resultSet.groupSet
-            } THEN CASE WHEN ${having.sql()} THEN 0 ELSE 1 END END`,
-            `__delete__${resultSet.groupSet}`,
-            {isDimension: false}
-          )
-        );
+        deleteUnless.addChain(having);
       }
+    }
+    const qualify = this.generateSQLFilters(resultSet, 'qualify');
+    if (!qualify.empty()) {
+      if (isLeaf && qualifyIsClause(resultSet, this.parent.dialect)) {
+        root.qualifyConditions.add(inGroupSet(qualify));
+      } else {
+        deleteUnless.addChain(qualify);
+      }
+    }
+    if (!deleteUnless.empty()) {
+      resultSet.hasDeleteColumn = true;
+      output.columns.push(
+        aliasedColumn(
+          `CASE WHEN group_set=${
+            resultSet.groupSet
+          } THEN CASE WHEN ${deleteUnless.sql()} THEN 0 ELSE 1 END END`,
+          `__delete__${resultSet.groupSet}`,
+          {isDimension: false}
+        )
+      );
     }
   }
 
@@ -2106,7 +2139,7 @@ export class QueryQuery extends QueryField {
     const resultsWithHavingOrLimit = this.rootResult.selectStructs(
       [],
       (result: FieldInstanceResult) =>
-        result.hasHaving || usesShaveLimit(result)
+        result.hasDeleteColumn || usesShaveLimit(result)
     );
 
     if (resultsWithHavingOrLimit.length > 0) {
@@ -2117,7 +2150,7 @@ export class QueryQuery extends QueryField {
       )) {
         const hasLimit = usesShaveLimit(result);
         hasResultsWithChildren ||=
-          result.childGroups.length > 1 && (hasLimit || result.hasHaving);
+          result.childGroups.length > 1 && (hasLimit || result.hasDeleteColumn);
         hasAnyLimits ||= hasLimit;
 
         // find all the parent dimension names.
@@ -2145,7 +2178,7 @@ export class QueryQuery extends QueryField {
       for (const result of resultsWithHavingOrLimit) {
         // A result with no children whose having: is a column drops the rows
         // it rejects with the leaf limits.
-        if (result.hasHaving && result.childGroups.length === 1) {
+        if (result.hasDeleteColumn && result.childGroups.length === 1) {
           hasLeafDeleteColumns = true;
           limitSimpleFilters.push(
             `(GROUP_SET = ${result.groupSet} AND __delete__${result.groupSet} = 1)`
@@ -2190,7 +2223,7 @@ export class QueryQuery extends QueryField {
 
           // if this has nested data and a having, we want to partition by the 'having' so we don't count
           // deleted rows.
-          if (result.hasHaving) {
+          if (result.hasDeleteColumn) {
             p = p + `, __delete__${result.groupSet}`;
           }
 
@@ -2243,7 +2276,7 @@ export class QueryQuery extends QueryField {
         for (const result of resultsWithHavingOrLimit) {
           const testKey: string[] = [];
           // parent group
-          if (result.hasHaving && result.childGroups.length > 1) {
+          if (result.hasDeleteColumn && result.childGroups.length > 1) {
             testKey.push(`__delete__${result.groupSet}`);
           }
           // limit
@@ -2872,8 +2905,8 @@ export class QueryQuery extends QueryField {
    * struct to compile expressions on, and the `where:` conditions compiled
    * for it. `why` instead, a clause for an error, when it cannot be
    * computed in place: when any condition is not of one element (a
-   * `having:` is an aggregate), or when `filters` or `values` read anything
-   * but an element's own fields.
+   * `having:` is an aggregate, a `qualify:` follows windows), or when
+   * `filters` or `values` read anything but an element's own fields.
    *
    * An aggregate whose `structPath` passes through an array inside the
    * elements is over that inner array's elements, all in one: the inner
@@ -2893,6 +2926,9 @@ export class QueryQuery extends QueryField {
         nested?: NestedArrayAggregate;
       }
     | {why: string} {
+    if (filters.some(f => f.isQualify)) {
+      return {why: 'it has a `qualify:`'};
+    }
     if (!filters.every(f => expressionIsScalar(f.expressionType))) {
       return {why: 'it has a `having:`'};
     }
@@ -3301,11 +3337,21 @@ export class QueryQuery extends QueryField {
 
     this.rootResult.assignFieldsToGroups();
 
-    this.rootResult.isComplexQuery ||= this.maxDepth > 0 || r.isComplex;
+    // A qualify: which isn't a QUALIFY clause needs the later CTE the
+    // group-set fan-out writes.
+    const qualifyNeedsCTE = qualifyNeedsLaterCTE(
+      this.rootResult,
+      this.parent.dialect
+    );
+    this.rootResult.isComplexQuery ||=
+      this.maxDepth > 0 || r.isComplex || qualifyNeedsCTE;
     // A complex query needs the group-set fan-out unless it has just one group
     // set (only single-stage projection nests), in which case generateSimpleSQL
     // emits the same no-fan-out form a non-nested query gets.
-    if (this.rootResult.isComplexQuery && !this.canUseSingleGroupSetSQL()) {
+    if (
+      this.rootResult.isComplexQuery &&
+      (qualifyNeedsCTE || !this.canUseSingleGroupSetSQL())
+    ) {
       return this.generateComplexSQL(stageWriter);
     }
     return this.generateSimpleSQL(stageWriter);
