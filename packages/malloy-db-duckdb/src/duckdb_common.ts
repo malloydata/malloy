@@ -78,6 +78,7 @@ export abstract class DuckDBCommon
     return false;
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   public canPersist(): this is PersistSQLResults {
     return true;
   }
@@ -200,6 +201,7 @@ export abstract class DuckDBCommon
     await this.runRawSQL('SELECT 1');
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   public async manifestTemporaryTable(sqlCommand: string): Promise<string> {
     const hash = makeDigest(sqlCommand);
     const tableName = `tt${hash.slice(0, this.dialect.maxIdentifierLength - 2)}`;

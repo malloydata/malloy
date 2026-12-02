@@ -110,6 +110,7 @@ export interface Connection extends InfoConnection {
   // TODO feature-sql-block Comment
   isPool(): this is PooledConnection;
 
+  /** @deprecated See `PersistSQLResults`. */
   canPersist(): this is PersistSQLResults;
 
   canStream(): this is StreamingConnection;
@@ -151,7 +152,14 @@ export interface PooledConnection extends Connection {
   isPool(): this is PooledConnection;
 }
 
+/**
+ * @deprecated A temporary table belongs to the database session that created
+ * it, and a connection does not promise that two queries share a session, so
+ * the query that reads the table may not find it. This exists only for the
+ * deprecated `ModelMaterializer.search()`, and is removed with it.
+ */
 export interface PersistSQLResults extends Connection {
+  /** @deprecated See `PersistSQLResults`. */
   manifestTemporaryTable(sqlCommand: string): Promise<string>;
 }
 

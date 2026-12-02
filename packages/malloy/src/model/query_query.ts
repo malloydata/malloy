@@ -66,6 +66,7 @@ import {
   AndChain,
   indent,
   getDialectFieldList,
+  FIELDLESS_ALL_KEY,
   groupingKey,
   caseGroup,
   exprWalk,
@@ -373,6 +374,24 @@ function stageNames(segment: PipeSegment): string[] {
   ];
 }
 
+/**
+ * What a condition in a query's `filterList` filters. A `where:` reads the
+ * source and filters the rows every aggregate reads, ungrouped ones included.
+ * A `having:` on a dimension is a scalar too, but reads output fields: it keeps
+ * or drops result rows and changes no aggregate. Any other `having:` reads an
+ * aggregate.
+ */
+type FilterKind = 'where' | 'dimensionHaving' | 'having';
+
+function filterKind(cond: FilterCondition): FilterKind | undefined {
+  if (expressionIsCalculation(cond.expressionType)) return 'having';
+  if (!expressionIsScalar(cond.expressionType)) return undefined;
+  for (const e of exprWalk(cond.e)) {
+    if (e.node === 'outputField') return 'dimensionHaving';
+  }
+  return 'where';
+}
+
 /** Query builder object. */
 export class QueryQuery extends QueryField {
   fieldDef: TurtleDef;
@@ -600,29 +619,22 @@ export class QueryQuery extends QueryField {
 
       destResult.resultUsesUngrouped = true;
 
-      if (ungrouping.refFields && ungrouping.refFields.length > 0) {
-        const refType = ungrouping.exclude ? 'exclude' : 'all';
-        const key = groupingKey(refType, ungrouping.refFields);
-        if (destResult.ungroupedSets.get(key) === undefined) {
-          destResult.ungroupedSets.set(key, {
-            type: refType,
-            fields: ungrouping.refFields,
-            groupSet: -1,
-          });
-        }
-      }
-
-      destResult.resultUsesUngrouped = true;
-
-      if (ungrouping.refFields && ungrouping.refFields.length > 0) {
-        const refType = ungrouping.exclude ? 'exclude' : 'all';
-        const key = groupingKey(refType, ungrouping.refFields);
-        if (destResult.ungroupedSets.get(key) === undefined) {
-          destResult.ungroupedSets.set(key, {
-            type: refType,
-            fields: ungrouping.refFields,
-            groupSet: -1,
-          });
+      // all(x, f) and exclude() read a group set of their own. So does a
+      // field-less all(x) in a nest with a `where:`: otherwise it reads the
+      // parent's group set, which that `where:` doesn't filter.
+      const fields = ungrouping.refFields ?? [];
+      const nestWithWhere =
+        destResult.parent !== undefined &&
+        (destResult.firstSegment.filterList ?? []).some(
+          c => filterKind(c) === 'where'
+        );
+      if (fields.length > 0 || nestWithWhere) {
+        const type =
+          fields.length > 0 && ungrouping.exclude ? 'exclude' : 'all';
+        const key =
+          fields.length > 0 ? groupingKey(type, fields) : FIELDLESS_ALL_KEY;
+        if (!destResult.ungroupedSets.has(key)) {
+          destResult.ungroupedSets.set(key, {type, fields, groupSet: -1});
         }
       }
     }
@@ -746,8 +758,7 @@ export class QueryQuery extends QueryField {
 
   generateSQLFilters(
     resultStruct: FieldInstanceResult,
-    which: 'where' | 'having'
-    // filterList: FilterCondition[] | undefined = undefined
+    ...kinds: FilterKind[]
   ): AndChain {
     const resultFilters = new AndChain();
     const list = resultStruct.firstSegment.filterList;
@@ -760,10 +771,8 @@ export class QueryQuery extends QueryField {
     for (const cond of list || []) {
       const context = this.parent;
 
-      if (
-        (which === 'having' && expressionIsCalculation(cond.expressionType)) ||
-        (which === 'where' && expressionIsScalar(cond.expressionType))
-      ) {
+      const kind = filterKind(cond);
+      if (kind !== undefined && kinds.includes(kind)) {
         const sqlClause = exprToSQL(resultStruct, context, cond.e, undefined);
         resultFilters.add(sqlClause);
       }
@@ -1809,7 +1818,11 @@ export class QueryQuery extends QueryField {
     s += indent(columns.map(c => ` ${c.sql}`).join(',\n')) + '\n';
 
     s += this.generateSQLJoins(stageWriter);
-    s += this.generateSQLFilters(this.rootResult, 'where').sql('where');
+    s += this.generateSQLFilters(
+      this.rootResult,
+      'where',
+      'dimensionHaving'
+    ).sql('where');
     s += sqlGroupBy(this.parent.dialect, columns);
 
     s += this.generateSQLFilters(this.rootResult, 'having').sql('having');
@@ -2044,12 +2057,25 @@ export class QueryQuery extends QueryField {
         // can't isolate it from the parent, and its childGroups is empty (no
         // group_set of its own) which would emit a broken `group_set IN ()`.
         if (fir.firstSegment.type !== 'project') {
-          const turtleWhere = this.generateSQLFilters(fir, 'where');
-          if (turtleWhere.present()) {
-            const groupSets = fir.childGroups.join(',');
+          // A nest's `where:` filters its rows and the rows its `all()` and
+          // `exclude()` read, and those of the nests in it.
+          const nestWhere = this.generateSQLFilters(fir, 'where');
+          if (nestWhere.present()) {
             wheres.add(
-              `(group_set NOT IN (${groupSets})` +
-                ` OR (group_set IN (${groupSets}) AND (${turtleWhere.sql()})))`
+              this.whereInGroupSets(
+                [...fir.childGroups, ...fir.ungroupedGroupSets()],
+                nestWhere
+              )
+            );
+          }
+          // A `having:` on a dimension keeps or drops the nest's rows only.
+          const nestDimensionHaving = this.generateSQLFilters(
+            fir,
+            'dimensionHaving'
+          );
+          if (nestDimensionHaving.present()) {
+            wheres.add(
+              this.whereInGroupSets(fir.childGroups, nestDimensionHaving)
             );
           }
         }
@@ -2059,10 +2085,28 @@ export class QueryQuery extends QueryField {
     return wheres;
   }
 
+  /** `cond` on the rows of `groupSets`; every other row passes. */
+  private whereInGroupSets(groupSets: number[], cond: AndChain): string {
+    const sets = groupSets.join(',');
+    return `(group_set NOT IN (${sets}) OR (group_set IN (${sets}) AND (${cond.sql()})))`;
+  }
+
   generateSQLWhereTurtled(): string {
-    const wheres = this.generateSQLFilters(this.rootResult, 'where');
-    wheres.addChain(this.generateSQLWhereChildren(this.rootResult));
-    return wheres.sql('where');
+    const root = this.rootResult;
+    const where = this.generateSQLFilters(root, 'where');
+    // A `having:` on a dimension keeps or drops result rows, not the rows an
+    // ungrouped aggregate reads. A query with no compute-only group sets has
+    // only result rows, and keeps the plain condition it had before.
+    const dimensionHaving = this.generateSQLFilters(root, 'dimensionHaving');
+    if (dimensionHaving.present()) {
+      where.add(
+        root.computeOnlyGroups.length > 0
+          ? this.whereInGroupSets(root.childGroups, dimensionHaving)
+          : dimensionHaving.sql()
+      );
+    }
+    where.addChain(this.generateSQLWhereChildren(root));
+    return where.sql('where');
   }
 
   // iterate over the nested queries looking for Havings and Limits
@@ -2763,7 +2807,11 @@ export class QueryQuery extends QueryField {
       let filterSQL: string | undefined;
       if (strategy.kind === 'project') {
         limit = strategy.limit;
-        const where = this.generateSQLFilters(resultStruct, 'where');
+        const where = this.generateSQLFilters(
+          resultStruct,
+          'where',
+          'dimensionHaving'
+        );
         if (where.present()) {
           filterSQL = where.sql();
         }
@@ -3849,7 +3897,11 @@ class QueryQueryIndexStage extends QueryQuery {
 
     s += dialect.sqlGroupSetTable(fields.length) + '\n';
 
-    s += this.generateSQLFilters(this.rootResult, 'where').sql('where');
+    s += this.generateSQLFilters(
+      this.rootResult,
+      'where',
+      'dimensionHaving'
+    ).sql('where');
 
     s += sqlGroupBy(dialect, grouped);
     s += dialect.sqlOrderByLimit([], limit);

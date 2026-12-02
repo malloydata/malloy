@@ -79,8 +79,15 @@ export class FieldInstanceField implements FieldInstance {
   getSQL() {
     let exp = this.generateExpression(); // Changed from this.f.generateExpression(this.parent)
     if (isScalarField(this.f)) {
+      // A top-level dimension is on every row and needs no gate, except when
+      // a compute-only group set ungroups it: on that group set's rows it
+      // must be NULL.
+      const root = this.parent.root();
       exp = caseGroup(
-        this.parent.groupSet > 0
+        this.parent.groupSet > 0 ||
+          root.computeOnlyGroups.some(
+            g => !this.additionalGroupSets.includes(g)
+          )
           ? this.parent.childGroups.concat(this.additionalGroupSets)
           : [],
         exp
@@ -379,6 +386,14 @@ export class FieldInstanceResult implements FieldInstance {
     return ret;
   }
 
+  /** The compute-only group sets of this result and of every nest in it. */
+  ungroupedGroupSets(): number[] {
+    return [
+      ...[...this.ungroupedSets.values()].map(u => u.groupSet),
+      ...this.structs().flatMap(s => s.ungroupedGroupSets()),
+    ];
+  }
+
   structs(): FieldInstanceResult[] {
     const ret: FieldInstanceResult[] = [];
     for (const e of this.allFields.values()) {
@@ -503,12 +518,16 @@ export class FieldInstanceResult implements FieldInstance {
             .map(fi => fi.f.getIdentifier())
         );
       }
+      // An all() ungroups this level's fields only: a field of an outer
+      // level with the same name as one here stays a partition.
+      const excluded =
+        firstScope || ungroupSet?.type === 'exclude' ? excludeFields : [];
       ret = ret.concat(
         p.fields(
           fi =>
             isScalarField(fi.f) &&
             fi.fieldUsage.type === 'result' &&
-            excludeFields.indexOf(fi.f.getIdentifier()) === -1
+            excluded.indexOf(fi.f.getIdentifier()) === -1
         )
       );
       p = p.parent;

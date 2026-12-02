@@ -230,6 +230,7 @@ export abstract class BaseConnection implements Connection {
     return false;
   }
 
+  /** @deprecated See `PersistSQLResults`. */
   canPersist(): this is PersistSQLResults {
     return false;
   }

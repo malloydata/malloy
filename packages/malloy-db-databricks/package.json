@@ -1,6 +1,6 @@
 {
   "name": "@malloydata/db-databricks",
-  "version": "0.0.441",
+  "version": "0.0.442",
   "license": "MIT",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -23,7 +23,7 @@
   },
   "dependencies": {
     "@databricks/sql": "1.15.0",
-    "@malloydata/malloy": "0.0.441",
+    "@malloydata/malloy": "0.0.442",
     "@types/node": "^24.19.2"
   }
 }
