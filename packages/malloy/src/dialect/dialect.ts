@@ -273,6 +273,36 @@ export interface IntegerTypeMapping {
 }
 
 /**
+ * Default integer ranges: 32-bit integers are 'integer', larger are 'bigint'.
+ */
+export const DEFAULT_INTEGER_TYPE_MAPPINGS: IntegerTypeMapping[] = [
+  {min: BigInt(MIN_INT32), max: BigInt(MAX_INT32), numberType: 'integer'},
+  {min: MIN_INT64, max: MAX_INT64, numberType: 'bigint'},
+];
+
+/**
+ * The number type of a numeric literal's digits: a decimal is a float, an
+ * integer takes the first range in `mappings` that holds it, and an integer
+ * outside every range is a bigint (SQL fails on it at runtime).
+ */
+export function numberLiteralType(
+  value: string,
+  mappings: IntegerTypeMapping[] = DEFAULT_INTEGER_TYPE_MAPPINGS
+): {type: 'number'; numberType: 'integer' | 'float' | 'bigint'} {
+  const isInteger = /^-?\d+$/.test(value);
+  if (!isInteger) {
+    return {type: 'number', numberType: 'float'};
+  }
+  const bigValue = BigInt(value);
+  for (const mapping of mappings) {
+    if (bigValue >= mapping.min && bigValue <= mapping.max) {
+      return {type: 'number', numberType: mapping.numberType};
+    }
+  }
+  return {type: 'number', numberType: 'bigint'};
+}
+
+/**
  * How a dialect adds a value to the hash of its row, for a symmetric SUM or
  * AVG. Which form depends on whether an exact decimal type can hold a sum of
  * the dialect's hashes and still have fractional digits for a value.
@@ -464,10 +494,7 @@ export abstract class Dialect {
    * The array is searched in order; the first matching range determines the type.
    * Default: small integers (≤32-bit) → 'integer', larger → 'bigint'.
    */
-  integerTypeMappings: IntegerTypeMapping[] = [
-    {min: BigInt(MIN_INT32), max: BigInt(MAX_INT32), numberType: 'integer'},
-    {min: MIN_INT64, max: MAX_INT64, numberType: 'bigint'},
-  ];
+  integerTypeMappings: IntegerTypeMapping[] = DEFAULT_INTEGER_TYPE_MAPPINGS;
 
   /**
    * Determine the Malloy number type for a numeric literal.
@@ -476,20 +503,7 @@ export abstract class Dialect {
     type: 'number';
     numberType: 'integer' | 'float' | 'bigint';
   } {
-    const isInteger = /^-?\d+$/.test(value);
-    if (!isInteger) {
-      return {type: 'number', numberType: 'float'};
-    }
-
-    const bigValue = BigInt(value);
-    for (const mapping of this.integerTypeMappings) {
-      if (bigValue >= mapping.min && bigValue <= mapping.max) {
-        return {type: 'number', numberType: mapping.numberType};
-      }
-    }
-
-    // Value exceeds all supported ranges - let SQL fail at runtime
-    return {type: 'number', numberType: 'bigint'};
+    return numberLiteralType(value, this.integerTypeMappings);
   }
 
   /**

@@ -2064,6 +2064,61 @@ describe('number subtype propagation', () => {
       expect(getNumberType(result)).toBe('float');
     });
 
+    test('unknown + bigint returns bigint subtype', () => {
+      const e = new BetaExpression('ai::number + abig');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('bigint');
+    });
+
+    test('bigint * unknown returns bigint subtype', () => {
+      const e = new BetaExpression('abig * ai::number');
+      e.compile();
+      const result = e.generated();
+      expect(result.type).toBe('number');
+      expect(getNumberType(result)).toBe('bigint');
+    });
+
+    // A number literal takes the other side's subtype, but never less than
+    // its digits require. bq_a is on BigQuery, where an integer literal is
+    // a bigint by default.
+    describe.each(['ab', 'bq_a'])('on %s', sourceName => {
+      test.each([
+        ['ai::number + 1', undefined],
+        ['1 + ai::number', undefined],
+        ['abig + 1', 'bigint'],
+        ['ai + 1', 'integer'],
+        ['af + 1', 'float'],
+        ['ai + 3000000000', 'bigint'],
+        ['ai::number + 1.5', 'float'],
+        ['ai::number + -1', undefined],
+        ['-1 + ai::number', undefined],
+        ['ai + -1', 'integer'],
+        ['ai + -3000000000', 'bigint'],
+      ])('%s has subtype %s', (src, subtype) => {
+        const e = new BetaExpression(src, undefined, sourceName);
+        e.compile();
+        const result = e.generated();
+        expect(result.type).toBe('number');
+        expect(getNumberType(result)).toBe(subtype);
+      });
+    });
+
+    test('on BigQuery, cast(x as number) - 1 has no subtype', () => {
+      // On BigQuery an integer literal is a bigint by default, but here it
+      // takes the cast's subtype, which is unknown (it is a FLOAT64).
+      const m = new TestTranslator(
+        "source: s is _bq_.table('aTable') extend { dimension: yr is astr::number - 1 }"
+      );
+      expect(m).toTranslate();
+      const yr = m.getSourceDef('s')?.fields.find(f => f.name === 'yr');
+      expect(yr?.type).toBe('number');
+      expect(
+        yr?.type === 'number' ? yr.numberType : 'not a number'
+      ).toBeUndefined();
+    });
+
     test('float + bigint returns float subtype', () => {
       const e = new BetaExpression('af + abig');
       e.compile();
