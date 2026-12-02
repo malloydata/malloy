@@ -63,6 +63,7 @@ import {
   AndChain,
   indent,
   getDialectFieldList,
+  FIELDLESS_ALL_KEY,
   groupingKey,
   caseGroup,
   exprWalk,
@@ -576,7 +577,8 @@ export class QueryQuery extends QueryField {
       if (fields.length > 0 || nestWithWhere) {
         const type =
           fields.length > 0 && ungrouping.exclude ? 'exclude' : 'all';
-        const key = groupingKey(type, fields);
+        const key =
+          fields.length > 0 ? groupingKey(type, fields) : FIELDLESS_ALL_KEY;
         if (!destResult.ungroupedSets.has(key)) {
           destResult.ungroupedSets.set(key, {type, fields, groupSet: -1});
         }
