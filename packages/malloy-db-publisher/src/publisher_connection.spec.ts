@@ -783,7 +783,7 @@ describe('db:Publisher', () => {
         );
       });
 
-      it('reports the remote run stats by the time the stream ends, and never sends the callback', async () => {
+      it('reports the remote run stats before the rows, and never sends the callback', async () => {
         const remote: MalloyQueryData = {
           rows: [{id: 1}],
           totalRows: 1,
@@ -823,7 +823,7 @@ describe('db:Publisher', () => {
           seen.push(`row ${row['id']}`);
         }
 
-        expect(seen).toEqual(['row 1', 'stats 1234']);
+        expect(seen).toEqual(['stats 1234', 'row 1']);
         expect(mockConnectionsApi.postQuerydata.mock.calls[0][2].options).toBe(
           '{}'
         );

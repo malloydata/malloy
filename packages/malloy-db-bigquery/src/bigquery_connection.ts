@@ -9,9 +9,7 @@ import type {
   PagedResponse,
   Query,
   QueryResultsOptions,
-  QueryRowsCallback,
   RowMetadata,
-  SimpleQueryRowsCallback,
 } from '@google-cloud/bigquery';
 import {BigQuery as BigQuerySDK} from '@google-cloud/bigquery';
 import type bigquery from '@google-cloud/bigquery/build/src/types';
@@ -39,7 +37,6 @@ import {
   mkArrayDef,
   Malloy,
   StandardSQLDialect,
-  toAsyncGenerator,
   sqlKey,
   makeDigest,
   decodeDottedTablePath,
@@ -1124,6 +1121,31 @@ export class BigQueryConnection
     if (abortSignal?.aborted) {
       throw new Error('BigQuery query was aborted before it started.');
     }
+    const {job, stopCancelOnAbort} = await this.startBigQueryJob(
+      sqlCommand,
+      createQueryJobOptions,
+      abortSignal
+    );
+    try {
+      return await this.getBigQueryResults(
+        job,
+        getQueryResultsOptions,
+        abortSignal
+      );
+    } finally {
+      stopCancelOnAbort();
+    }
+  }
+
+  /**
+   * Create a job for `sqlCommand` that is cancelled if `abortSignal` fires.
+   * Call `stopCancelOnAbort` once done with the job.
+   */
+  private async startBigQueryJob(
+    sqlCommand: string,
+    createQueryJobOptions: Query | undefined,
+    abortSignal: AbortSignal | undefined
+  ): Promise<{job: Job; stopCancelOnAbort: () => void}> {
     const job = await this.createBigQueryJob({
       query: sqlCommand,
       ...createQueryJobOptions,
@@ -1136,34 +1158,44 @@ export class BigQueryConnection
     if (abortSignal?.aborted) {
       cancel();
     }
+    return {
+      job,
+      stopCancelOnAbort: () =>
+        abortSignal?.removeEventListener('abort', cancel),
+    };
+  }
 
-    try {
-      // Poll for results until the job completes or the connection's
-      // configured timeout elapses; a single getQueryResults call can't wait
-      // out a long-running query (see getQueryResultsUntilComplete). The
-      // deadline is the same resolved timeout that bounds the job's
-      // jobTimeoutMs, so the client stops waiting right about when BigQuery
-      // stops running the job.
-      return await getQueryResultsUntilComplete(
-        job,
-        {
-          wrapIntegers: {
-            integerTypeCastFunction: (val: string | number) => {
-              const num = Number(val);
-              if (Number.isSafeInteger(num)) {
-                return num;
-              }
-              return String(val);
-            },
+  /** Fetch one page of a job's results, waiting for the job to complete. */
+  private getBigQueryResults(
+    job: Job,
+    getQueryResultsOptions: QueryResultsOptions | undefined,
+    abortSignal: AbortSignal | undefined
+  ): Promise<
+    PagedResponse<RowMetadata, Query, bigquery.IGetQueryResultsResponse>
+  > {
+    // Poll for results until the job completes or the connection's
+    // configured timeout elapses; a single getQueryResults call can't wait
+    // out a long-running query (see getQueryResultsUntilComplete). The
+    // deadline is the same resolved timeout that bounds the job's
+    // jobTimeoutMs, so the client stops waiting right about when BigQuery
+    // stops running the job.
+    return getQueryResultsUntilComplete(
+      job,
+      {
+        wrapIntegers: {
+          integerTypeCastFunction: (val: string | number) => {
+            const num = Number(val);
+            if (Number.isSafeInteger(num)) {
+              return num;
+            }
+            return String(val);
           },
-          ...getQueryResultsOptions,
         },
-        this.resolvedTimeoutMs(),
-        {abortSignal}
-      );
-    } finally {
-      abortSignal?.removeEventListener('abort', cancel);
-    }
+        ...getQueryResultsOptions,
+      },
+      this.resolvedTimeoutMs(),
+      {abortSignal}
+    );
   }
 
   private async createBigQueryJob(createQueryJobOptions?: Query): Promise<Job> {
@@ -1196,78 +1228,77 @@ export class BigQueryConnection
     return url;
   }
 
-  public runSQLStream(
+  /**
+   * Streams through the same job path as runSQL, so a streamed query gets the
+   * same location, billing cap (maximumBytesBilled), timeout, integer handling
+   * and cancel-on-abort. Each page after the first is fetched by its
+   * pageToken. An abort ends the stream without an error, as other drivers'
+   * streams do.
+   */
+  public async *runSQLStream(
     sqlCommand: string,
     {rowLimit, abortSignal, queryMetadata, onRunStats}: RunSQLOptions = {}
   ): AsyncIterableIterator<QueryRecord> {
+    if (abortSignal?.aborted) {
+      return;
+    }
     const labels = toBigQueryLabels(this.queryMetadataBag(queryMetadata));
-    const query = this.prependSetupSQL(sqlCommand);
-    const streamBigQuery = (
-      onError: (error: Error) => void,
-      onData: (data: QueryRecord) => void,
-      onEnd: () => void
-    ) => {
+    const {job, stopCancelOnAbort} = await this.startBigQueryJob(
+      sqlCommand,
+      labels ? {labels} : {},
+      abortSignal
+    );
+    try {
       let index = 0;
-      let bytesProcessed: string | number | undefined;
-      const fail = (error: unknown) =>
-        onError(error instanceof Error ? error : new Error(String(error)));
-      // Paged as the SDK's own query stream (createQueryStream) pages: the
-      // first page from query(), the rest from the job's getQueryResults.
-      // Paged here rather than through that stream because the stream keeps
-      // each page's response, which carries the bytes the query processed,
-      // to itself.
-      const onPage: QueryRowsCallback = (err, rows, nextQuery, response) => {
+      let pageToken: string | undefined;
+      let isFirstPage = true;
+      do {
+        let page: PagedResponse<
+          RowMetadata,
+          Query,
+          bigquery.IGetQueryResultsResponse
+        >;
         try {
-          if (err) {
-            fail(err);
-            return;
-          }
-          if (response?.totalBytesProcessed !== undefined) {
-            bytesProcessed = response.totalBytesProcessed ?? undefined;
-          }
-          const job = (nextQuery as {job?: Job} | null | undefined)?.job;
-          let more = job !== undefined;
-          for (const row of rows ?? []) {
-            onData(row);
-            index += 1;
-            if (
-              (rowLimit !== undefined && index >= rowLimit) ||
-              abortSignal?.aborted
-            ) {
-              more = false;
-              break;
-            }
-          }
-          if (more && job && !abortSignal?.aborted) {
-            job.getQueryResults(nextQuery as QueryResultsOptions, onPage);
-            return;
-          }
-          if (
-            onRunStats &&
-            bytesProcessed !== undefined &&
-            !abortSignal?.aborted
-          ) {
-            onRunStats({queryCostBytes: Number(bytesProcessed)});
-          }
-          onEnd();
+          page = await this.getBigQueryResults(
+            job,
+            // A rowLimit of 0 is no page size: BigQuery could answer an
+            // empty page with a token and the loop would never end.
+            {pageToken, maxResults: rowLimit || undefined},
+            abortSignal
+          );
         } catch (error) {
-          fail(error);
+          if (abortSignal?.aborted) {
+            return;
+          }
+          throw error;
         }
-      };
-      try {
-        // Typed with a one-shot callback for a query object, but with
-        // autoPaginate false the SDK calls it once per page with
-        // (err, rows, nextQuery, response), as its own query stream relies on.
-        this.bigQuery.query(
-          labels ? {query, labels} : {query},
-          {autoPaginate: false},
-          onPage as unknown as SimpleQueryRowsCallback
-        );
-      } catch (error) {
-        fail(error);
-      }
-    };
-    return toAsyncGenerator<QueryRecord>(streamBigQuery);
+        const [rows, nextQuery, response] = page;
+        // A page only returns once the job is complete, so the first page
+        // already carries the query's final byte count, the same field runSQL
+        // reads. Reporting it before any row means a caller that stops reading
+        // early still gets it.
+        if (isFirstPage) {
+          isFirstPage = false;
+          const bytes = response?.totalBytesProcessed;
+          if (onRunStats && bytes) {
+            onRunStats({queryCostBytes: Number(bytes)});
+          }
+        }
+        for (const row of rows) {
+          yield row;
+          index += 1;
+          if (
+            (rowLimit !== undefined && index >= rowLimit) ||
+            abortSignal?.aborted
+          ) {
+            return;
+          }
+        }
+        pageToken = nextQuery?.pageToken;
+      } while (pageToken);
+    } finally {
+      stopCancelOnAbort();
+    }
   }
 
   async fetchTableMetadata(tablePath: string): Promise<TableMetadata> {

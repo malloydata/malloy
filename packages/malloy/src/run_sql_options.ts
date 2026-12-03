@@ -16,12 +16,12 @@ export interface RunSQLOptions {
    */
   queryMetadata?: QueryMetadata;
   /**
-   * Called once by a streaming read (`runSQLStream`) with what the database
-   * reported about the query, such as the bytes it scanned, before the
-   * stream ends: a caller iterating the stream has it once its loop
-   * finishes. It may come before the caller has read every row, and after a
-   * caller that stopped reading early has left its loop. Not called when the
-   * stream fails or is aborted, nor by a connection that reports nothing. A
+   * Called at most once by a streaming read (`runSQLStream`) with what the
+   * database reported about the query, such as the bytes it scanned, before
+   * the stream ends: a caller that reads the stream to its end has it once
+   * its loop finishes. A driver may call it early, even before the first row
+   * (BigQuery and Publisher do), so it can arrive for a stream that later
+   * fails or is aborted. A connection that reports nothing never calls it. A
    * callback that throws fails the stream with that error. `runSQL` returns
    * the same in its result's `runStats` and does not call it.
    */
