@@ -294,6 +294,36 @@ describe('BigQueryConnection.runSQLStream', () => {
     expect(getQueryResults.mock.calls[0][0]).toMatchObject({maxResults: 2});
   });
 
+  it('sends no page size for a row limit of 0, so an empty page cannot loop', async () => {
+    const {conn, getQueryResults} = hermeticConnection([page([{n: 1}])]);
+    await drain(conn.runSQLStream('SELECT 1', {rowLimit: 0}));
+    expect(getQueryResults.mock.calls[0][0]).toMatchObject({
+      maxResults: undefined,
+    });
+  });
+
+  it('returns integers too big for a number as strings, as runSQL does', async () => {
+    const {conn, getQueryResults} = hermeticConnection([page([{n: 1}])]);
+    await drain(conn.runSQLStream('SELECT 1'));
+    const {wrapIntegers} = getQueryResults.mock.calls[0][0] as {
+      wrapIntegers: {integerTypeCastFunction: (v: string) => unknown};
+    };
+    expect(wrapIntegers.integerTypeCastFunction('5')).toBe(5);
+    expect(wrapIntegers.integerTypeCastFunction('9007199254740993')).toBe(
+      '9007199254740993'
+    );
+  });
+
+  it('creates no job when the signal is already aborted', async () => {
+    const {conn, createQueryJob} = hermeticConnection([page([{n: 1}])]);
+    const ac = new AbortController();
+    ac.abort();
+    expect(
+      await drain(conn.runSQLStream('SELECT 1', {abortSignal: ac.signal}))
+    ).toEqual([]);
+    expect(createQueryJob).not.toHaveBeenCalled();
+  });
+
   it('ends without an error and cancels the job when aborted while waiting', async () => {
     const cancel = jest.fn(async () => [{}]);
     const {conn} = hermeticConnection([() => {}], {cancel});
