@@ -42,6 +42,21 @@ design: PR #2087) — it is a hand-built replacement for a control the platform 
 apply to this trigger. Note the repo's fork-approval policy is set to
 `all_external_contributors`, the strictest available; it is simply inert here.
 
+**Every `pull_request_target` workflow needs an Actions policy in the repository
+settings.** GitHub blocks `pull_request_target` in public repositories unless an Actions
+event policy allows it, so `run-tests.yaml` and `pr-status-labels.yaml` each have one. A
+policy's event list is an allowlist for the workflow it names: an event left off it is
+blocked as well, `push` and `workflow_dispatch` included. Each policy therefore lists
+exactly its file's `on:` triggers, and a change to those triggers needs the same change to
+the policy. The workflows `run-tests.yaml` calls need no policy of their own. A run that no
+policy allows fails at startup with no jobs, and GitHub will not re-run it; it takes a new
+event, such as a push or reopening the pull request.
+
+GitHub's documentation does not say how a policy treats unlisted events or called
+workflows; the two rules above are what runs in this repo showed. GitHub may change them.
+If a `pull_request_target` workflow starts failing at startup, run each workflow by hand
+on `main` and push to a pull request, and fit the policies to what those runs show.
+
 **How the gate actually behaves.** `check-permission` does not pause for approval — it
 *fails* unless `github.triggering_actor` has write access, and failing skips every job that
 `needs:` it. The maintainer action is pressing **"Re-run failed jobs"** in the Actions UI,
