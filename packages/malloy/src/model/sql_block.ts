@@ -3,9 +3,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-import type {SQLSourceRequest} from '../lang/translate-response';
 import {makeQueryModel, type QueryModel} from './query_model';
-import type {SQLPhraseSegment, ModelDef, VirtualMap} from './malloy_types';
+import type {
+  SQLPhraseSegment,
+  SQLSchemaRequest,
+  ModelDef,
+  VirtualMap,
+} from './malloy_types';
 import {expandSQLSegments, type CompileQueryCallback} from './sql_compiled';
 import {generateHash} from './utils';
 
@@ -18,7 +22,7 @@ export function getSourceRequest(
   connection: string,
   partialModel: ModelDef | undefined,
   virtualMap?: VirtualMap
-): SQLSourceRequest {
+): SQLSchemaRequest {
   let queryModel: QueryModel | undefined;
   const compileQuery: CompileQueryCallback = (query, options) => {
     if (!queryModel) {

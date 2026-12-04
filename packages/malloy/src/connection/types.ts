@@ -1,12 +1,12 @@
 import type {RunSQLOptions} from '../run_sql_options';
 import type {
+  SQLSchemaRequest,
   MalloyQueryData,
   QueryRecord,
   QueryRunStats,
   SQLSourceDef,
   TableSourceDef,
 } from '../model/malloy_types';
-import type {SQLSourceRequest} from '../lang/translate-response';
 
 /**
  * Options passed to fetchSchema methods.
@@ -45,7 +45,7 @@ export interface InfoConnection {
    */
 
   fetchSchemaForSQLStruct(
-    sentence: SQLSourceRequest,
+    sentence: SQLSchemaRequest,
     options: FetchSchemaOptions
   ): Promise<
     | {structDef: SQLSourceDef; error?: undefined}

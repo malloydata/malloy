@@ -1716,6 +1716,19 @@ export interface SQLSourceDef
   selectSegments?: SQLPhraseSegment[];
 }
 
+/**
+ * A SELECT whose output schema the translator needs, with any Malloy
+ * embedded in it already compiled to SQL. A connection answers it with
+ * `fetchSchemaForSQLStruct`.
+ */
+export interface SQLSchemaRequest {
+  connection: string;
+  selectStr: string;
+}
+
+/** @deprecated Use `SQLSchemaRequest`. */
+export type SQLSourceRequest = SQLSchemaRequest;
+
 export interface QuerySourceDef
   extends SourceDefBase, PersistableSourceProperties {
   type: 'query_source';

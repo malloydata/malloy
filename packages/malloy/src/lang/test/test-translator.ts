@@ -6,6 +6,7 @@
 
 import {inspect} from 'util';
 import type {
+  SQLSchemaRequest,
   DocumentLocation,
   FieldDef,
   ModelDef,
@@ -33,11 +34,11 @@ import {
 import {ExpressionDef, MalloyElement} from '../ast';
 import type {NameSpace} from '../ast/types/name-space';
 import type {ModelEntry} from '../ast/types/model-entry';
-import {MalloyChildTranslator, MalloyTranslator} from '../parse-malloy';
+import type {MalloyTranslation} from '../parse-malloy';
+import {MalloyImportTranslator, MalloyTranslator} from '../parse-malloy';
 import {Zone} from '../zone';
 import type {
   DataRequestResponse,
-  SQLSourceRequest,
   TranslateResponse,
 } from '../translate-response';
 import {StaticSourceSpace} from '../ast/field-space/static-space';
@@ -384,19 +385,12 @@ class TestRoot extends MalloyElement implements NameSpace {
   }
 }
 
-export class TestChildTranslator extends MalloyChildTranslator {
+export class TestImportTranslator extends MalloyImportTranslator {
   translate(): TranslateResponse {
     if (this.root instanceof TestTranslator) {
       return super.translate(this.root.internalModel);
     } else {
       return super.translate();
-    }
-  }
-
-  addChild(url: string): void {
-    if (!this.childTranslators.get(url)) {
-      const child = new TestChildTranslator(url, this.root);
-      this.childTranslators.set(url, child);
     }
   }
 }
@@ -540,7 +534,7 @@ export class TestTranslator extends MalloyTranslator {
       options.virtualMap
     );
     this.grammarRule = options.rootRule ?? 'malloyDocument';
-    this.importZone.define(testURI, testSrc);
+    this.update({urls: {[testURI]: testSrc}});
     if (options.internalModel !== undefined) {
       this.internalModel = options.internalModel;
     }
@@ -565,11 +559,12 @@ export class TestTranslator extends MalloyTranslator {
     return super.translate(this.internalModel);
   }
 
-  addChild(url: string): void {
-    if (!this.childTranslators.get(url)) {
-      const child = new TestChildTranslator(url, this);
-      this.childTranslators.set(url, child);
-    }
+  translatorForDependency(url: string): MalloyTranslation | undefined {
+    return this.urlTranslators.get(url);
+  }
+
+  protected newURLTranslator(url: string): MalloyTranslation {
+    return new TestImportTranslator(url, this);
   }
 
   ast(): MalloyElement | undefined {
@@ -640,7 +635,7 @@ export class TestTranslator extends MalloyTranslator {
   }
 
   unresolved(): DataRequestResponse {
-    return this.importsAndTablesStep.step(this);
+    return this.resolveImports();
   }
 
   getSourceDef(srcName: string): SourceDef | undefined {
@@ -897,7 +892,7 @@ export function markSource(
   return {code, locations};
 }
 
-export function getSelectOneStruct(sqlBlock: SQLSourceRequest): {
+export function getSelectOneStruct(sqlBlock: SQLSchemaRequest): {
   [key: string]: SQLSourceDef;
 } {
   const key = sqlKey(sqlBlock.connection, sqlBlock.selectStr);

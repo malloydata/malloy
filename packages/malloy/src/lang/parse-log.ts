@@ -114,6 +114,7 @@ type MessageParameterTypes = {
   'ambiguous-view-type': {};
   'failed-to-compute-absolute-import-url': string;
   'import-error': {message: string; url: string};
+  'circular-import': {loop: string[]};
   'parsed-non-malloy-document': {url: string};
   'parse-exception': {message: string};
   'syntax-error': {message: string};
@@ -511,6 +512,7 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
     e.message.includes(e.url)
       ? `import error: ${e.message}`
       : `import '${e.url}' error: ${e.message}`,
+  'circular-import': e => `Circular import: ${e.loop.join(' -> ')}`,
   'parsed-non-malloy-document': e =>
     `'${e.url}' did not parse to malloy document`,
   'parse-exception': e => `Malloy internal parser exception [${e.message}]`,

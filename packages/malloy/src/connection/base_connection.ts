@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-import type {SQLSourceRequest} from '../lang/translate-response';
 import type {
+  SQLSchemaRequest,
   MalloyQueryData,
   QueryRunStats,
   SQLSourceDef,
@@ -80,7 +80,7 @@ export abstract class BaseConnection implements Connection {
   ): Promise<TableSourceDef | string>;
 
   abstract fetchSelectSchema(
-    sqlSource: SQLSourceRequest
+    sqlSource: SQLSchemaRequest
   ): Promise<SQLSourceDef | string>;
 
   protected schemaCache: Record<string, CachedSchema<StructDef>> = {};
@@ -154,7 +154,7 @@ export abstract class BaseConnection implements Connection {
   }
 
   public async fetchSchemaForSQLStruct(
-    sqlRef: SQLSourceRequest,
+    sqlRef: SQLSchemaRequest,
     {refreshTimestamp}: FetchSchemaOptions
   ): Promise<
     | {structDef: SQLSourceDef; error?: undefined}

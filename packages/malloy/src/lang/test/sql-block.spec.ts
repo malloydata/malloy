@@ -43,10 +43,9 @@ describe('connection sql()', () => {
       run: malloyUsers -> { select: * }
       run: importUsers -> { select: * }
     `);
-    m.importZone.define(
-      'internal://test/langtests/createModel.malloy',
-      createModel
-    );
+    m.update({
+      urls: {'internal://test/langtests/createModel.malloy': createModel},
+    });
     translateWithSchemas(m);
     expect(m).toTranslate();
   });
@@ -110,10 +109,9 @@ describe('connection sql()', () => {
 
     // this tests the underlying api that .extendModel calls
     const extModel = new MalloyTranslator('sqlblocktest://main');
-    extModel.importZone.define(
-      'sqlblocktest://main',
-      'run: malloy_source -> { select: * }'
-    );
+    extModel.update({
+      urls: {'sqlblocktest://main': 'run: malloy_source -> { select: * }'},
+    });
     const tr = extModel.translate(modelDef);
     // because extModel is not a TestTranslator we can't use the hotness
     expect(tr.problems).toEqual([]);

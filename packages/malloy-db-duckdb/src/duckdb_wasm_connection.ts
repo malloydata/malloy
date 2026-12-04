@@ -14,7 +14,7 @@ import type {
   SQLSourceDef,
   ConnectionConfig,
   TableSourceDef,
-  SQLSourceRequest,
+  SQLSchemaRequest,
 } from '@malloydata/malloy';
 import {makeDigest} from '@malloydata/malloy';
 import {Type} from 'apache-arrow';
@@ -525,7 +525,7 @@ export abstract class DuckDBWASMConnection extends DuckDBCommon {
   }
 
   public async fetchSchemaForSQLStruct(
-    sqlRef: SQLSourceRequest,
+    sqlRef: SQLSchemaRequest,
     options: FetchSchemaOptions
   ): Promise<
     | {structDef: SQLSourceDef; error?: undefined}

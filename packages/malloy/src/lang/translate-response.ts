@@ -4,7 +4,7 @@
  */
 
 import type * as Malloy from '@malloydata/malloy-interfaces';
-import type {ModelDef} from '../model/malloy_types';
+import type {ModelDef, SQLSchemaRequest} from '../model/malloy_types';
 import type {MalloyElement} from './ast';
 import type {LogMessage} from './parse-log';
 import type {DocumentSymbol} from './parse-tree-walkers/document-symbol-walker';
@@ -42,13 +42,8 @@ export interface NeedURLData {
   urls: string[];
 }
 
-export interface SQLSourceRequest {
-  connection: string;
-  selectStr: string;
-}
-
 export interface NeedCompileSQL {
-  compileSQL: SQLSourceRequest;
+  compileSQL: SQLSchemaRequest;
 }
 
 export interface NeedConnectionDialects {

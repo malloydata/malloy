@@ -31,7 +31,7 @@ import type {
   TableSourceDef,
   StructDef,
   SQLSourceDef,
-  SQLSourceRequest,
+  SQLSchemaRequest,
 } from '@malloydata/malloy';
 import {
   mkArrayDef,
@@ -989,7 +989,7 @@ export class BigQueryConnection
   }
 
   async fetchSelectSchema(
-    sqlSource: SQLSourceRequest
+    sqlSource: SQLSchemaRequest
   ): Promise<SQLSourceDef | string> {
     try {
       const ret: SQLSourceDef = {

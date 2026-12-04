@@ -161,10 +161,12 @@ The translator is **synchronous**. Async work — fetching the text of an import
 2. If the step needs data, the response carries one or more of the fields in `DataRequestResponse` (`translate-response.ts`):
    - `urls: string[]` — files the translator wants the contents of
    - `tables: Record<string, {connectionName, tablePath}>` — table schemas it wants
-   - `compileSQL: SQLSourceRequest` — a SQL block whose output schema it wants (from a `db.sql("""...""")` or turducken)
+   - `compileSQL: SQLSchemaRequest` — a SQL block whose output schema it wants (from a `db.sql("""...""")` or turducken)
    - `connectionDialects: Record<string, {connectionName}>` — dialect lookups for named connections
 3. The caller fetches what was requested and calls `MalloyTranslator.update(dd: ParseUpdate)` to feed results into the translator's `Zone`s (`importZone`, `schemaZone`, `sqlQueryZone`, `connectionDialectZone`).
 4. The caller calls `translate()` again; steps see populated zones and continue.
+
+The caller may answer a `urls` request with the URL's text (`urls`) or with a model it translated earlier (`translations`, e.g. from `CacheManager` or a Core API client's `compiler_needs`); `importZone` records which. A URL supplied as a model is never parsed, and its own imports are never requested. Every URL has one translator for the whole translation, held in the root's `urlTranslators`, so a URL imported from many places is parsed and translated once.
 
 A response with `final: true` ends the loop. The header comment on `MalloyTranslator` describes the call pattern; `Core.statedCompileModel` / `Core.updateCompileModelState` in `api/core.ts` are the standard driver. The async API (`api/asynchronous.ts`) wraps the loop with auto-fetching; the stateless and sessioned APIs leave it to the caller.
 
@@ -261,7 +263,7 @@ The rejections fire at integration time (`execute` / `getSourceDef` / `computeFo
 
 The `##!` case has a structural twist: `MalloyToAST.updateCompilerFlags` is where compiler-flag lines would normally be pushed onto `compilerFlagSrc` during the visitor walk. In restricted mode, that push is suppressed so the flag never takes effect; the *user-visible diagnostic* is logged later from `ModelAnnotation.execute()`. The trusted-model seeding path in TranslateStep (which feeds `compilerFlagSrc` from `extendingModel.annotations`) is untouched — flags declared by the producer carry through.
 
-Independent of the per-site rejections, the four needs-bearing zones (`importZone`, `schemaZone`, `sqlQueryZone`, `connectionDialectZone`) are locked at the top of `MalloyTranslator.translate()` via `lockZonesIfRestricted()`. After the lock, `Zone.reference()` / `.define()` / `.updateFrom()` are silent no-ops. `ImportsAndTablesStep` also early-returns when restricted, so no child translators are created for `import` statements that are about to be rejected. The zone lock is the structural backstop: even if a future construct slipped through the AST-level rejection, the translator could not reach the host's `URLReader` or connections.
+Independent of the per-site rejections, the four needs-bearing zones (`importZone`, `schemaZone`, `sqlQueryZone`, `connectionDialectZone`) are locked at the top of `MalloyTranslator.translate()` via `lockZonesIfRestricted()`. After the lock, `Zone.reference()` / `.define()` / `.updateFrom()` are silent no-ops. `ImportsAndTablesStep` also early-returns when restricted, so no import translators are created for `import` statements that are about to be rejected. The zone lock is the structural backstop: even if a future construct slipped through the AST-level rejection, the translator could not reach the host's `URLReader` or connections.
 
 The `restrictedMode` flag flows: `ParseOptions.restrictedMode` → `MalloyTranslator` constructor → `that.root.restrictedMode` (read by AST nodes via `MalloyElement.isRestricted()`) and `MalloyToAST`'s `restrictedMode` constructor param (passed in by `ASTStep`).
 

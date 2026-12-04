@@ -418,7 +418,7 @@ describe('db:BigQuery dbmeta', () => {
   });
 });
 
-const SQL_BLOCK_1: malloy.SQLSourceRequest = {
+const SQL_BLOCK_1: malloy.SQLSchemaRequest = {
   connection: 'bigquery',
   selectStr: `
 SELECT
@@ -435,7 +435,7 @@ FROM "inventory_items.parquet"
 `,
 };
 
-const SQL_BLOCK_2: malloy.SQLSourceRequest = {
+const SQL_BLOCK_2: malloy.SQLSchemaRequest = {
   connection: 'bigquery',
   selectStr: `
 SELECT

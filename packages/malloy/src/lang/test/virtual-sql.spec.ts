@@ -182,10 +182,11 @@ describe('virtual sources in SQL blocks', () => {
       import 'definitions.malloy'
       run: wrapped -> { select: y }
     `;
-    m.translator.importZone.define(
-      'internal://test/langtests/definitions.malloy',
-      `##! experimental.virtual_source\n${virtualSource}${sqlSource}`
-    );
+    m.translator.update({
+      urls: {
+        'internal://test/langtests/definitions.malloy': `##! experimental.virtual_source\n${virtualSource}${sqlSource}`,
+      },
+    });
     expect(m.translator).toRequestSQLSchema();
     answerSchema(m.translator, [{name: 'y', type: 'number'}]);
     expect(m).toTranslate();

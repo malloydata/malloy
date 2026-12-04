@@ -11,7 +11,7 @@ import type {
   QueryRunStats,
   StreamingConnection,
   SQLSourceDef,
-  SQLSourceRequest,
+  SQLSchemaRequest,
   TableSourceDef,
   RunSQLOptions,
   TestableConnection,
@@ -176,7 +176,7 @@ export class PublisherConnection
   }
 
   public async fetchSelectSchema(
-    sqlRef: SQLSourceRequest
+    sqlRef: SQLSchemaRequest
   ): Promise<SQLSourceDef> {
     let result = {} as SQLSourceDef;
     try {
