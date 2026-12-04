@@ -166,9 +166,9 @@ export interface FilterCondition extends ExprE {
   code: string;
   expressionType: ExpressionType;
   refSummary?: RefSummary;
-  // The all() and exclude() this condition reads (only a `qualify:` can)
+  // The all() and exclude() this condition reads (a `having:` or `qualify:`)
   ungroupings?: AggregateUngrouping[];
-  // From `qualify:`: applied after window functions, which see every row
+  // From `qualify:`: applied after `calculate:`
   isQualify?: boolean;
   // Attached to filters which come from a view rather than direct in the query
   // allows the renderer to know which filters should NOT be included in drill queries

@@ -236,6 +236,33 @@ describe('having: reading all()', () => {
   });
 
   test.when(testDatabase.dialect.supportsNesting)(
+    'and qualify: both drop rows of a result with a nest',
+    async () => {
+      const kept = await rowsOf(`run: ${source} -> {
+        group_by: fac_type
+        aggregate: c is count(), a is all(count())
+      } -> {
+        where: c > 50 and c / a > 0.01
+        select: fac_type
+        order_by: fac_type
+      }`);
+      const all = await rowsOf(`run: ${source} -> {
+        group_by: fac_type
+        order_by: fac_type
+      }`);
+      expect(kept.length).toBeGreaterThan(0);
+      expect(kept.length).toBeLessThan(all.length - 1);
+      await expect(`run: ${source} -> {
+        group_by: fac_type
+        having: count() > 50
+        qualify: count() / all(count()) > 0.01
+        nest: n is { group_by: state; limit: 1 }
+        order_by: fac_type
+      }`).toMatchRows(emptyModel, kept);
+    }
+  );
+
+  test.when(testDatabase.dialect.supportsNesting)(
     'in a nest, leaves calculate: reading only the rows it keeps',
     async () => {
       const rows = await rowsOf(`run: ${source} -> {

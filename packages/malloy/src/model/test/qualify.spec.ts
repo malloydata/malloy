@@ -7,12 +7,13 @@ import {TestTranslator} from '../../lang/test/test-translator';
 import '../../lang/test/parse-expects';
 import {makeQueryModel} from '../query_model';
 
-// Where a `qualify:` goes in the SQL. The results are checked in
-// test/src/aggregates/aggregates.db-all.spec.ts.
+// Where a `having:` or `qualify:` goes in the SQL. The results are checked in
+// test/src/filters/qualify.db-all.spec.ts.
 
 function sqlFor(connection: string, stage: string): string {
   const translator = new TestTranslator(
-    `run: ${connection}.table('aTable') -> { ${stage} }`
+    `##! experimental.dialect.sqlserver
+    run: ${connection}.table('aTable') -> { ${stage} }`
   );
   expect(translator).toTranslate();
   const modelDef = translator.translate().modelDef!;
@@ -87,6 +88,17 @@ describe('qualify:', () => {
     expect(sql).not.toMatch(/QUALIFY/);
     expect(sql).toMatch(/\("ai"\)=\("m"\)/);
     expect(sql).toMatch(/WHERE __qualify__ = 0/);
+  });
+
+  test('on SQL Server, tests a boolean column as a number', () => {
+    const sql = sqlFor(
+      '_mssql_',
+      `select: astr, ai
+      calculate: m is max_window(ai)
+      qualify: ai = m, starts_with(astr, 'x')`
+    );
+    expect(sql).toMatch(/THEN 1 ELSE 0 END as "__window_arg_0"/);
+    expect(sql).toMatch(/\("__window_arg_0" = 1\)/);
   });
 });
 

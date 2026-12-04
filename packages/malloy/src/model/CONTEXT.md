@@ -457,17 +457,20 @@ SQL keeps that order by moving work to later stages; `filterPlacement` decides w
 each filter of a result goes:
 
 - **`having:`** is a `HAVING` on a result with no `group_by:`/`aggregate:` nest below
-  it (`childGroups` of one) when it reads no `all()`/`exclude()`; a `QUALIFY` when it
-  does, the dialect has `supportsQualify` and the result has no `calculate:`;
-  otherwise the `__delete__N` column, whose rows `generateSQLHavingLimit` drops after
-  stage 0 (shaving a result with nests by a window over its partition, `dropRows`).
+  it (`childGroups` of one) when it reads no `all()`/`exclude()`; on such a result, a
+  `QUALIFY` when it does, the dialect has `supportsQualify` and the result has no
+  `calculate:`; otherwise the `__delete__N` column, whose rows
+  `generateSQLHavingLimit` drops after stage 0 (shaving a result with nests by a
+  window over its partition, `dropRows`).
 - **Later windows.** When a `having:` is that column and the result has a
   `calculate:`, the windows must run on the kept rows, so they are computed in a
   stage after the drop (`laterWindows`, `laterStageCompiler`). That stage reads stage
   0's columns: a result field by its column (`GenerateState.laterStage`), and each
   part of a window's expression which reads no window from a `__window_arg_N` column
-  stage 0 adds (`hoistOutOfWindows`). Only values become columns, never a condition,
-  since some dialects have no boolean values.
+  stage 0 adds (`hoistOutOfWindows`, `windowArgColumns`). A comparison or logical
+  operator stays in the later stage and its operands become columns; any other
+  boolean part, on a dialect with no boolean value, becomes a 0/1 column, read back as
+  a condition.
 - **`qualify:`** is a `QUALIFY` on a result with no nest below it when the dialect has
   one, the condition reads a window (`qualifyIsClause`, so every `QUALIFY` holds a
   window) and no window moved to a later stage; otherwise a `__qualify__N` column, in

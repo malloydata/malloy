@@ -43,6 +43,7 @@ import {
   TemporalFilterExpression,
 } from '@malloydata/malloy-filter';
 import {
+  fieldIsAnalytic,
   sqlFullChildReference,
   type FieldInstanceResult,
   type FieldInstanceField,
@@ -881,12 +882,8 @@ export function generateOutputFieldFragment(
 ): string {
   const fi = resultSet.getField(frag.name);
   if (state.laterStage) {
-    const fieldDef = fi.f.fieldDef;
-    const isCalculation =
-      'expressionType' in fieldDef &&
-      expressionIsAnalytic(fieldDef.expressionType);
     return `(${
-      isCalculation
+      fieldIsAnalytic(fi)
         ? state.laterStage.calculation(fi)
         : state.laterStage.column(fi, false)
     })`;

@@ -70,6 +70,7 @@ import {
   FIELDLESS_ALL_KEY,
   groupingKey,
   caseGroup,
+  composeSQLExpr,
   exprWalk,
 } from './utils';
 import type {JoinInstance} from './join_instance';
@@ -87,6 +88,7 @@ import {
 import {StageWriter} from './stage_writer';
 import type {FieldInstance} from './field_instance';
 import {
+  fieldIsAnalytic,
   FieldInstanceField,
   FieldInstanceResult,
   FieldInstanceResultRoot,
@@ -113,14 +115,6 @@ function usesShaveLimit(result: FieldInstanceResult): boolean {
   const isNestedProjection =
     result.parent !== undefined && result.firstSegment.type === 'project';
   return !isNestedProjection;
-}
-
-/** Is this an analytic (window) field -- a `calculate:`? */
-function fieldIsAnalytic(fi: FieldInstanceField): boolean {
-  return (
-    hasExpression(fi.f.fieldDef) &&
-    expressionIsAnalytic(fi.f.fieldDef.expressionType)
-  );
 }
 
 interface OutputPipelinedSQL {
@@ -547,6 +541,46 @@ function fieldOutputName(fi: FieldInstanceField): string {
     if (f === fi) return name;
   }
   throw new Error('Internal Error: a field is not in its result');
+}
+
+/** Is this window-free part of an expression a boolean? */
+function isBoolean(context: QueryStruct, part: Expr): boolean {
+  if (part.node === 'function_call') {
+    return part.overload.returnType.type === 'boolean';
+  }
+  if (part.node === 'field') {
+    return (
+      context.getFieldByName(part.path, part.at).fieldDef.type === 'boolean'
+    );
+  }
+  return false;
+}
+
+/**
+ * Moves window-free parts of expressions into `columns` of an earlier stage,
+ * `__window_arg_N`, one per distinct SQL, and returns the expression which
+ * reads the column back. A part of one result is NULL on other group sets. On a dialect with no boolean value, a boolean part is
+ * the column `CASE WHEN part THEN 1 ELSE 0 END`, read back as a condition.
+ */
+function windowArgColumns(
+  dialect: Dialect,
+  columns: StageOutputColumn[]
+): (sql: string, isBoolean: boolean, groupSets?: number[]) => Expr {
+  const names = new Map<string, string>();
+  return (sql, isBoolean, groupSets = []) => {
+    const asNumber = isBoolean && dialect.booleanType === 'none';
+    const value = caseGroup(
+      groupSets,
+      asNumber ? `CASE WHEN ${sql} THEN 1 ELSE 0 END` : sql
+    );
+    let name = names.get(value);
+    if (name === undefined) {
+      name = dialect.sqlQuoteIdentifier(`__window_arg_${names.size}`);
+      names.set(value, name);
+      columns.push(aliasedColumn(value, name, {isDimension: false}));
+    }
+    return composeSQLExpr([asNumber ? `(${name} = 1)` : name]);
+  };
 }
 
 /** Query builder object. */
@@ -1948,17 +1982,12 @@ export class QueryQuery extends QueryField {
     const dialect = this.parent.dialect;
     const root = this.rootResult;
     const conditionColumns: StageOutputColumn[] = [];
-    const hoist = (part: Expr): Expr => {
-      const name = dialect.sqlQuoteIdentifier(
-        `__window_arg_${conditionColumns.length}`
+    const toColumn = windowArgColumns(dialect, conditionColumns);
+    const hoist = (part: Expr) =>
+      toColumn(
+        exprToSQL(root, this.parent, part),
+        isBoolean(this.parent, part)
       );
-      conditionColumns.push(
-        aliasedColumn(exprToSQL(root, this.parent, part), name, {
-          isDimension: false,
-        })
-      );
-      return {node: 'genericSQLExpr', kids: {args: []}, src: [name]};
-    };
     const byName = (fi: FieldInstanceField) =>
       dialect.sqlQuoteIdentifier(fieldOutputName(fi));
     const state = new GenerateState().withLaterStage({
@@ -2053,6 +2082,11 @@ export class QueryQuery extends QueryField {
     const groupBy = sqlGroupBy(this.parent.dialect, columns);
     const having = this.generateSQLFilters(this.rootResult, 'having');
     const placement = filterPlacement(this.rootResult, this.parent.dialect);
+    if (placement.having !== undefined && placement.having !== 'having') {
+      throw new Error(
+        'Internal Error: a having: which reads all() or exclude() needs group sets'
+      );
+    }
     if (placement.qualify !== undefined && placement.qualify !== 'qualify') {
       // Where there is no QUALIFY, the query is a stage and its qualify:
       // filters that stage's rows
@@ -2343,26 +2377,19 @@ export class QueryQuery extends QueryField {
     const known = this.laterStageCompilers.get(output);
     if (known) return known;
     const dialect = this.parent.dialect;
-    const hoisted = new Map<string, string>();
+    const toColumn = windowArgColumns(dialect, output.columns);
     const compile = (
       resultSet: FieldInstanceResult,
       context: QueryStruct,
       e: Expr,
       state: GenerateState
     ): string => {
-      const hoist = (part: Expr): Expr => {
-        const sql = caseGroup(
-          [resultSet.groupSet],
-          exprToSQL(resultSet, context, part)
+      const hoist = (part: Expr) =>
+        toColumn(
+          exprToSQL(resultSet, context, part),
+          isBoolean(context, part),
+          [resultSet.groupSet]
         );
-        let name = hoisted.get(sql);
-        if (name === undefined) {
-          name = dialect.sqlQuoteIdentifier(`__window_arg_${hoisted.size}`);
-          hoisted.set(sql, name);
-          output.columns.push(aliasedColumn(sql, name, {isDimension: false}));
-        }
-        return {node: 'genericSQLExpr', kids: {args: []}, src: [name]};
-      };
       return exprToSQL(
         resultSet,
         context,
@@ -2576,17 +2603,26 @@ export class QueryQuery extends QueryField {
     shavingPrefix: string
   ): string {
     if (dropped.length === 0) return lastStageName;
+    // A result may have more than one column; it drops a row if any is 1
+    const columnsOf = new Map<FieldInstanceResult, string[]>();
+    for (const {result, column} of dropped) {
+      columnsOf.set(result, [...(columnsOf.get(result) ?? []), column]);
+    }
     const leafDrops: string[] = [];
     const shavings: string[] = [];
     const shaved: string[] = [];
-    for (const {result, column} of dropped) {
+    for (const [result, columns] of columnsOf) {
+      const drop =
+        columns.length === 1
+          ? columns[0]
+          : `CASE WHEN ${columns.map(c => `${c} = 1`).join(' OR ')} THEN 1 ELSE 0 END`;
       if (result.childGroups.length === 1) {
-        leafDrops.push(`(group_set = ${result.groupSet} AND ${column} = 1)`);
+        leafDrops.push(`(group_set = ${result.groupSet} AND ${drop} = 1)`);
       } else {
         const groups = result.childGroups.join(',');
         const shaving = `${shavingPrefix}${result.groupSet}`;
         shavings.push(
-          `MAX(CASE WHEN group_set IN (${groups}) THEN ${column} END) OVER(${
+          `MAX(CASE WHEN group_set IN (${groups}) THEN ${drop} END) OVER(${
             partitions[result.groupSet]
           }) as ${shaving}`
         );
