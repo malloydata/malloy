@@ -365,8 +365,8 @@ export abstract class Dialect {
   // Can a nest's later stages run in place, as a correlated subquery over
   // its first stage's array? Where they can't, a nest whose first stage is
   // grouped runs them as a query of its first stage's rows
-  // (`runsAsTailQuery`), and a `select:` stage with stages after it is
-  // refused.
+  // (`runsAsTailQuery`), and a nest whose first stage is a `select:` with a
+  // stage after it is refused.
   supportsPipelinesInViews = true;
 
   // Can the dialect apply a `limit:` to a nested `select:` (a projection
@@ -1364,22 +1364,6 @@ export abstract class Dialect {
    * isBaseOrdering is a hack to allow the MySQL dialect to partially implement
    * NULLs last, but should go away once MySQL fully implements NULLs last.
    */
-  /**
-   * Whether an ORDER BY, a window's included, can sort values of this type.
-   * Records, arrays and JSON can be grouped by on some dialects and not
-   * ordered by.
-   */
-  canOrderBy(type: string): boolean {
-    return [
-      'string',
-      'number',
-      'boolean',
-      'date',
-      'timestamp',
-      'timestamptz',
-    ].includes(type);
-  }
-
   sqlOrderBy(orderTerms: string[], _orderFor?: OrderByRequest): string {
     return `ORDER BY ${orderTerms.join(',')}`;
   }

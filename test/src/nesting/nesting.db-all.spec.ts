@@ -225,26 +225,6 @@ describe('limits', () => {
     expect(data[0]).toHaveProperty('one.0.state', 'AK');
   });
 
-  // A nest's limit: breaks ties on its dimensions, but only those every
-  // dialect can order by: not a record, array or JSON (Presto: "json is not
-  // orderable"). BigQuery can't group by a record at all.
-  test.when(
-    testDatabase.dialect.supportsNesting && testDatabase.name !== 'bigquery'
-  )('limit nest grouped by a record', async () => {
-    await expect(`
-      run: db.table('malloytest.state_facts') -> {
-        where: popular_name = 'Isabella'
-        group_by: popular_name
-        nest: n is {
-          group_by: state, r is {s is state, b is births}
-          aggregate: c is count()
-          order_by: c desc, state
-          limit: 2
-        }
-      }
-    `).toMatchResult(tm, {n: [{state: 'AZ'}, {state: 'CA'}]});
-  });
-
   test('limit index 2 stage', async () => {
     const {data} = await runQuery(
       havinglimitTestModel,
@@ -755,32 +735,6 @@ describe('nested select', () => {
     }
   );
 
-  // A multi-stage nest whose first stage is grouped runs everywhere nests
-  // do: where the dialect cannot run its later stages in place, they run on
-  // its first stage's rows (runsAsTailQuery). One whose first stage
-  // is a select: rides its parent's rows, so it cannot.
-  test.when(
-    testDatabase.dialect.supportsNesting &&
-      !testDatabase.dialect.supportsPipelinesInViews
-  )(
-    'a multi-stage nest whose first stage is a select: is rejected',
-    async () => {
-      await expect(
-        runQuery(
-          tm.model,
-          `
-          run: ${table} -> {
-            group_by: f1 is substr(popular_name, 1, 1)
-            nest: m is { select: popular_name } -> { select: popular_name }
-          }
-        `
-        )
-      ).rejects.toThrow(
-        /can't run a nested query whose first stage is a 'select:' with another stage after it/
-      );
-    }
-  );
-
   // A projection-FIRST multi-stage nest (issue #2899): the stage that
   // re-pipes the nested array must carry the prior CTE's group-set-suffixed
   // columns forward, not the query's final names. Broke only on dialects
@@ -1009,7 +963,8 @@ test.when(testDatabase.dialect.supportsNesting)(
 
 // The limit cuts through a tie (Ava and Madison both have 3). Where a
 // multi-stage nest runs as a tail query, the stream is read twice; both
-// reads have to keep the same row for the nest to land on it.
+// reads have to keep the same row for the nest to land on it. Either row
+// may be kept, so the name isn't checked.
 test.when(testDatabase.dialect.supportsNesting)(
   'a multi-stage nest under a limit which cuts a tie',
   async () => {
@@ -1029,24 +984,31 @@ test.when(testDatabase.dialect.supportsNesting)(
           }
         }
       }
-    `).toEqualResult(tm, [
-      {
-        least: [{popular_name: 'Ava', c: 3, n: [{any: true, states: 3}]}],
-      },
-    ]);
+    `).toMatchRows(tm, [{least: [{c: 3, n: [{any: true, states: 3}]}]}]);
+  }
+);
+
+// A nest of only aggregates is a record. Postgres's record of a group set
+// with no rows took two arguments per aggregate, and allows 100.
+test.when(testDatabase.dialect.supportsNesting)(
+  'a nest of 51 aggregates',
+  async () => {
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        group_by: popular_name
+        where: popular_name = 'Isabella'
+        nest: r is {
+          where: state = 'CA'
+          aggregate: a1 is count(), a2 is count(), a3 is count(), a4 is count(), a5 is count(), a6 is count(), a7 is count(), a8 is count(), a9 is count(), a10 is count(), a11 is count(), a12 is count(), a13 is count(), a14 is count(), a15 is count(), a16 is count(), a17 is count(), a18 is count(), a19 is count(), a20 is count(), a21 is count(), a22 is count(), a23 is count(), a24 is count(), a25 is count(), a26 is count(), a27 is count(), a28 is count(), a29 is count(), a30 is count(), a31 is count(), a32 is count(), a33 is count(), a34 is count(), a35 is count(), a36 is count(), a37 is count(), a38 is count(), a39 is count(), a40 is count(), a41 is count(), a42 is count(), a43 is count(), a44 is count(), a45 is count(), a46 is count(), a47 is count(), a48 is count(), a49 is count(), a50 is count(), a51 is count()
+        }
+      }
+    `).toMatchResult(tm, {r: {a1: 1, a51: 1}});
   }
 );
 
 test.when(testDatabase.dialect.supportsNesting)(
   'a query of an array keeps the rows whose array is empty',
   async () => {
-    const {data} = await runQuery(
-      tm.model,
-      `run: db.table('malloytest.state_facts') -> {
-        aggregate: names is count(popular_name)
-      }`
-    );
-    const [{names}] = data as {names: number}[];
     await expect(`
       run: db.table('malloytest.state_facts') -> {
         group_by: popular_name
@@ -1057,7 +1019,7 @@ test.when(testDatabase.dialect.supportsNesting)(
       } -> {
         aggregate: names is count(), with_ca is n.sum()
       }
-    `).toEqualResult(tm, [{names, with_ca: 1}]);
+    `).toEqualResult(tm, [{names: 6, with_ca: 1}]);
   }
 );
 

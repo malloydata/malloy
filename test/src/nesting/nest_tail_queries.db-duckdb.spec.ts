@@ -47,6 +47,7 @@ function rows(data: unknown): string {
 async function bothWays(query: string) {
   const inPlace = await runQuery(testModel.model, query);
   const dialect = testDatabase.dialect;
+  const saved = dialect.supportsPipelinesInViews;
   dialect.supportsPipelinesInViews = false;
   try {
     const tailed = await runQuery(testModel.model, query);
@@ -54,7 +55,7 @@ async function bothWays(query: string) {
     expect(tailed.sql).toContain('__tail');
     expect(rows(tailed.data)).toEqual(rows(inPlace.data));
   } finally {
-    dialect.supportsPipelinesInViews = true;
+    dialect.supportsPipelinesInViews = saved;
   }
 }
 

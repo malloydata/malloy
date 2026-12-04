@@ -171,10 +171,12 @@ export class PostgresDialect extends PostgresBase {
     fieldList: DialectFieldList
   ): string {
     const fields = this.mapFields(fieldList);
+    // A row of NULLs, as the record above is a row: a function call would
+    // take two arguments per field, and Postgres allows 100.
     const nullValues = fieldList
-      .map(f => `${this.sqlLiteralString(f.rawName)}, NULL`)
+      .map(f => `NULL as ${this.sqlQuoteIdentifier(f.rawName)}`)
       .join(', ');
-    return `COALESCE(TO_JSONB((ARRAY_AGG((SELECT __x FROM (SELECT ${fields}) as __x)) FILTER (WHERE group_set=${groupSet}))[1]), JSONB_BUILD_OBJECT(${nullValues}))`;
+    return `COALESCE(TO_JSONB((ARRAY_AGG((SELECT __x FROM (SELECT ${fields}) as __x)) FILTER (WHERE group_set=${groupSet}))[1]), (SELECT TO_JSONB(__x) FROM (SELECT ${nullValues}) as __x))`;
   }
 
   sqlUnnestAlias(

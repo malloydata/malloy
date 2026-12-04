@@ -6,7 +6,6 @@
 import type {Dialect} from '../dialect';
 import type {StructDef, ResultStructMetadataDef} from './malloy_types';
 import {indent, generateHash, getDialectFieldList} from './utils';
-import type {RepeatedResultType} from './field_instance';
 
 export class StageWriter {
   withs: string[] = [];
@@ -138,17 +137,16 @@ export class StageWriter {
 
   /**
    * The nest whose later stages these are: its last stage's rows as an
-   * array, or, `asRecord` (a last stage with no dimensions), its one row.
+   * array, or (a last stage with no dimensions) its one row as a record.
    */
   generateCoorelatedSubQuery(
     dialect: Dialect,
     structDef: StructDef,
-    // An array of the last stage's rows, or its one row as a record.
-    shape: RepeatedResultType
+    shape: 'array' | 'record'
   ): string {
     const fieldList = getDialectFieldList(structDef, dialect);
     const combine = (lastStage: string) =>
-      shape !== 'nested'
+      shape === 'record'
         ? dialect.sqlCreateFunctionCombineLastStageRecord(lastStage, fieldList)
         : dialect.sqlCreateFunctionCombineLastStage(
             lastStage,

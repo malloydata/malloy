@@ -41,6 +41,7 @@ import type {
   PrepareResultOptions,
 } from './malloy_types';
 import {
+  canOrderBy,
   isRawSegment,
   isSourceDef,
   isQuerySegment,
@@ -2209,17 +2210,22 @@ export class QueryQuery extends QueryField {
             );
           }
 
-          // The nest's own dimensions break ties: its rows are unique on
-          // them within the partition, so the rows a limit keeps are the same
-          // every time the stage is computed (an engine which computes a CTE
-          // once per reference computes this one twice for a tail query).
-          // Only dimensions the dialect can order by (canOrderBy).
-          for (const name of result.fieldNames(
-            fi =>
-              fi.fieldUsage.type === 'result' &&
-              isScalarField(fi.f) &&
-              this.parent.dialect.canOrderBy(fi.f.fieldDef.type)
-          )) {
+          // A tail query reads the stream twice, so where this result is or
+          // holds one, its own dimensions break ties: its rows are unique on
+          // them within the partition, so both reads keep the same rows.
+          const readTwice =
+            result.selectStructs([], r =>
+              runsAsTailQuery(r.turtleDef, this.parent.dialect)
+            ).length > 0;
+          const tieBreak = readTwice
+            ? result.fieldNames(
+                fi =>
+                  fi.fieldUsage.type === 'result' &&
+                  isScalarField(fi.f) &&
+                  canOrderBy(fi.f.fieldDef.type)
+              )
+            : [];
+          for (const name of tieBreak) {
             if (!ordered.has(name)) {
               obSQL.push(
                 ` ${this.parent.dialect.sqlQuoteIdentifier(`${name}__${result.groupSet}`)} ASC`
@@ -2843,7 +2849,7 @@ export class QueryQuery extends QueryField {
       const sql = newStageWriter.generateCoorelatedSubQuery(
         this.parent.dialect,
         structDef,
-        repeatedResultType
+        repeatedResultType === 'nested' ? 'array' : 'record'
       );
 
       if (this.parent.dialect.supportUnnestArrayAgg) {
@@ -3314,7 +3320,7 @@ export class QueryQuery extends QueryField {
     );
     const {outputStruct} = query.generateSQLFromPipeline(stageWriter);
     if (!returnsValue) {
-      return `(${stageWriter.generateCoorelatedSubQuery(dialect, outputStruct, 'nested')})`;
+      return `(${stageWriter.generateCoorelatedSubQuery(dialect, outputStruct, 'array')})`;
     }
     const [result] = outputStruct.fields;
     if (result === undefined) {
