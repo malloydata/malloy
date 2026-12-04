@@ -3,7 +3,10 @@
  * SPDX-License-Identifier: MIT
  */
 
-import type {BigQueryOptions} from '@google-cloud/bigquery';
+import type {
+  BigQueryOptions,
+  QueryResultsOptions,
+} from '@google-cloud/bigquery';
 import {BigQueryConnection} from './bigquery_connection';
 
 // The callback overload yields (err, rows, nextQuery, apiResponse).
@@ -19,14 +22,26 @@ const stillRunning: Step = cb =>
   cb(new Error('The query did not complete before 120000ms'), null, null, {
     jobComplete: false,
   });
+// A completed page: with a pageToken when another page follows, and with
+// the bytes the query processed when given.
 const complete =
-  (rows: unknown[] = [{n: 1}]): Step =>
+  (
+    rows: unknown[] = [{n: 1}],
+    {pageToken, bytes}: {pageToken?: string; bytes?: string} = {}
+  ): Step =>
   cb =>
-    cb(null, rows, null, {jobComplete: true, totalRows: String(rows.length)});
+    cb(null, rows, pageToken ? {pageToken} : null, {
+      jobComplete: true,
+      totalRows: String(rows.length),
+      totalBytesProcessed: bytes,
+    });
+// A poll that never answers, so only an abort can end the query.
+const neverAnswers: Step = () => {};
 
 // A BigQueryConnection with its BigQuery SDK and config stubbed, so runSQL
-// drives the real createBigQueryJob -> getQueryResultsUntilComplete seam
-// without a live warehouse.
+// and runSQLStream drive the real createBigQueryJob ->
+// getQueryResultsUntilComplete seam without a live warehouse. Each
+// getQueryResults call plays the next step; the last step repeats.
 function hermeticConnection(
   steps: Step[],
   {
@@ -37,7 +52,7 @@ function hermeticConnection(
 ) {
   const conn = new BigQueryConnection('hermetic');
   let i = 0;
-  const getQueryResults = jest.fn((_options: unknown, cb: Cb) => {
+  const getQueryResults = jest.fn((_options: QueryResultsOptions, cb: Cb) => {
     const step = steps[Math.min(i, steps.length - 1)];
     i++;
     step(cb);
@@ -115,8 +130,6 @@ describe('BigQueryConnection.runSQL (hermetic, stubbed job)', () => {
 });
 
 describe('BigQueryConnection.runSQL abort', () => {
-  // A poll that never answers, so only the abort can end runSQL.
-  const neverAnswers: Step = () => {};
   // Aborting after this reaches runSQL through its abort listener, not through
   // the check for an abort that landed while the job was being created.
   const untilPolling = () => new Promise(r => setImmediate(r));
@@ -232,18 +245,6 @@ describe('BigQueryConnection dbmeta', () => {
 });
 
 describe('BigQueryConnection.runSQLStream', () => {
-  // A completed page of results, with a token when another page follows.
-  const page =
-    (
-      rows: unknown[],
-      {pageToken, bytes}: {pageToken?: string; bytes?: string} = {}
-    ): Step =>
-    cb =>
-      cb(null, rows, pageToken ? {pageToken} : null, {
-        jobComplete: true,
-        totalBytesProcessed: bytes,
-      });
-
   async function drain(
     iterator: AsyncIterableIterator<unknown>
   ): Promise<unknown[]> {
@@ -254,8 +255,8 @@ describe('BigQueryConnection.runSQLStream', () => {
 
   it('streams every page by its token, and reports the bytes once, before the first row', async () => {
     const {conn, getQueryResults} = hermeticConnection([
-      page([{n: 1}], {pageToken: 'p2', bytes: '1234'}),
-      page([{n: 2}], {bytes: '1234'}),
+      complete([{n: 1}], {pageToken: 'p2', bytes: '1234'}),
+      complete([{n: 2}], {bytes: '1234'}),
     ]);
     const seen: unknown[] = [];
     for await (const row of conn.runSQLStream('SELECT 1', {
@@ -265,13 +266,13 @@ describe('BigQueryConnection.runSQLStream', () => {
     }
     expect(seen).toEqual([{queryCostBytes: 1234}, {n: 1}, {n: 2}]);
     const tokens = getQueryResults.mock.calls.map(
-      ([options]) => (options as {pageToken?: string}).pageToken
+      ([options]) => options.pageToken
     );
     expect(tokens).toEqual([undefined, 'p2']);
   });
 
   it("runs as a job under the connection's billing cap and timeout, with labels", async () => {
-    const {conn, createQueryJob} = hermeticConnection([page([{n: 1}])]);
+    const {conn, createQueryJob} = hermeticConnection([complete([{n: 1}])]);
     await drain(conn.runSQLStream('SELECT 1', {queryMetadata: {team: 'core'}}));
     expect(createQueryJob.mock.calls[0][0]).toMatchObject({
       query: 'SELECT 1',
@@ -283,8 +284,8 @@ describe('BigQueryConnection.runSQLStream', () => {
 
   it('stops at the row limit without fetching another page', async () => {
     const {conn, getQueryResults} = hermeticConnection([
-      page([{n: 1}, {n: 2}, {n: 3}], {pageToken: 'p2'}),
-      page([{n: 4}]),
+      complete([{n: 1}, {n: 2}, {n: 3}], {pageToken: 'p2'}),
+      complete([{n: 4}]),
     ]);
     expect(await drain(conn.runSQLStream('SELECT 1', {rowLimit: 2}))).toEqual([
       {n: 1},
@@ -294,39 +295,43 @@ describe('BigQueryConnection.runSQLStream', () => {
     expect(getQueryResults.mock.calls[0][0]).toMatchObject({maxResults: 2});
   });
 
-  it('sends no page size for a row limit of 0, so an empty page cannot loop', async () => {
-    const {conn, getQueryResults} = hermeticConnection([page([{n: 1}])]);
-    await drain(conn.runSQLStream('SELECT 1', {rowLimit: 0}));
+  it('yields no rows for a row limit of 0, and sends no page size', async () => {
+    const {conn, getQueryResults} = hermeticConnection([complete([{n: 1}])]);
+    expect(await drain(conn.runSQLStream('SELECT 1', {rowLimit: 0}))).toEqual(
+      []
+    );
+    // A page size of 0 could get an empty page with a token: an endless loop.
     expect(getQueryResults.mock.calls[0][0]).toMatchObject({
       maxResults: undefined,
     });
   });
 
   it('returns integers too big for a number as strings, as runSQL does', async () => {
-    const {conn, getQueryResults} = hermeticConnection([page([{n: 1}])]);
+    const {conn, getQueryResults} = hermeticConnection([complete([{n: 1}])]);
     await drain(conn.runSQLStream('SELECT 1'));
-    const {wrapIntegers} = getQueryResults.mock.calls[0][0] as {
-      wrapIntegers: {integerTypeCastFunction: (v: string) => unknown};
-    };
+    const {wrapIntegers} = getQueryResults.mock.calls[0][0];
+    if (typeof wrapIntegers !== 'object') {
+      throw new Error('expected wrapIntegers options');
+    }
     expect(wrapIntegers.integerTypeCastFunction('5')).toBe(5);
     expect(wrapIntegers.integerTypeCastFunction('9007199254740993')).toBe(
       '9007199254740993'
     );
   });
 
-  it('creates no job when the signal is already aborted', async () => {
-    const {conn, createQueryJob} = hermeticConnection([page([{n: 1}])]);
+  it('throws, creating no job, when the signal is already aborted', async () => {
+    const {conn, createQueryJob} = hermeticConnection([complete([{n: 1}])]);
     const ac = new AbortController();
     ac.abort();
-    expect(
-      await drain(conn.runSQLStream('SELECT 1', {abortSignal: ac.signal}))
-    ).toEqual([]);
+    await expect(
+      drain(conn.runSQLStream('SELECT 1', {abortSignal: ac.signal}))
+    ).rejects.toThrow(/aborted/);
     expect(createQueryJob).not.toHaveBeenCalled();
   });
 
   it('ends without an error and cancels the job when aborted while waiting', async () => {
     const cancel = jest.fn(async () => [{}]);
-    const {conn} = hermeticConnection([() => {}], {cancel});
+    const {conn} = hermeticConnection([neverAnswers], {cancel});
     const ac = new AbortController();
     const rows = drain(conn.runSQLStream('SELECT 1', {abortSignal: ac.signal}));
     await new Promise(r => setImmediate(r));
@@ -335,15 +340,17 @@ describe('BigQueryConnection.runSQLStream', () => {
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 
-  it('fails the stream on a page error, and on a throwing stats callback', async () => {
+  it('fails the stream on a page error', async () => {
     const failing: Step = cb =>
       cb(new Error('page failed'), null, null, {jobComplete: true});
-    const {conn: failingConn} = hermeticConnection([failing]);
-    await expect(drain(failingConn.runSQLStream('SELECT 1'))).rejects.toThrow(
+    const {conn} = hermeticConnection([failing]);
+    await expect(drain(conn.runSQLStream('SELECT 1'))).rejects.toThrow(
       'page failed'
     );
+  });
 
-    const {conn} = hermeticConnection([page([{n: 1}], {bytes: '1'})]);
+  it('fails the stream when the stats callback throws', async () => {
+    const {conn} = hermeticConnection([complete([{n: 1}], {bytes: '1'})]);
     await expect(
       drain(
         conn.runSQLStream('SELECT 1', {

@@ -1118,9 +1118,6 @@ export class BigQueryConnection
   ): Promise<
     PagedResponse<RowMetadata, Query, bigquery.IGetQueryResultsResponse>
   > {
-    if (abortSignal?.aborted) {
-      throw new Error('BigQuery query was aborted before it started.');
-    }
     const {job, stopCancelOnAbort} = await this.startBigQueryJob(
       sqlCommand,
       createQueryJobOptions,
@@ -1139,13 +1136,17 @@ export class BigQueryConnection
 
   /**
    * Create a job for `sqlCommand` that is cancelled if `abortSignal` fires.
-   * Call `stopCancelOnAbort` once done with the job.
+   * Throws, submitting nothing, if the signal is already aborted. Call
+   * `stopCancelOnAbort` once done with the job.
    */
   private async startBigQueryJob(
     sqlCommand: string,
     createQueryJobOptions: Query | undefined,
     abortSignal: AbortSignal | undefined
   ): Promise<{job: Job; stopCancelOnAbort: () => void}> {
+    if (abortSignal?.aborted) {
+      throw new Error('BigQuery query was aborted before it started.');
+    }
     const job = await this.createBigQueryJob({
       query: sqlCommand,
       ...createQueryJobOptions,
@@ -1173,12 +1174,6 @@ export class BigQueryConnection
   ): Promise<
     PagedResponse<RowMetadata, Query, bigquery.IGetQueryResultsResponse>
   > {
-    // Poll for results until the job completes or the connection's
-    // configured timeout elapses; a single getQueryResults call can't wait
-    // out a long-running query (see getQueryResultsUntilComplete). The
-    // deadline is the same resolved timeout that bounds the job's
-    // jobTimeoutMs, so the client stops waiting right about when BigQuery
-    // stops running the job.
     return getQueryResultsUntilComplete(
       job,
       {
@@ -1229,27 +1224,23 @@ export class BigQueryConnection
   }
 
   /**
-   * Streams through the same job path as runSQL, so a streamed query gets the
-   * same location, billing cap (maximumBytesBilled), timeout, integer handling
-   * and cancel-on-abort. Each page after the first is fetched by its
-   * pageToken. An abort ends the stream without an error, as other drivers'
-   * streams do.
+   * An abort once the query has started cancels the job and ends the stream
+   * without an error.
    */
   public async *runSQLStream(
     sqlCommand: string,
     {rowLimit, abortSignal, queryMetadata, onRunStats}: RunSQLOptions = {}
   ): AsyncIterableIterator<QueryRecord> {
-    if (abortSignal?.aborted) {
-      return;
-    }
     const labels = toBigQueryLabels(this.queryMetadataBag(queryMetadata));
     const {job, stopCancelOnAbort} = await this.startBigQueryJob(
       sqlCommand,
       labels ? {labels} : {},
       abortSignal
     );
+    let index = 0;
+    const done = () =>
+      (rowLimit !== undefined && index >= rowLimit) || !!abortSignal?.aborted;
     try {
-      let index = 0;
       let pageToken: string | undefined;
       let isFirstPage = true;
       do {
@@ -1285,17 +1276,14 @@ export class BigQueryConnection
           }
         }
         for (const row of rows) {
-          yield row;
-          index += 1;
-          if (
-            (rowLimit !== undefined && index >= rowLimit) ||
-            abortSignal?.aborted
-          ) {
+          if (done()) {
             return;
           }
+          yield row;
+          index += 1;
         }
         pageToken = nextQuery?.pageToken;
-      } while (pageToken);
+      } while (pageToken && !done());
     } finally {
       stopCancelOnAbort();
     }
