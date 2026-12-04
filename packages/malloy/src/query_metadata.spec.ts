@@ -4,8 +4,8 @@
  */
 
 import {BaseConnection} from './connection/base_connection';
-import type {SQLSourceRequest} from './lang/translate-response';
 import type {
+  SQLSchemaRequest,
   MalloyQueryData,
   SQLSourceDef,
   TableSourceDef,
@@ -72,7 +72,7 @@ class MetadataConnection extends BaseConnection {
     return 'no schemas here';
   }
   async fetchSelectSchema(
-    _sqlSource: SQLSourceRequest
+    _sqlSource: SQLSchemaRequest
   ): Promise<SQLSourceDef | string> {
     return 'no schemas here';
   }

@@ -31,7 +31,7 @@ import {
   writeLiteralToTag,
 } from '../to_stable';
 import {sqlKey} from '../model/sql_block';
-import type {SQLSourceRequest} from '../lang/translate-response';
+import type {SQLSchemaRequest} from '../model';
 import {Tag} from '@malloydata/malloy-tag';
 import {DEFAULT_LOG_RANGE, mapLogs, nodeToLiteralValue} from './util';
 import {Timer} from '../timing';
@@ -206,7 +206,7 @@ function compilerNeedsToUpdate(
 }
 
 function convertCompilerNeeds(
-  compileSQL: SQLSourceRequest | undefined,
+  compileSQL: SQLSchemaRequest | undefined,
   urls: string[] | undefined,
   tables:
     | Record<

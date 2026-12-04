@@ -9,7 +9,7 @@ import os from 'os';
 import path from 'path';
 import {DuckDBCommon} from './duckdb_common';
 import {DuckDBConnection} from './duckdb_connection';
-import type {SQLSourceRequest, StructDef} from '@malloydata/malloy';
+import type {SQLSchemaRequest, StructDef} from '@malloydata/malloy';
 import {mkArrayDef} from '@malloydata/malloy';
 import {createTestRuntime, mkTestModel} from '@malloydata/malloy/test';
 import '@malloydata/malloy/test/matchers';
@@ -753,7 +753,7 @@ const makeStructDef = (): StructDef => {
 //
 
 // Uses string value for table
-const SQL_BLOCK_1: SQLSourceRequest = {
+const SQL_BLOCK_1: SQLSchemaRequest = {
   connection: 'duckdb',
   selectStr: `
 SELECT
@@ -771,7 +771,7 @@ FROM "inventory_items.parquet"
 };
 
 // Uses read_parquet() for table
-const SQL_BLOCK_2: SQLSourceRequest = {
+const SQL_BLOCK_2: SQLSchemaRequest = {
   connection: 'duckdb',
   selectStr: `
 SELECT

@@ -7,6 +7,7 @@ import {activeName, isJoined} from '../../model';
 import './parse-expects';
 import {TestTranslator, errorMessage, model} from './test-translator';
 import escapeRegEx from 'lodash/escapeRegExp';
+import * as malloyParser from '../run-malloy-parser';
 
 describe('import:', () => {
   test('simple source', () => {
@@ -168,6 +169,94 @@ source: botProjQSrc is botProjQ
       },
     });
     expect(docParse).toLog(errorMessage("Cannot redefine 'astr'"));
+  });
+  test('a file imported by many files is parsed and translated once', () => {
+    // top imports l2_a and l2_b, each imports l1_a and l1_b, each imports
+    // leaf: four import paths reach leaf.
+    const url = (name: string) => `internal://test/langtests/${name}`;
+    const files: Record<string, string> = {
+      [url('leaf')]: "source: leafSrc is _db_.table('aTable')",
+    };
+    for (const side of ['a', 'b']) {
+      files[url(`l1_${side}`)] = 'import "leaf"';
+      files[url(`l2_${side}`)] = 'import "l1_a"\nimport "l1_b"';
+    }
+    const parses = new Map<string, number>();
+    const realParser = malloyParser.runMalloyParser;
+    const parser = jest.spyOn(malloyParser, 'runMalloyParser');
+    parser.mockImplementation((...args) => {
+      parses.set(args[1], (parses.get(args[1]) ?? 0) + 1);
+      return realParser(...args);
+    });
+    try {
+      const top = new TestTranslator('import "l2_a"\nimport "l2_b"');
+      top.update({urls: files});
+      expect(top).toTranslate();
+      for (const name of Object.keys(files)) {
+        expect(parses.get(name)).toBe(1);
+      }
+      expect(
+        top
+          .newlyTranslatedDependencies()
+          .map(d => d.url)
+          .sort()
+      ).toEqual(Object.keys(files).sort());
+      expect([...(top.translate().fromSources ?? [])].sort()).toEqual(
+        [top.sourceURL, ...Object.keys(files)].sort()
+      );
+    } finally {
+      parser.mockRestore();
+    }
+  });
+  test('syntax errors in every imported file are reported', () => {
+    const docParse = new TestTranslator('import "a"\nimport "b"');
+    docParse.update({
+      urls: {
+        'internal://test/langtests/a': 'source: x is',
+        'internal://test/langtests/b': 'source: y is',
+      },
+    });
+    docParse.translate();
+    const errorURLs = docParse
+      .problems()
+      .filter(p => p.severity === 'error')
+      .map(p => p.at?.url);
+    expect(errorURLs).toEqual(
+      expect.arrayContaining([
+        'internal://test/langtests/a',
+        'internal://test/langtests/b',
+      ])
+    );
+  });
+  test('errors in a file imported through another file show its source line', () => {
+    const docParse = new TestTranslator('import "child"');
+    docParse.update({
+      urls: {
+        'internal://test/langtests/child': 'import "grandchild"',
+        'internal://test/langtests/grandchild': 'source: x is nonesuch',
+      },
+    });
+    docParse.translate();
+    expect(docParse.prettyErrors()).toContain('  | source: x is nonesuch');
+  });
+  test('a file that imports itself is an error', () => {
+    const docParse = new TestTranslator('import "root.malloy"');
+    expect(docParse).toLog(
+      errorMessage(
+        'Circular import: internal://test/langtests/root.malloy -> internal://test/langtests/root.malloy'
+      )
+    );
+  });
+  test('an import that leads back to the importer is an error', () => {
+    const docParse = new TestTranslator('import "child"');
+    docParse.update({
+      urls: {'internal://test/langtests/child': 'import "root.malloy"'},
+    });
+    expect(docParse).toLog(
+      errorMessage(
+        'Circular import: internal://test/langtests/root.malloy -> internal://test/langtests/child -> internal://test/langtests/root.malloy'
+      )
+    );
   });
   test('source references expanded when not exported', () => {
     const srcFiles = {

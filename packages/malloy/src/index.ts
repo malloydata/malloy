@@ -261,7 +261,7 @@ export type {
 export {toAsyncGenerator} from './connection_utils';
 export {modelDefToModelInfo, sourceDefToSourceInfo} from './to_stable';
 export * as API from './api';
-export type {SQLSourceRequest} from './lang/translate-response';
+export type {SQLSchemaRequest, SQLSourceRequest} from './model';
 export {sqlKey} from './model/sql_block';
 export {Annotations, RoutedNote} from './api/foundation/annotation';
 export {

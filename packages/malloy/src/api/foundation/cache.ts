@@ -5,6 +5,7 @@
 
 import type {DependencyTree, ModelDef} from '../../model';
 import type {InvalidationKey, URLReader} from '../../runtime_types';
+import {dependencyURLs} from '../../model/utils';
 import {getInvalidationKey} from './readers';
 
 interface CacheGetModelDefResponse {
@@ -36,7 +37,7 @@ export class CacheManager {
     if (_dependencies === undefined) {
       return undefined;
     }
-    const dependencies = [url, ...flatDeps(_dependencies)];
+    const dependencies = [url, ...dependencyURLs(_dependencies)];
     const invalidationKeys: {[url: string]: InvalidationKey} = {};
     for (const dependency of dependencies) {
       const invalidationKey = this.modelInvalidationKeys.get(dependency);
@@ -78,7 +79,7 @@ export class CacheManager {
     const invalidationKeys: {[url: string]: InvalidationKey} = {};
     for (const dependency of [
       url,
-      ...flatDeps(cachedModel.modelDef.dependencies),
+      ...dependencyURLs(cachedModel.modelDef.dependencies),
     ]) {
       if (cachedModel.invalidationKeys[dependency] === null) {
         return false;
@@ -103,10 +104,6 @@ export class CacheManager {
     }
     return false;
   }
-}
-
-function flatDeps(tree: DependencyTree): string[] {
-  return [...Object.keys(tree), ...Object.values(tree).map(flatDeps).flat()];
 }
 
 // TODO maybe make this memory bounded....

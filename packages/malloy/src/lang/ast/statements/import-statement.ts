@@ -74,8 +74,8 @@ export class ImportStatement
     if (trans && this.fullURL) {
       const src = trans.root.importZone.getEntry(this.fullURL);
       if (src.status === 'present') {
-        const childNeeds = trans.childRequest(this.fullURL);
-        if (childNeeds) return childNeeds;
+        const needs = trans.importNeeds(this.fullURL);
+        if (needs) return needs;
       }
     }
     return undefined;
@@ -96,9 +96,8 @@ export class ImportStatement
         'Cannot import without translation context'
       );
     } else if (this.fullURL) {
-      const pretranslated = trans.root.pretranslatedModels.get(this.fullURL);
       const src = trans.root.importZone.getEntry(this.fullURL);
-      if (pretranslated || src.status === 'present') {
+      if (src.status === 'present') {
         const importedModel = trans.importModelDef(this.fullURL);
         if (importedModel) {
           const importAll = this.empty();

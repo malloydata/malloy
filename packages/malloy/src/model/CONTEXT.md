@@ -1,6 +1,6 @@
 # Malloy Compiler
 
-Malloy compilation has two phases: the **translator** ([`../lang/CONTEXT.md`](../lang/CONTEXT.md) — `src/lang/`, source → IR) and the **compiler** (this document — `src/model/`, IR → SQL). They live in sibling directories and communicate only through the IR. The dependency runs one way: `lang/` imports from `model/`, and `model/` imports nothing from `lang/` but types.
+Malloy compilation has two phases: the **translator** ([`../lang/CONTEXT.md`](../lang/CONTEXT.md) — `src/lang/`, source → IR) and the **compiler** (this document — `src/model/`, IR → SQL). They live in sibling directories and communicate only through the IR. The dependency runs one way: `lang/` imports from `model/`, and `model/` imports nothing from `lang/` or `api/`, types included; it should not care what produces the IR. The existing exceptions are tracked in [#3308](https://github.com/malloydata/malloy/issues/3308).
 
 This document covers the compiler: it takes the Intermediate Representation (IR) produced by the translator and generates executable SQL for specific database dialects.
 

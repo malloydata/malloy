@@ -26,14 +26,10 @@ import type {
   EventStream,
   InvalidationKey,
 } from '../../runtime_types';
-import type {
-  SQLSourceDef,
-  DependencyTree,
-  QueryRunStats,
-  VirtualMap,
-} from '../../model';
+import type {SQLSourceDef, QueryRunStats, VirtualMap} from '../../model';
 import {mkModelDef} from '../../model';
 import {sqlKey} from '../../model/sql_block';
+import {dependencyURLs} from '../../model/utils';
 import type {RunSQLOptions} from '../../run_sql_options';
 import {MALLOY_VERSION} from '../../version';
 import type {CacheManager} from './cache';
@@ -108,10 +104,6 @@ export interface MalloyRunOptions {
 // =============================================================================
 // Helper Functions
 // =============================================================================
-
-function flatDeps(tree: DependencyTree): string[] {
-  return [...Object.keys(tree), ...Object.values(tree).map(flatDeps).flat()];
-}
 
 // =============================================================================
 // MalloyError
@@ -344,7 +336,7 @@ export class Malloy {
         return new Model(
           cached.modelDef,
           [], // TODO when using a model from cache, should we also store the problems??
-          [url.toString(), ...flatDeps(cached.modelDef.dependencies)]
+          [url.toString(), ...dependencyURLs(cached.modelDef.dependencies)]
         );
       }
     }
@@ -412,15 +404,22 @@ export class Malloy {
           return new Model(
             result.modelDef,
             result.problems || [],
-            [...(model?.fromSources ?? []), ...(result.fromSources ?? [])],
+            [
+              ...new Set([
+                ...(model?.fromSources ?? []),
+                ...(result.fromSources ?? []),
+              ]),
+            ],
             existingQueryModel
           );
         } else if (noThrowOnError) {
           const emptyModel = mkModelDef('modelDidNotCompile');
           const modelFromCompile = model?._modelDef || emptyModel;
           return new Model(modelFromCompile, result.problems || [], [
-            ...(model?.fromSources ?? []),
-            ...(result.fromSources ?? []),
+            ...new Set([
+              ...(model?.fromSources ?? []),
+              ...(result.fromSources ?? []),
+            ]),
           ]);
         } else {
           const errors = result.problems || [];

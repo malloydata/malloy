@@ -19,7 +19,7 @@ import type {
   Dialect,
   FieldDef,
   TestableConnection,
-  SQLSourceRequest,
+  SQLSchemaRequest,
 } from '@malloydata/malloy';
 import {TrinoDialect, mkFieldDef, sqlKey, makeDigest} from '@malloydata/malloy';
 import {TinyParser} from '@malloydata/malloy/internal';
@@ -345,7 +345,7 @@ export abstract class TrinoPrestoConnection
     return structDef;
   }
 
-  async fetchSelectSchema(sqlRef: SQLSourceRequest): Promise<SQLSourceDef> {
+  async fetchSelectSchema(sqlRef: SQLSchemaRequest): Promise<SQLSourceDef> {
     const structDef: SQLSourceDef = {
       type: 'sql_select',
       ...sqlRef,

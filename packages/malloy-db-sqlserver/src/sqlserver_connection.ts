@@ -15,7 +15,7 @@ import type {
   TableSourceDef,
   StreamingConnection,
   StructDef,
-  SQLSourceRequest,
+  SQLSchemaRequest,
 } from '@malloydata/malloy';
 import {
   SQLServerDialect,
@@ -602,7 +602,7 @@ export class SQLServerConnection
   }
 
   async fetchSelectSchema(
-    sqlRef: SQLSourceRequest
+    sqlRef: SQLSchemaRequest
   ): Promise<SQLSourceDef | string> {
     const structDef: SQLSourceDef = {
       type: 'sql_select',

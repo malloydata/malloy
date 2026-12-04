@@ -16,7 +16,7 @@ import type {
   StructDef,
   QueryRecord,
   TestableConnection,
-  SQLSourceRequest,
+  SQLSchemaRequest,
 } from '@malloydata/malloy';
 import {SnowflakeDialect, sqlKey, makeDigest} from '@malloydata/malloy';
 import {BaseConnection} from '@malloydata/malloy/connection';
@@ -583,7 +583,7 @@ export class SnowflakeConnection
     return structDef;
   }
 
-  async fetchSelectSchema(sqlRef: SQLSourceRequest): Promise<SQLSourceDef> {
+  async fetchSelectSchema(sqlRef: SQLSchemaRequest): Promise<SQLSourceDef> {
     const structDef: SQLSourceDef = {
       type: 'sql_select',
       ...sqlRef,
