@@ -256,6 +256,7 @@ export class PublisherConnection
       const queryData = JSON.parse(
         response.data.data as string
       ) as MalloyQueryData;
+      if (queryData.runStats) options.onRunStats?.(queryData.runStats);
       for (const row of queryData.rows) {
         yield row;
       }
