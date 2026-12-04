@@ -106,9 +106,9 @@ function pathToCol(path: string[]): string {
 
 /**
  * Is this result's row limit applied by the ROW_NUMBER "shave" in
- * generateSQLHavingCalculateQualifyLimit? A nested projection's is not: its limit slices its
- * array-agg (see sqlAggregateTurtle), because a projection has no group-by
- * columns for the shave to partition and order on.
+ * generateSQLHavingCalculateQualifyLimit? A nested projection's is not: its
+ * limit slices its array-agg (see sqlAggregateTurtle), because a projection
+ * has no group-by columns for the shave to partition and order on.
  */
 function usesShaveLimit(result: FieldInstanceResult): boolean {
   if (result.getLimit() === undefined) return false;

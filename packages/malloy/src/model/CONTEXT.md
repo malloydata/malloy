@@ -460,8 +460,8 @@ each filter of a result goes:
   it (`childGroups` of one) when it reads no `all()`/`exclude()`; on such a result, a
   `QUALIFY` when it does, the dialect has `supportsQualify` and the result has no
   `calculate:`; otherwise the `__delete__N` column, whose rows
-  `generateSQLHavingCalculateQualifyLimit` drops after stage 0 (shaving a result with nests by a
-  window over its partition, `dropRows`).
+  `generateSQLHavingCalculateQualifyLimit` drops after stage 0 (shaving a result
+  with nests by a window over its partition, `dropRows`).
 - **Later windows.** When a `having:` is that column and the result has a
   `calculate:`, the windows must run on the kept rows, so they are computed in a
   stage after the drop (`laterWindows`, `laterStageCompiler`). That stage reads stage
