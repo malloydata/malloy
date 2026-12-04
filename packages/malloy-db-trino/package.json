@@ -1,6 +1,6 @@
 {
   "name": "@malloydata/db-trino",
-  "version": "0.0.442",
+  "version": "0.0.443",
   "license": "MIT",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -23,7 +23,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@malloydata/malloy": "0.0.442",
+    "@malloydata/malloy": "0.0.443",
     "@prestodb/presto-js-client": "^1.1.0",
     "@trinodb/trino-js-client": "1.0.0",
     "luxon": "^3.7.2"
