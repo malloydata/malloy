@@ -1252,9 +1252,7 @@ export class BigQueryConnection
         try {
           page = await this.getBigQueryResults(
             job,
-            // A rowLimit of 0 is no page size: BigQuery could answer an
-            // empty page with a token and the loop would never end.
-            {pageToken, maxResults: rowLimit || undefined},
+            {pageToken, maxResults: rowLimit},
             abortSignal
           );
         } catch (error) {

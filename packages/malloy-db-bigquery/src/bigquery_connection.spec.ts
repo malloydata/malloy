@@ -295,15 +295,15 @@ describe('BigQueryConnection.runSQLStream', () => {
     expect(getQueryResults.mock.calls[0][0]).toMatchObject({maxResults: 2});
   });
 
-  it('yields no rows for a row limit of 0, and sends no page size', async () => {
-    const {conn, getQueryResults} = hermeticConnection([complete([{n: 1}])]);
+  it('yields no rows for a row limit of 0, and fetches one page', async () => {
+    const {conn, getQueryResults} = hermeticConnection([
+      complete([], {pageToken: 'more'}),
+    ]);
     expect(await drain(conn.runSQLStream('SELECT 1', {rowLimit: 0}))).toEqual(
       []
     );
-    // A page size of 0 could get an empty page with a token: an endless loop.
-    expect(getQueryResults.mock.calls[0][0]).toMatchObject({
-      maxResults: undefined,
-    });
+    expect(getQueryResults).toHaveBeenCalledTimes(1);
+    expect(getQueryResults.mock.calls[0][0]).toMatchObject({maxResults: 0});
   });
 
   it('returns integers too big for a number as strings, as runSQL does', async () => {
