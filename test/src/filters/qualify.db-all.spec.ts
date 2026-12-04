@@ -177,7 +177,7 @@ describe('having: reading all()', () => {
       group_by: state
       aggregate: c is count(), a is all(count())
     } -> {
-      where: c / a > 0.03
+      where: c / a > 0.03 and c < 1000
       select: state, c
       order_by: c desc
     }`);
@@ -185,7 +185,7 @@ describe('having: reading all()', () => {
     await expect(`run: ${source} -> {
       group_by: state
       aggregate: c is count()
-      having: count() / all(count()) > 0.03
+      having: count() / all(count()) > 0.03 and count() < 1000
       order_by: c desc
     }`).toEqualResult(emptyModel, expected);
   });
@@ -230,7 +230,7 @@ describe('having: reading all()', () => {
       aggregate: c is count()
       calculate: r is rank()
       having: count() / all(count()) > 0.03
-      qualify: r > 1, r <= 3
+      qualify: r > 1 and r <= 3
       order_by: c, state
     }`).toEqualResult(emptyModel, expected);
   });

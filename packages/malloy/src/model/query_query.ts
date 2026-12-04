@@ -106,7 +106,7 @@ function pathToCol(path: string[]): string {
 
 /**
  * Is this result's row limit applied by the ROW_NUMBER "shave" in
- * generateSQLHavingLimit? A nested projection's is not: its limit slices its
+ * generateSQLHavingCalculateQualifyLimit? A nested projection's is not: its limit slices its
  * array-agg (see sqlAggregateTurtle), because a projection has no group-by
  * columns for the shave to partition and order on.
  */
@@ -2313,7 +2313,7 @@ export class QueryQuery extends QueryField {
       }
     }
     // See filterPlacement. A column is 1 on a row to drop;
-    // generateSQLHavingLimit drops them.
+    // generateSQLHavingCalculateQualifyLimit drops them.
     const root = resultSet.root();
     const inGroupSet = (cond: AndChain) =>
       `(group_set<>${resultSet.groupSet} OR (group_set=${
@@ -2495,7 +2495,7 @@ export class QueryQuery extends QueryField {
    * drop the rows `having:` rejects, compute the windows which moved after it
    * (laterWindows), drop the rows `qualify:` rejects, then apply `limit:`.
    */
-  generateSQLHavingLimit(
+  generateSQLHavingCalculateQualifyLimit(
     stageWriter: StageWriter,
     lastStageName: string
   ): string {
@@ -2755,7 +2755,10 @@ export class QueryQuery extends QueryField {
     const resultStage = stageWriter.addStage(s);
 
     // generate stages for havings and limits
-    this.resultStage = this.generateSQLHavingLimit(stageWriter, resultStage);
+    this.resultStage = this.generateSQLHavingCalculateQualifyLimit(
+      stageWriter,
+      resultStage
+    );
 
     this.resultStage = this.generatePipelinedStages(
       f.outputPipelinedSQL,

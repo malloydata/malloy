@@ -130,7 +130,7 @@ export class SnowflakeDialect extends Dialect {
   supportsAggDistinct = false;
   supportsCTEinCoorelatedSubQueries = false;
   dontUnionIndex = false;
-  supportsQualify = false;
+  supportsQualify = true;
   supportsPipelinesInViews = false;
   supportsComplexFilteredSources = false;
   // A query on an array computes one value, with higher-order functions.

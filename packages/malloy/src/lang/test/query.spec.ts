@@ -1434,6 +1434,22 @@ describe('query:', () => {
         )
       );
     });
+    test('and, or and not combine any conditions a clause allows', () => {
+      expect(
+        `run:ab->{
+          group_by: astr
+          aggregate: c is count()
+          calculate: r is rank()
+          having: not (c / all(c) < 0.05) and c > 3
+          qualify: r <= 3 or c / all(c) > 0.1, not (r = 2)
+        }`
+      ).toTranslate();
+    });
+    test('and does not let an aggregate into where', () => {
+      expect(
+        'run:ab->{ group_by: astr; where: count() > 3 and astr = "x" }'
+      ).toLog(errorMessage(/aggregate/i));
+    });
     test('having reads all() and exclude()', () => {
       expect(
         `run:ab->{
