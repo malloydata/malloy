@@ -484,18 +484,25 @@ export class DuckDBConnection extends DuckDBCommon {
       this.sqlWithQueryMetadata(statements[0], queryMetadata)
     );
 
-    let index = 0;
-    for await (const chunk of result.yieldRowObjectJson()) {
-      for (const row of chunk) {
-        if (
-          (rowLimit !== undefined && index >= rowLimit) ||
-          abortSignal?.aborted
-        ) {
-          return;
+    // An unfinished streaming result blocks this connection from starting
+    // another statement, so close it however iteration ends: row limit,
+    // abort, or the consumer leaving early.
+    try {
+      let index = 0;
+      for await (const chunk of result.yieldRowObjectJson()) {
+        for (const row of chunk) {
+          if (
+            (rowLimit !== undefined && index >= rowLimit) ||
+            abortSignal?.aborted
+          ) {
+            return;
+          }
+          index++;
+          yield row as QueryRecord;
         }
-        index++;
-        yield row as QueryRecord;
       }
+    } finally {
+      result.closeSync();
     }
   }
 
