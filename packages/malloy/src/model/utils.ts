@@ -25,6 +25,7 @@ import {
   mkSafeRecord,
 } from './malloy_types';
 import type {Dialect, DialectFieldList} from '../dialect';
+import type {FieldInstanceField} from './field_instance';
 
 /**
  * Format a typeDef as user-readable Malloy type syntax. Used in error
@@ -319,32 +320,53 @@ export function caseGroup(groupSets: number[], s: string): string {
   }
 }
 
+/**
+ * Compiling a window function in a stage after the one that grouped its rows.
+ * Its result fields are columns of the earlier stage.
+ */
+export interface LaterStage {
+  /** The column which holds this field's value */
+  column(fi: FieldInstanceField, forPartition: boolean): string;
+  /** The SQL, in the later stage, for a `calculate:` field */
+  calculation(fi: FieldInstanceField): string;
+}
+
 export class GenerateState {
   whereSQL?: string;
   applyValue?: string;
   totalGroupSet = -1;
+  laterStage?: LaterStage;
 
-  withWhere(s?: string): GenerateState {
+  private copy(): GenerateState {
     const newState = new GenerateState();
-    newState.whereSQL = s;
+    newState.whereSQL = this.whereSQL;
     newState.applyValue = this.applyValue;
     newState.totalGroupSet = this.totalGroupSet;
+    newState.laterStage = this.laterStage;
+    return newState;
+  }
+
+  withWhere(s?: string): GenerateState {
+    const newState = this.copy();
+    newState.whereSQL = s;
     return newState;
   }
 
   withApply(s: string): GenerateState {
-    const newState = new GenerateState();
-    newState.whereSQL = this.whereSQL;
+    const newState = this.copy();
     newState.applyValue = s;
-    newState.totalGroupSet = this.totalGroupSet;
     return newState;
   }
 
   withTotal(groupSet: number): GenerateState {
-    const newState = new GenerateState();
-    newState.whereSQL = this.whereSQL;
-    newState.applyValue = this.applyValue;
+    const newState = this.copy();
     newState.totalGroupSet = groupSet;
+    return newState;
+  }
+
+  withLaterStage(laterStage: LaterStage): GenerateState {
+    const newState = this.copy();
+    newState.laterStage = laterStage;
     return newState;
   }
 }

@@ -59,9 +59,12 @@ import {
   expressionIsUngroupedAggregate,
   isTemporalType,
   fieldUsageFrom,
+  exprHasE,
+  exprHasKids,
 } from './malloy_types';
 import {
   AndChain,
+  GenerateState,
   indent,
   getDialectFieldList,
   FIELDLESS_ALL_KEY,
@@ -208,6 +211,23 @@ type StageOutputContext = {
   groupsAggregated: StageGroupMaping[]; // which groups were aggregated
   outputPipelinedSQL: OutputPipelinedSQL[]; // secondary stages for turtles.
 };
+
+/** A result's rows to drop: those where `column` is 1 */
+interface DroppedRows {
+  result: FieldInstanceResult;
+  column: string;
+}
+
+/**
+ * Compiles SQL for the stage after stage 0 has dropped rows: the windows of a
+ * result whose `having:` is a column, and the `qualify:` after them.
+ */
+interface LaterStageCompiler {
+  /** The SQL, in the later stage, for a `calculate:` field */
+  calculation(fi: FieldInstanceField): string;
+  /** The SQL, in the stage after the windows, for a condition */
+  condition(resultSet: FieldInstanceResult, e: Expr): string;
+}
 
 interface DialectFieldArg {
   fieldDef: FieldDef;
@@ -366,15 +386,167 @@ function qualifyIsClause(
   );
 }
 
-/** Does this result have a `qualify:` which has to run in a later CTE? */
-function qualifyNeedsLaterCTE(
+/** A column which is 1 on this result's rows which fail `condition` */
+function dropUnless(resultSet: FieldInstanceResult, condition: string): string {
+  return `CASE WHEN group_set=${resultSet.groupSet} THEN CASE WHEN ${condition} THEN 0 ELSE 1 END END`;
+}
+
+/**
+ * Where a result's `having:` and `qualify:` are applied. A `calculate:` sees
+ * only the rows `having:` keeps, and `qualify:` comes after `calculate:`.
+ *
+ * A `having:` is SQL HAVING on a result with no nests in it, unless it reads
+ * `all()` or `exclude()`, which are window functions in SQL: then, with no
+ * `calculate:` to see the rows, it is QUALIFY where the dialect has one.
+ * Otherwise it is the `__delete__N` column and its rows are dropped after
+ * stage 0, and the result's windows move to the stage after that
+ * (`laterWindows`).
+ *
+ * A `qualify:` is QUALIFY on a result with no nests in it (qualifyIsClause),
+ * unless its windows moved. Otherwise it is the `__qualify__N` column, from
+ * stage 0, or from the stage after the moved windows.
+ */
+interface FilterPlacement {
+  having?: 'having' | 'qualify' | 'column';
+  laterWindows: boolean;
+  qualify?: 'qualify' | 'column' | 'laterColumn';
+}
+
+function filterPlacement(
   resultSet: FieldInstanceResult,
   dialect: Dialect
-): boolean {
-  const hasQualify = (resultSet.firstSegment.filterList ?? []).some(
-    cond => filterKind(cond) === 'qualify'
-  );
-  return hasQualify && !qualifyIsClause(resultSet, dialect);
+): FilterPlacement {
+  const filters = resultSet.firstSegment.filterList ?? [];
+  const havings = filters.filter(c => filterKind(c) === 'having');
+  const hasQualify = filters.some(c => filterKind(c) === 'qualify');
+  const isLeaf = resultSet.childGroups.length === 1;
+  const hasCalculation = resultSet.fields(fieldIsAnalytic).length > 0;
+  let having: FilterPlacement['having'];
+  if (havings.length > 0) {
+    const readsUngrouped = havings.some(c =>
+      expressionIsUngroupedAggregate(c.expressionType)
+    );
+    if (isLeaf && !readsUngrouped) {
+      having = 'having';
+    } else if (isLeaf && !hasCalculation && dialect.supportsQualify) {
+      having = 'qualify';
+    } else {
+      having = 'column';
+    }
+  }
+  const laterWindows = having === 'column' && hasCalculation;
+  let qualify: FilterPlacement['qualify'];
+  if (hasQualify) {
+    if (laterWindows) {
+      qualify = 'laterColumn';
+    } else if (isLeaf && qualifyIsClause(resultSet, dialect)) {
+      qualify = 'qualify';
+    } else {
+      qualify = 'column';
+    }
+  }
+  return {having, laterWindows, qualify};
+}
+
+const LITERAL_NODES = new Set<string>([
+  'numberLiteral',
+  'stringLiteral',
+  'regexpLiteral',
+  'dateLiteral',
+  'timestampLiteral',
+  'timestamptzLiteral',
+  'filterLiteral',
+  'true',
+  'false',
+  'null',
+]);
+
+// Nodes whose value is a condition. Some dialects have no boolean values, so
+// a condition stays in the later stage, and the values it tests are columns.
+const CONDITION_NODES = new Set<string>([
+  'and',
+  'or',
+  'not',
+  '=',
+  '!=',
+  '>',
+  '<',
+  '>=',
+  '<=',
+  'like',
+  '!like',
+  'is-null',
+  'is-not-null',
+  'in',
+  'inGiven',
+  'regexpMatch',
+  'filterMatch',
+  '()',
+]);
+
+/** Does this expression read a window function, its own or a `calculate:`? */
+function readsWindow(resultSet: FieldInstanceResult, expr: Expr): boolean {
+  for (const e of exprWalk(expr)) {
+    if (
+      e.node === 'function_call' &&
+      expressionIsAnalytic(e.overload.returnType.expressionType)
+    ) {
+      return true;
+    }
+    if (e.node === 'outputField') {
+      const fi = resultSet.allFields.get(e.name);
+      if (fi instanceof FieldInstanceField && fieldIsAnalytic(fi)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The expression with each value which reads no window function replaced by
+ * `hoist(value)`, a column of an earlier stage. Literals stay, since some
+ * window arguments must be literals, and so do output fields, which the
+ * later stage reads by column.
+ */
+function hoistOutOfWindows(
+  resultSet: FieldInstanceResult,
+  expr: Expr,
+  hoist: (part: Expr) => Expr
+): Expr {
+  const isContainer =
+    expr.node === 'functionOrderBy' ||
+    expr.node === 'functionDefaultOrderBy' ||
+    CONDITION_NODES.has(expr.node);
+  if (!isContainer && !readsWindow(resultSet, expr)) {
+    return LITERAL_NODES.has(expr.node) || expr.node === 'outputField'
+      ? expr
+      : hoist(expr);
+  }
+  const inner = (e: Expr) => hoistOutOfWindows(resultSet, e, hoist);
+  if (exprHasKids(expr)) {
+    const kids: Record<string, Expr | Expr[] | null> = {};
+    for (const [name, kid] of Object.entries(expr.kids)) {
+      kids[name] = Array.isArray(kid)
+        ? kid.map(inner)
+        : kid === null
+          ? null
+          : inner(kid);
+    }
+    return {...expr, kids} as Expr;
+  }
+  if (exprHasE(expr)) {
+    return {...expr, e: inner(expr.e)} as Expr;
+  }
+  return expr;
+}
+
+/** The name a field has in its result */
+function fieldOutputName(fi: FieldInstanceField): string {
+  for (const [name, f] of fi.parent.allFields) {
+    if (f === fi) return name;
+  }
+  throw new Error('Internal Error: a field is not in its result');
 }
 
 /** Query builder object. */
@@ -1654,13 +1826,20 @@ export class QueryQuery extends QueryField {
 
   genereateSQLOrderBy(
     queryDef: QuerySegment,
-    resultStruct: FieldInstanceResult
+    resultStruct: FieldInstanceResult,
+    // Ordering a stage which reads the result's columns, not the source
+    overColumns = false
   ): string[] {
     // Collect array joins for dialects that need explicit ordering.
     // Only for project queries - reduce queries aggregate rows so individual
     // row order doesn't matter, and we can't ORDER BY columns not in GROUP BY.
     let arrayJoins: JoinInstance[] = [];
+    const orderByClause =
+      overColumns && this.parent.dialect.orderByClause === 'expression'
+        ? 'output_name'
+        : this.parent.dialect.orderByClause;
     if (
+      !overColumns &&
       this.parent.dialect.requiresExplicitUnnestOrdering &&
       this.firstSegment.type === 'project'
     ) {
@@ -1702,15 +1881,15 @@ export class QueryQuery extends QueryField {
         // convert name to an index
         const fi = resultStruct.getField(f.field);
         if (fi && fi.fieldUsage.type === 'result') {
-          if (this.parent.dialect.orderByClause === 'ordinal') {
+          if (orderByClause === 'ordinal') {
             o.push(`${fi.fieldUsage.resultIndex} ${f.dir || 'ASC'}`);
-          } else if (this.parent.dialect.orderByClause === 'output_name') {
+          } else if (orderByClause === 'output_name') {
             o.push(
               `${this.parent.dialect.sqlQuoteIdentifier(f.field)} ${
                 f.dir || 'ASC'
               }`
             );
-          } else if (this.parent.dialect.orderByClause === 'expression') {
+          } else if (orderByClause === 'expression') {
             const fieldExpr = fi.getSQL();
             o.push(`${fieldExpr} ${f.dir || 'ASC'}`);
           }
@@ -1722,16 +1901,16 @@ export class QueryQuery extends QueryField {
           );
         }
       } else {
-        if (this.parent.dialect.orderByClause === 'ordinal') {
+        if (orderByClause === 'ordinal') {
           o.push(`${f.field} ${f.dir || 'ASC'}`);
-        } else if (this.parent.dialect.orderByClause === 'output_name') {
+        } else if (orderByClause === 'output_name') {
           const orderingField = resultStruct.getFieldByNumber(f.field);
           o.push(
             `${this.parent.dialect.sqlQuoteIdentifier(
               orderingField.name
             )} ${f.dir || 'ASC'}`
           );
-        } else if (this.parent.dialect.orderByClause === 'expression') {
+        } else if (orderByClause === 'expression') {
           const orderingField = resultStruct.getFieldByNumber(f.field);
           const fieldExpr = orderingField.fif.getSQL();
           o.push(`${fieldExpr} ${f.dir || 'ASC'}`);
@@ -1751,6 +1930,76 @@ export class QueryQuery extends QueryField {
     }
 
     return o;
+  }
+
+  /**
+   * A `qualify:` on a dialect with no QUALIFY. The query, with its columns
+   * and `from` (FROM through HAVING), is a stage; the stage after it computes
+   * the condition over its columns, and the last stage drops the rows which
+   * fail it, then orders and limits. Each part of the condition which reads
+   * no window is computed as a column of the query, after its own.
+   */
+  private generateSQLQualifyOverColumns(
+    stageWriter: StageWriter,
+    columns: StageOutputColumn[],
+    from: string,
+    limit: number | undefined
+  ): string {
+    const dialect = this.parent.dialect;
+    const root = this.rootResult;
+    const conditionColumns: StageOutputColumn[] = [];
+    const hoist = (part: Expr): Expr => {
+      const name = dialect.sqlQuoteIdentifier(
+        `__window_arg_${conditionColumns.length}`
+      );
+      conditionColumns.push(
+        aliasedColumn(exprToSQL(root, this.parent, part), name, {
+          isDimension: false,
+        })
+      );
+      return {node: 'genericSQLExpr', kids: {args: []}, src: [name]};
+    };
+    const byName = (fi: FieldInstanceField) =>
+      dialect.sqlQuoteIdentifier(fieldOutputName(fi));
+    const state = new GenerateState().withLaterStage({
+      column: byName,
+      calculation: byName,
+    });
+    const conditions = new AndChain();
+    for (const cond of root.firstSegment.filterList ?? []) {
+      if (filterKind(cond) === 'qualify') {
+        conditions.add(
+          exprToSQL(
+            root,
+            this.parent,
+            hoistOutOfWindows(root, cond.e, hoist),
+            state
+          )
+        );
+      }
+    }
+    const query =
+      'SELECT\n' +
+      indent(
+        [...columns, ...conditionColumns].map(c => ` ${c.sql}`).join(',\n')
+      ) +
+      '\n' +
+      from;
+    let stageName = stageWriter.addStage(query);
+    stageName = stageWriter.addStage(
+      `SELECT\n  *,\n  CASE WHEN ${conditions.sql()} THEN 0 ELSE 1 END as __qualify__\nFROM ${stageName}\n`
+    );
+    return stageWriter.addStage(
+      `SELECT\n${indent(columns.map(c => ` ${c.name}`).join(',\n'))}\nFROM ${stageName}\nWHERE __qualify__ = 0\n` +
+        dialect.sqlOrderByLimit(
+          this.genereateSQLOrderBy(
+            this.firstSegment as QuerySegment,
+            root,
+            true
+          ),
+          limit
+        )
+    );
   }
 
   /**
@@ -1796,19 +2045,41 @@ export class QueryQuery extends QueryField {
         columns.push(aliasedColumn(turtle, sqlName, {isDimension: false}));
       }
     }
-    s += indent(columns.map(c => ` ${c.sql}`).join(',\n')) + '\n';
-
-    s += this.generateSQLJoins(stageWriter);
-    s += this.generateSQLFilters(
+    const where = this.generateSQLFilters(
       this.rootResult,
       'where',
       'dimensionHaving'
-    ).sql('where');
-    s += sqlGroupBy(this.parent.dialect, columns);
+    );
+    const groupBy = sqlGroupBy(this.parent.dialect, columns);
+    const having = this.generateSQLFilters(this.rootResult, 'having');
+    const placement = filterPlacement(this.rootResult, this.parent.dialect);
+    if (placement.qualify !== undefined && placement.qualify !== 'qualify') {
+      // Where there is no QUALIFY, the query is a stage and its qualify:
+      // filters that stage's rows
+      this.resultStage = this.generateSQLQualifyOverColumns(
+        stageWriter,
+        columns,
+        this.generateSQLJoins(stageWriter) +
+          where.sql('where') +
+          groupBy +
+          having.sql('having'),
+        limit
+      );
+      return this.resultStage;
+    }
 
-    s += this.generateSQLFilters(this.rootResult, 'having').sql('having');
-    // Reached only when the qualify: is a QUALIFY clause (generateSQL)
-    s += this.generateSQLFilters(this.rootResult, 'qualify').sql('qualify');
+    s += indent(columns.map(c => ` ${c.sql}`).join(',\n')) + '\n';
+    s += this.generateSQLJoins(stageWriter);
+    s += where.sql('where');
+    s += groupBy;
+    s += having.sql('having');
+    if (placement.qualify === 'qualify') {
+      // Some databases need a WHERE, GROUP BY or HAVING before QUALIFY
+      if (where.empty() && groupBy === '' && having.empty()) {
+        s += 'WHERE TRUE\n';
+      }
+      s += this.generateSQLFilters(this.rootResult, 'qualify').sql('qualify');
+    }
 
     // order by, limit
     s += this.parent.dialect.sqlOrderByLimit(
@@ -1912,6 +2183,7 @@ export class QueryQuery extends QueryField {
     output: StageOutputContext,
     stageWriter: StageWriter
   ) {
+    const placement = filterPlacement(resultSet, this.parent.dialect);
     const scalarFields: [string, FieldInstanceField][] = [];
     const otherFields: [string, FieldInstance][] = [];
     for (const [name, fi] of resultSet.allFields) {
@@ -1929,6 +2201,13 @@ export class QueryQuery extends QueryField {
       );
       if (fi instanceof FieldInstanceField) {
         if (fi.fieldUsage.type === 'result') {
+          if (placement.laterWindows && fieldIsAnalytic(fi)) {
+            resultSet.laterWindows.push([
+              this.laterStageCompiler(output).calculation(fi),
+              outputName,
+            ]);
+            continue;
+          }
           const exp = fi.getSQL();
           if (isScalarField(fi.f)) {
             if (
@@ -1999,48 +2278,126 @@ export class QueryQuery extends QueryField {
         }
       }
     }
-    // LTNOTE: we could optimize here in the future.
-    //  leaf turtles can have their having clauses in the main query
-    //  turtles with leaves need to promote their state to their
-    //  children.
-    // A result with no children puts its having: in HAVING and its qualify:
-    // in QUALIFY when it can. Anything else is computed as the __delete__N
-    // column, and generateSQLHavingLimit drops the rows it rejects.
+    // See filterPlacement. A column is 1 on a row to drop;
+    // generateSQLHavingLimit drops them.
     const root = resultSet.root();
-    const isLeaf = resultSet.childGroups.length === 1;
     const inGroupSet = (cond: AndChain) =>
       `(group_set<>${resultSet.groupSet} OR (group_set=${
         resultSet.groupSet
       } AND (${cond.sql()})))`;
-    const deleteUnless = new AndChain();
     const having = this.generateSQLFilters(resultSet, 'having');
-    if (!having.empty()) {
-      if (isLeaf) {
-        root.havings.add(inGroupSet(having));
-      } else {
-        deleteUnless.addChain(having);
-      }
-    }
-    const qualify = this.generateSQLFilters(resultSet, 'qualify');
-    if (!qualify.empty()) {
-      if (isLeaf && qualifyIsClause(resultSet, this.parent.dialect)) {
-        root.qualifyConditions.add(inGroupSet(qualify));
-      } else {
-        deleteUnless.addChain(qualify);
-      }
-    }
-    if (!deleteUnless.empty()) {
+    if (placement.having === 'having') {
+      root.havings.add(inGroupSet(having));
+    } else if (placement.having === 'qualify') {
+      root.qualifyConditions.add(inGroupSet(having));
+    } else if (placement.having === 'column') {
       resultSet.hasDeleteColumn = true;
       output.columns.push(
         aliasedColumn(
-          `CASE WHEN group_set=${
-            resultSet.groupSet
-          } THEN CASE WHEN ${deleteUnless.sql()} THEN 0 ELSE 1 END END`,
+          dropUnless(resultSet, having.sql()),
           `__delete__${resultSet.groupSet}`,
           {isDimension: false}
         )
       );
     }
+    if (placement.qualify === 'qualify') {
+      root.qualifyConditions.add(
+        inGroupSet(this.generateSQLFilters(resultSet, 'qualify'))
+      );
+    } else if (placement.qualify === 'column') {
+      resultSet.qualifyColumn = 'stage0';
+      output.columns.push(
+        aliasedColumn(
+          dropUnless(
+            resultSet,
+            this.generateSQLFilters(resultSet, 'qualify').sql()
+          ),
+          `__qualify__${resultSet.groupSet}`,
+          {isDimension: false}
+        )
+      );
+    } else if (placement.qualify === 'laterColumn') {
+      const later = this.laterStageCompiler(output);
+      const conditions = new AndChain();
+      for (const cond of resultSet.firstSegment.filterList ?? []) {
+        if (filterKind(cond) === 'qualify') {
+          conditions.add(later.condition(resultSet, cond.e));
+        }
+      }
+      resultSet.qualifyColumn = 'later';
+      resultSet.laterQualify = dropUnless(resultSet, conditions.sql());
+    }
+  }
+
+  private laterStageCompilers = new WeakMap<
+    StageOutputContext,
+    LaterStageCompiler
+  >();
+
+  /**
+   * Compiles SQL for the stage after stage 0 has dropped rows. That stage
+   * reads stage 0's columns: a result field by its column, and each part of a
+   * window's expression which reads no window from a column added to `output`.
+   */
+  private laterStageCompiler(output: StageOutputContext): LaterStageCompiler {
+    const known = this.laterStageCompilers.get(output);
+    if (known) return known;
+    const dialect = this.parent.dialect;
+    const hoisted = new Map<string, string>();
+    const compile = (
+      resultSet: FieldInstanceResult,
+      context: QueryStruct,
+      e: Expr,
+      state: GenerateState
+    ): string => {
+      const hoist = (part: Expr): Expr => {
+        const sql = caseGroup(
+          [resultSet.groupSet],
+          exprToSQL(resultSet, context, part)
+        );
+        let name = hoisted.get(sql);
+        if (name === undefined) {
+          name = dialect.sqlQuoteIdentifier(`__window_arg_${hoisted.size}`);
+          hoisted.set(sql, name);
+          output.columns.push(aliasedColumn(sql, name, {isDimension: false}));
+        }
+        return {node: 'genericSQLExpr', kids: {args: []}, src: [name]};
+      };
+      return exprToSQL(
+        resultSet,
+        context,
+        hoistOutOfWindows(resultSet, e, hoist),
+        state
+      );
+    };
+    const calculation = (fi: FieldInstanceField): string => {
+      if (!hasExpression(fi.f.fieldDef)) {
+        throw new Error('Internal Error: a calculation with no expression');
+      }
+      return compile(fi.parent, fi.f.parent, fi.f.fieldDef.e, windowState);
+    };
+    const column = (fi: FieldInstanceField, forPartition: boolean) =>
+      dialect.sqlQuoteIdentifier(
+        `${fieldOutputName(fi)}__${fi.parent.groupSet}${
+          forPartition && fi.partitionSQL ? '_string' : ''
+        }`
+      );
+    const windowState = new GenerateState().withLaterStage({
+      column,
+      calculation,
+    });
+    // A condition comes after the windows, so it reads each one's column
+    const conditionState = new GenerateState().withLaterStage({
+      column,
+      calculation: fi => column(fi, false),
+    });
+    const compiler: LaterStageCompiler = {
+      calculation,
+      condition: (resultSet, e) =>
+        compile(resultSet, this.parent, e, conditionState),
+    };
+    this.laterStageCompilers.set(output, compiler);
+    return compiler;
   }
 
   generateSQLWhereChildren(resultStruct: FieldInstanceResult): AndChain {
@@ -2106,211 +2463,209 @@ export class QueryQuery extends QueryField {
     return where.sql('where');
   }
 
-  // iterate over the nested queries looking for Havings and Limits
-  //
-  // Think of the result graph as a tree.
-  //
-  // Havings in leaves have already been removed in the stage0 queries we are only concerned with
-  //. having in nodes with children
-  //
-  //  First step is to generate the partition and order by code for each of the relevent groupsets
-  //
-  //  Next we compute rows that are over the order by limit.  Nodes with children are additionally
-  //    partitioned by having.
-  //
-  // Scan the parent for children.  If there are any nodes that need to be deleted, note them.
-  //
-  // Finally remove any node either over the limit or part of a parent's having.
-  //
+  /**
+   * The stages after stage 0, in the order the query model applies them:
+   * drop the rows `having:` rejects, compute the windows which moved after it
+   * (laterWindows), drop the rows `qualify:` rejects, then apply `limit:`.
+   */
   generateSQLHavingLimit(
     stageWriter: StageWriter,
     lastStageName: string
   ): string {
-    const havingFields: string[] = [];
-    const limitExpressions: string[] = [];
-    const limitValues: number[] = [];
-    const limitComplexClauses: string[] = [];
-    const limitSimpleFilters: string[] = [];
-    const partitionSQL: string[] = [];
-    let hasAnyLimits = false;
-    let hasResultsWithChildren = false;
-    let hasLeafDeleteColumns = false;
-
-    const resultsWithHavingOrLimit = this.rootResult.selectStructs(
+    const results = this.rootResult.selectStructs(
       [],
-      (result: FieldInstanceResult) =>
-        result.hasDeleteColumn || usesShaveLimit(result)
+      (_result: FieldInstanceResult) => true
     );
+    const partitions = this.resultPartitions(results);
+    const drops = (
+      chosen: FieldInstanceResult[],
+      prefix: string
+    ): DroppedRows[] =>
+      chosen.map(result => ({result, column: `${prefix}${result.groupSet}`}));
+    const havingDrops = drops(
+      results.filter(r => r.hasDeleteColumn),
+      '__delete__'
+    );
+    const stage0QualifyDrops = drops(
+      results.filter(r => r.qualifyColumn === 'stage0'),
+      '__qualify__'
+    );
+    const laterQualifyDrops = drops(
+      results.filter(r => r.qualifyColumn === 'later'),
+      '__qualify__'
+    );
+    const laterWindows = results.flatMap(r => r.laterWindows);
 
-    if (resultsWithHavingOrLimit.length > 0) {
-      // loop through an generate the partitions
-      for (const result of this.rootResult.selectStructs(
-        [],
-        (_result: FieldInstanceResult) => true
-      )) {
-        const hasLimit = usesShaveLimit(result);
-        hasResultsWithChildren ||=
-          result.childGroups.length > 1 && (hasLimit || result.hasDeleteColumn);
-        hasAnyLimits ||= hasLimit;
-
-        // find all the parent dimension names.
-        const dimensions: string[] = [];
-        let r: FieldInstanceResult | undefined = result;
-        while (r) {
-          for (const name of r.fieldNames(fi => isScalarField(fi.f))) {
-            dimensions.push(
-              this.parent.dialect.sqlQuoteIdentifier(`${name}__${r.groupSet}`)
-            );
-          }
-          r = r.parent;
-        }
-
-        let partition = '';
-        if (dimensions.length > 0) {
-          partition = 'PARTITION BY ';
-          partition += dimensions
-            .map(this.parent.dialect.castToString)
-            .join(',');
-        }
-        partitionSQL[result.groupSet] = partition;
+    if (laterWindows.length === 0) {
+      lastStageName = this.dropRows(
+        stageWriter,
+        lastStageName,
+        [...havingDrops, ...stage0QualifyDrops],
+        partitions,
+        '__dropped__'
+      );
+    } else {
+      lastStageName = this.dropRows(
+        stageWriter,
+        lastStageName,
+        havingDrops,
+        partitions,
+        '__having_dropped__'
+      );
+      lastStageName = stageWriter.addStage(
+        `SELECT\n  *,\n  ${laterWindows
+          .map(([sql, name]) => `${sql} as ${name}`)
+          .join(',\n  ')}\nFROM ${lastStageName}\n`
+      );
+      if (laterQualifyDrops.length > 0) {
+        lastStageName = stageWriter.addStage(
+          `SELECT\n  *,\n  ${laterQualifyDrops
+            .map(({result, column}) => `${result.laterQualify} as ${column}`)
+            .join(',\n  ')}\nFROM ${lastStageName}\n`
+        );
       }
+      lastStageName = this.dropRows(
+        stageWriter,
+        lastStageName,
+        [...stage0QualifyDrops, ...laterQualifyDrops],
+        partitions,
+        '__qualify_dropped__'
+      );
+    }
+    return this.generateSQLLimits(
+      stageWriter,
+      lastStageName,
+      results,
+      partitions
+    );
+  }
 
-      for (const result of resultsWithHavingOrLimit) {
-        // A result with no children whose having: is a column drops the rows
-        // it rejects with the leaf limits.
-        if (result.hasDeleteColumn && result.childGroups.length === 1) {
-          hasLeafDeleteColumns = true;
-          limitSimpleFilters.push(
-            `(GROUP_SET = ${result.groupSet} AND __delete__${result.groupSet} = 1)`
+  /** For each result, PARTITION BY its dimensions and its parents' */
+  private resultPartitions(results: FieldInstanceResult[]): string[] {
+    const partitions: string[] = [];
+    for (const result of results) {
+      const dimensions: string[] = [];
+      let r: FieldInstanceResult | undefined = result;
+      while (r) {
+        for (const name of r.fieldNames(fi => isScalarField(fi.f))) {
+          dimensions.push(
+            this.parent.dialect.sqlQuoteIdentifier(`${name}__${r.groupSet}`)
           );
         }
-        const limit = result.getLimit();
-        // if we have a limit
-        if (limit) {
-          limitValues[result.groupSet] = limit;
-          const obSQL: string[] = [];
-          let orderingField;
-          const orderByDef =
-            (result.firstSegment as QuerySegment).orderBy ||
-            result.calculateDefaultOrderBy();
+        r = r.parent;
+      }
+      partitions[result.groupSet] =
+        dimensions.length > 0
+          ? 'PARTITION BY ' +
+            dimensions.map(this.parent.dialect.castToString).join(',')
+          : '';
+    }
+    return partitions;
+  }
 
-          // Build up the ORDER BY clause from all ordering fields
-          for (const ordering of orderByDef) {
-            if (typeof ordering.field === 'string') {
-              orderingField = {
-                name: ordering.field,
-                fif: result.getField(ordering.field),
-              };
-            } else {
-              orderingField = result.getFieldByNumber(ordering.field);
-            }
-            obSQL.push(
-              ' ' +
-                this.parent.dialect.sqlQuoteIdentifier(
-                  `${orderingField.name}__${result.groupSet}`
-                ) +
-                ` ${ordering.dir || 'ASC'}`
-            );
-          }
+  /**
+   * Drop each result's rows whose column is 1. A result with nests in it
+   * drops its nests' rows too: `shaving`, the largest of its row's columns
+   * over its partition, is computed first.
+   */
+  private dropRows(
+    stageWriter: StageWriter,
+    lastStageName: string,
+    dropped: DroppedRows[],
+    partitions: string[],
+    shavingPrefix: string
+  ): string {
+    if (dropped.length === 0) return lastStageName;
+    const leafDrops: string[] = [];
+    const shavings: string[] = [];
+    const shaved: string[] = [];
+    for (const {result, column} of dropped) {
+      if (result.childGroups.length === 1) {
+        leafDrops.push(`(group_set = ${result.groupSet} AND ${column} = 1)`);
+      } else {
+        const groups = result.childGroups.join(',');
+        const shaving = `${shavingPrefix}${result.groupSet}`;
+        shavings.push(
+          `MAX(CASE WHEN group_set IN (${groups}) THEN ${column} END) OVER(${
+            partitions[result.groupSet]
+          }) as ${shaving}`
+        );
+        shaved.push(`(group_set IN (${groups}) AND ${shaving} > 0)`);
+      }
+    }
+    const where =
+      leafDrops.length > 0 ? `WHERE NOT (${leafDrops.join('\n OR ')})\n` : '';
+    if (shavings.length === 0) {
+      return stageWriter.addStage(`SELECT *\nFROM ${lastStageName}\n${where}`);
+    }
+    lastStageName = stageWriter.addStage(
+      `SELECT\n  *,\n  ${shavings.join(',\n  ')}\nFROM ${lastStageName}\n${where}`
+    );
+    return stageWriter.addStage(
+      `SELECT *\nFROM ${lastStageName}\nWHERE NOT (${shaved.join('\n OR ')})\n`
+    );
+  }
 
-          // partition for a row number is the parent if it exists.
-          let p = '';
-          if (result.parent && partitionSQL[result.parent.groupSet]) {
-            p = partitionSQL[result.parent.groupSet] + ', group_set';
-          } else {
-            p = 'PARTITION BY group_set';
-          }
-
-          // if this has nested data and a having, we want to partition by the 'having' so we don't count
-          // deleted rows.
-          if (result.hasDeleteColumn) {
-            p = p + `, __delete__${result.groupSet}`;
-          }
-
-          // Generate a single ROW_NUMBER() with all ORDER BY fields
-          limitExpressions.push(
-            `CASE WHEN GROUP_SET=${result.groupSet} THEN
-               ROW_NUMBER() OVER (${p} ORDER BY ${obSQL.join(
+  /**
+   * Apply each result's `limit:`. Every result counts its rows with
+   * ROW_NUMBER over its order_by, within its parent's row. A result with nests
+   * in it drops its nests' rows past the limit too.
+   */
+  private generateSQLLimits(
+    stageWriter: StageWriter,
+    lastStageName: string,
+    results: FieldInstanceResult[],
+    partitions: string[]
+  ): string {
+    const rowNumbers: string[] = [];
+    const overLimit: DroppedRows[] = [];
+    for (const result of results.filter(usesShaveLimit)) {
+      const limit = result.getLimit();
+      const obSQL: string[] = [];
+      const orderByDef =
+        (result.firstSegment as QuerySegment).orderBy ||
+        result.calculateDefaultOrderBy();
+      for (const ordering of orderByDef) {
+        const name =
+          typeof ordering.field === 'string'
+            ? ordering.field
+            : result.getFieldByNumber(ordering.field).name;
+        obSQL.push(
+          ' ' +
+            this.parent.dialect.sqlQuoteIdentifier(
+              `${name}__${result.groupSet}`
+            ) +
+            ` ${ordering.dir || 'ASC'}`
+        );
+      }
+      // A row is numbered within its parent's row
+      const partition =
+        result.parent && partitions[result.parent.groupSet]
+          ? partitions[result.parent.groupSet] + ', group_set'
+          : 'PARTITION BY group_set';
+      const rowNumber = `__row_number__${result.groupSet}`;
+      rowNumbers.push(
+        `CASE WHEN GROUP_SET=${result.groupSet} THEN
+               ROW_NUMBER() OVER (${partition} ORDER BY ${obSQL.join(
                  ','
-               )}) END  as __row_number__${result.groupSet}`
-          );
-
-          // if the group set is a leaf, we can write a simple where clause.
-          const filterClause = `(GROUP_SET = ${
-            result.groupSet
-          } AND __row_number__${result.groupSet} > ${
-            limitValues[result.groupSet]
-          })`;
-          if (result.childGroups.length === 1) {
-            limitSimpleFilters.push(filterClause);
-          } else {
-            // its a complex
-            limitComplexClauses[result.groupSet] =
-              `CASE WHEN ${filterClause} THEN 1 ELSE 0 END`;
-          }
-        }
-      }
+               )}) END  as ${rowNumber}`
+      );
+      overLimit.push({
+        result,
+        column: `CASE WHEN ${rowNumber} > ${limit} THEN 1 ELSE 0 END`,
+      });
     }
-    // generate over_limit flag
-    if (resultsWithHavingOrLimit.length > 0) {
-      if (limitExpressions.length > 0) {
-        if (hasAnyLimits) {
-          lastStageName = stageWriter.addStage(
-            `SELECT\n  *,\n ${limitExpressions.join(
-              ',\n'
-            )} \nFROM ${lastStageName}\n`
-          );
-        }
-      }
-      let simpleLimits = '1=1';
-      if (limitSimpleFilters.length > 0) {
-        simpleLimits = ` NOT (${limitSimpleFilters.join('\n OR ')})`;
-      }
-      if ((hasAnyLimits || hasLeafDeleteColumns) && !hasResultsWithChildren) {
-        lastStageName = stageWriter.addStage(
-          `SELECT * FROM ${lastStageName}\n WHERE ${simpleLimits}\n`
-        );
-      } else if (hasResultsWithChildren) {
-        // we may or my not have any limits
-        const havings = new AndChain();
-        for (const result of resultsWithHavingOrLimit) {
-          const testKey: string[] = [];
-          // parent group
-          if (result.hasDeleteColumn && result.childGroups.length > 1) {
-            testKey.push(`__delete__${result.groupSet}`);
-          }
-          // limit
-          if (limitComplexClauses[result.groupSet]) {
-            testKey.push(limitComplexClauses[result.groupSet]);
-          }
-
-          if (testKey.length > 0 && result.childGroups.length > 1) {
-            havingFields.push(
-              `MAX(CASE WHEN group_set IN (${result.childGroups.join(
-                ','
-              )}) THEN ${testKey.join(' + ')}
-               END) OVER(${partitionSQL[result.groupSet]}) as __shaving__${
-                 result.groupSet
-               }`
-            );
-            havings.add(
-              `group_set IN (${result.childGroups.join(',')}) AND __shaving__${
-                result.groupSet
-              } > 0`
-            );
-          }
-        }
-        lastStageName = stageWriter.addStage(
-          `SELECT\n  *,\n  ${havingFields.join(
-            ',\n  '
-          )} \nFROM ${lastStageName} WHERE ${simpleLimits}\n`
-        );
-        lastStageName = stageWriter.addStage(
-          `SELECT *\nFROM ${lastStageName}\nWHERE NOT (${havings.sqlOr()})\n`
-        );
-      }
-    }
-    return lastStageName;
+    if (rowNumbers.length === 0) return lastStageName;
+    lastStageName = stageWriter.addStage(
+      `SELECT\n  *,\n ${rowNumbers.join(',\n')} \nFROM ${lastStageName}\n`
+    );
+    return this.dropRows(
+      stageWriter,
+      lastStageName,
+      overLimit,
+      partitions,
+      '__shaving__'
+    );
   }
 
   generateSQLStage0(stageWriter: StageWriter): string {
@@ -3337,21 +3692,11 @@ export class QueryQuery extends QueryField {
 
     this.rootResult.assignFieldsToGroups();
 
-    // A qualify: which isn't a QUALIFY clause needs the later CTE the
-    // group-set fan-out writes.
-    const qualifyNeedsCTE = qualifyNeedsLaterCTE(
-      this.rootResult,
-      this.parent.dialect
-    );
-    this.rootResult.isComplexQuery ||=
-      this.maxDepth > 0 || r.isComplex || qualifyNeedsCTE;
+    this.rootResult.isComplexQuery ||= this.maxDepth > 0 || r.isComplex;
     // A complex query needs the group-set fan-out unless it has just one group
     // set (only single-stage projection nests), in which case generateSimpleSQL
     // emits the same no-fan-out form a non-nested query gets.
-    if (
-      this.rootResult.isComplexQuery &&
-      (qualifyNeedsCTE || !this.canUseSingleGroupSetSQL())
-    ) {
+    if (this.rootResult.isComplexQuery && !this.canUseSingleGroupSetSQL()) {
       return this.generateComplexSQL(stageWriter);
     }
     return this.generateSimpleSQL(stageWriter);

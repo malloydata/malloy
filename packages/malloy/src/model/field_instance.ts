@@ -160,8 +160,16 @@ export class FieldInstanceResult implements FieldInstance {
   depth = 0;
   childGroups: number[] = [];
   firstSegment: PipeSegment;
-  // Its having: or qualify: is the __delete__N column
+  // Its having: is the __delete__N column, applied after stage 0
   hasDeleteColumn = false;
+  // Its qualify: is the __qualify__N column, from stage 0 or from the stage
+  // after laterWindows
+  qualifyColumn: 'stage0' | 'later' | undefined;
+  // The SQL for __qualify__N when it comes from the later stage
+  laterQualify: string | undefined;
+  // Its calculate: fields, when they are computed in a stage after its
+  // having: has dropped rows: [SQL, column name]
+  laterWindows: [string, string][] = [];
   ungroupedSets = new Map<string, UngroupSet>();
   // query: QueryQuery;
 

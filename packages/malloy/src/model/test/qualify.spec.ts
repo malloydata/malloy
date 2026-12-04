@@ -52,7 +52,7 @@ describe('qualify:', () => {
   test('is applied in a later CTE on Presto, which has no QUALIFY', () => {
     const sql = sqlFor('_presto_', readsAll);
     expect(sql).not.toMatch(/QUALIFY/);
-    expect(sql).toMatch(/__delete__\d+ = 1/);
+    expect(sql).toMatch(/__qualify__\d+ = 1/);
   });
 
   test('which reads no window function is applied in a later CTE', () => {
@@ -63,6 +63,80 @@ describe('qualify:', () => {
       qualify: c > 3`
     );
     expect(sql).not.toMatch(/QUALIFY/);
-    expect(sql).toMatch(/__delete__\d+ = 1/);
+    expect(sql).toMatch(/WHERE __qualify__ = 0/);
+  });
+
+  test('in a select: is a QUALIFY clause, after a WHERE', () => {
+    const sql = sqlFor(
+      '_bq_',
+      `select: astr, ai
+      calculate: m is max_window(ai)
+      qualify: ai = m`
+    );
+    expect(sql).not.toMatch(/WITH/);
+    expect(sql).toMatch(/WHERE TRUE\s+QUALIFY/);
+  });
+
+  test('in a select: on Postgres, is applied to the columns of a CTE', () => {
+    const sql = sqlFor(
+      '_pg_',
+      `select: astr, ai
+      calculate: m is max_window(ai)
+      qualify: ai = m`
+    );
+    expect(sql).not.toMatch(/QUALIFY/);
+    expect(sql).toMatch(/\("ai"\)=\("m"\)/);
+    expect(sql).toMatch(/WHERE __qualify__ = 0/);
+  });
+});
+
+describe('having: reading all()', () => {
+  test('with no calculate:, is a QUALIFY clause where the dialect has one', () => {
+    const sql = sqlFor(
+      '_db_',
+      `group_by: astr
+      aggregate: c is count()
+      having: count() / all(count()) > 0.05`
+    );
+    expect(qualifyClause(sql)).toMatch(/OVER \(/);
+    expect(sql).not.toMatch(/__delete__/);
+  });
+
+  // calculate: sees only the rows having: keeps
+  describe('with calculate:', () => {
+    const sql = sqlFor(
+      '_db_',
+      `group_by: astr
+      aggregate: c is count()
+      calculate: r is rank(), p is lag(count()) / count()
+      having: count() / all(count()) > 0.05
+      qualify: r <= 3`
+    );
+    // Each part of a window which reads no window is a column of stage 0
+    const windowArg = /COUNT\(1\)(\s+END)+ as "__window_arg_\d+"/;
+
+    test('computes the windows after the rows are dropped', () => {
+      const dropped = sql.search(/__delete__\d+ = 1/);
+      expect(dropped).toBeGreaterThan(0);
+      expect(sql.search(/RANK\(\) OVER/)).toBeGreaterThan(dropped);
+      expect(sql).toMatch(windowArg);
+      expect(sql).toMatch(/LAG\(\(?"__window_arg_\d+"/);
+    });
+
+    test('applies qualify: to the window columns', () => {
+      expect(sql).toMatch(/\("r__1"\)<=3/);
+      expect(sql.match(/RANK\(\) OVER/g)).toHaveLength(1);
+    });
+  });
+
+  test('moves a value, not a condition, into a column', () => {
+    const sql = sqlFor(
+      '_db_',
+      `group_by: astr
+      aggregate: c is count()
+      calculate: s is sum_window(pick 1 when c > 3 else 0)
+      having: count() / all(count()) > 0.05`
+    );
+    expect(sql).not.toMatch(/>3 as "__window_arg/);
   });
 });

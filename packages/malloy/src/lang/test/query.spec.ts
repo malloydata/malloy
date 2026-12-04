@@ -1434,14 +1434,13 @@ describe('query:', () => {
         )
       );
     });
-    test('all() cannot be used in having', () => {
+    test('having reads all() and exclude()', () => {
       expect(
-        'run:ab->{ group_by: astr; having: acount / all(acount) > 0.1 }'
-      ).toLog(
-        errorMessage(
-          '`all()` and `exclude()` are not allowed in `having:`; use `qualify:`'
-        )
-      );
+        `run:ab->{
+          group_by: astr, ai
+          having: acount / all(acount) > 0.1, acount / exclude(acount, ai) > 0.2
+        }`
+      ).toTranslate();
     });
     test('qualify reads analytics and all()', () => {
       expect(
@@ -1453,8 +1452,13 @@ describe('query:', () => {
         }`
       ).toTranslate();
     });
-    test('qualify is not allowed in select', () => {
-      expect('run:a->{ select: astr; qualify: astr = "x" }').toLog(
+    test('qualify in select', () => {
+      expect(
+        'run:a->{ select: astr, ai; calculate: m is max_window(ai); qualify: ai = m }'
+      ).toTranslate();
+    });
+    test('having is not allowed in select', () => {
+      expect('run:a->{ select: astr; having: astr = "x" }').toLog(
         errorMessage('Illegal statement in a select query operation')
       );
     });

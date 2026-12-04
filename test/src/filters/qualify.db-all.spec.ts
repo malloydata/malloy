@@ -162,3 +162,157 @@ describe('qualify:', () => {
     }
   );
 });
+
+// A having: reading all() or exclude() keeps the rows its condition holds for,
+// and calculate: then sees only those rows. Each test compares the query with
+// the same question asked as a pipeline: filter first, then calculate.
+describe('having: reading all()', () => {
+  const source = "db.table('malloytest.airports')";
+  type Row = Record<string, unknown>;
+  const rowsOf = async (query: string) =>
+    (await runQuery(emptyModel.model, query)).data as Row[];
+
+  it('keeps the rows its condition holds for', async () => {
+    const expected = await rowsOf(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count(), a is all(count())
+    } -> {
+      where: c / a > 0.03
+      select: state, c
+      order_by: c desc
+    }`);
+    expect(expected.length).toBeGreaterThan(1);
+    await expect(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count()
+      having: count() / all(count()) > 0.03
+      order_by: c desc
+    }`).toEqualResult(emptyModel, expected);
+  });
+
+  it('leaves calculate: reading only the rows it keeps', async () => {
+    const expected = await rowsOf(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count(), a is all(count())
+    } -> {
+      where: c / a > 0.03
+      group_by: state, c
+      calculate: r is rank(), p is lag(c)
+      order_by: c, state
+    }`);
+    expect(expected.length).toBeGreaterThan(2);
+    await expect(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count()
+      calculate: r is rank(), p is lag(count())
+      having: count() / all(count()) > 0.03
+      order_by: c, state
+    }`).toEqualResult(emptyModel, expected);
+  });
+
+  it('comes before qualify:', async () => {
+    const expected = await rowsOf(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count(), a is all(count())
+    } -> {
+      where: c / a > 0.03
+      group_by: state, c
+      calculate: r is rank()
+      order_by: c, state
+    } -> {
+      where: r > 1 and r <= 3
+      select: state, c, r
+      order_by: c, state
+    }`);
+    expect(expected.length).toBe(2);
+    await expect(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count()
+      calculate: r is rank()
+      having: count() / all(count()) > 0.03
+      qualify: r > 1, r <= 3
+      order_by: c, state
+    }`).toEqualResult(emptyModel, expected);
+  });
+
+  test.when(testDatabase.dialect.supportsNesting)(
+    'in a nest, leaves calculate: reading only the rows it keeps',
+    async () => {
+      const rows = await rowsOf(`run: ${source} -> {
+        where: fac_type = 'SEAPLANE BASE' or fac_type = 'STOLPORT'
+        group_by: fac_type, state
+        aggregate: c is count(), a is all(count(), fac_type)
+      } -> {
+        where: c / a > 0.05
+        group_by: fac_type, state, c
+        calculate: r is rank() { partition_by: fac_type }
+        order_by: fac_type, c, state
+      }`);
+      const nested = (fac_type: string) =>
+        rows
+          .filter(r => r['fac_type'] === fac_type)
+          .map(({fac_type: _, ...rest}) => rest);
+      expect(nested('SEAPLANE BASE').length).toBeGreaterThan(1);
+      await expect(`run: ${source} -> {
+        where: fac_type = 'SEAPLANE BASE' or fac_type = 'STOLPORT'
+        group_by: fac_type
+        nest: n is {
+          group_by: state
+          aggregate: c is count()
+          calculate: r is rank()
+          having: count() / exclude(count(), state) > 0.05
+          order_by: c, state
+        }
+        order_by: fac_type
+      }`).toEqualResult(emptyModel, [
+        {fac_type: 'SEAPLANE BASE', n: nested('SEAPLANE BASE')},
+        {fac_type: 'STOLPORT', n: nested('STOLPORT')},
+      ]);
+    }
+  );
+});
+
+describe('qualify: in a select:', () => {
+  const source = "db.table('malloytest.airports')";
+  type Row = Record<string, unknown>;
+  const rowsOf = async (query: string) =>
+    (await runQuery(emptyModel.model, query)).data as Row[];
+
+  it('keeps the highest airport in each state', async () => {
+    const select = `
+      where: state = 'CA' or state = 'NV' or state = 'OR'
+      select: state, code, elevation
+      calculate: m is max_window(elevation) { partition_by: state }`;
+    const expected = await rowsOf(`run: ${source} -> {
+      ${select}
+    } -> {
+      where: elevation = m
+      select: state, code, elevation, m
+      order_by: state, code
+    }`);
+    expect(expected.length).toBeGreaterThanOrEqual(3);
+    await expect(`run: ${source} -> {
+      ${select}
+      qualify: elevation = m
+      order_by: state, code
+    }`).toEqualResult(emptyModel, expected);
+  });
+
+  it('can read no window function', async () => {
+    const expected = await rowsOf(`run: ${source} -> {
+      where: state = 'NV'
+      select: code, elevation
+    } -> {
+      where: elevation > 5000
+      select: code, elevation
+      order_by: code
+    }`);
+    expect(expected.length).toBeGreaterThan(1);
+    await expect(`run: ${source} -> {
+      where: state = 'NV'
+      select: code, elevation
+      qualify: elevation > 5000
+      order_by: code
+    }`).toEqualResult(emptyModel, expected);
+  });
+});

@@ -8,7 +8,6 @@ import type {FilterCondition} from '../../../model/malloy_types';
 import {
   expressionIsAggregate,
   expressionIsAnalytic,
-  expressionIsUngroupedAggregate,
 } from '../../../model/malloy_types';
 import {isNotUndefined} from '../../utils';
 import {ExprCompare, ExprEquality} from '../expressions/expr-compare';
@@ -190,19 +189,11 @@ export class Filter
     // here allows better reflection of errors back to user.
     const isAggregate = expressionIsAggregate(fExpr.expressionType);
     const isAnalytic = expressionIsAnalytic(fExpr.expressionType);
-    const isUngrouped = expressionIsUngroupedAggregate(fExpr.expressionType);
     if (this.clause === 'having') {
       if (isAnalytic) {
         filter.logError(
           'analytic-in-having',
           'Analytic expressions are not allowed in `having:`; use `qualify:`'
-        );
-        return;
-      }
-      if (isUngrouped) {
-        filter.logError(
-          'ungrouped-in-having',
-          '`all()` and `exclude()` are not allowed in `having:`; use `qualify:`'
         );
         return;
       }

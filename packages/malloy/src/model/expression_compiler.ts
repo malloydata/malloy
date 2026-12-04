@@ -578,7 +578,8 @@ function generateAnalyticFragment(
     resultStruct.root().isComplexQuery && resultStruct.root().emitsGroupSet;
   const partitionFields = getAnalyticPartitions(
     resultStruct,
-    partitionByFields
+    partitionByFields,
+    state
   );
   const allPartitions = [
     ...(isComplex ? ['group_set'] : []),
@@ -614,7 +615,10 @@ function generateAnalyticFragment(
           continue;
         }
       }
-      if (resultStruct.firstSegment.type === 'reduce') {
+      if (state.laterStage) {
+        const orderSQL = state.laterStage.column(orderingField.fif, false);
+        obSQL.push(` ${orderSQL} ${ordering.dir || 'ASC'}`);
+      } else if (resultStruct.firstSegment.type === 'reduce') {
         const orderSQL = orderingField.fif.getAnalyticalSQL(false);
         // const orderSQL = this.generateDimFragment(resultSet, context, arg, state)
         obSQL.push(` ${orderSQL} ${ordering.dir || 'ASC'}`);
@@ -804,7 +808,12 @@ export function generateFunctionCallExpression(
 
     if (expressionIsAnalytic(overload.returnType.expressionType)) {
       const extraPartitions = (frag.partitionBy ?? []).map(outputName => {
-        return `(${resultSet.getField(outputName).getAnalyticalSQL(false)})`;
+        const fi = resultSet.getField(outputName);
+        return `(${
+          state.laterStage
+            ? state.laterStage.column(fi, false)
+            : fi.getAnalyticalSQL(false)
+        })`;
       });
       return generateAnalyticFragment(
         context.dialect.name,
@@ -868,9 +877,21 @@ export function generateOutputFieldFragment(
   resultSet: FieldInstanceResult,
   _context: QueryStruct,
   frag: OutputFieldNode,
-  _state: GenerateState
+  state: GenerateState
 ): string {
-  return `(${resultSet.getField(frag.name).getAnalyticalSQL(false)})`;
+  const fi = resultSet.getField(frag.name);
+  if (state.laterStage) {
+    const fieldDef = fi.f.fieldDef;
+    const isCalculation =
+      'expressionType' in fieldDef &&
+      expressionIsAnalytic(fieldDef.expressionType);
+    return `(${
+      isCalculation
+        ? state.laterStage.calculation(fi)
+        : state.laterStage.column(fi, false)
+    })`;
+  }
+  return `(${fi.getAnalyticalSQL(false)})`;
 }
 
 export function generateParameterFragment(
@@ -1186,7 +1207,8 @@ export function getFunctionOrderBy(
 
 export function getAnalyticPartitions(
   resultStruct: FieldInstanceResult,
-  extraPartitionFields?: string[]
+  extraPartitionFields?: string[],
+  state?: GenerateState
 ): string[] {
   const ret: string[] = [];
   let p = resultStruct.parent;
@@ -1194,7 +1216,10 @@ export function getAnalyticPartitions(
     const scalars = p.fields(
       fi => isBasicScalar(fi.f) && fi.fieldUsage.type === 'result'
     );
-    const partitionSQLs = scalars.map(fi => fi.getAnalyticalSQL(true));
+    const laterStage = state?.laterStage;
+    const partitionSQLs = scalars.map(fi =>
+      laterStage ? laterStage.column(fi, true) : fi.getAnalyticalSQL(true)
+    );
     ret.push(...partitionSQLs);
     p = p.parent;
   }
