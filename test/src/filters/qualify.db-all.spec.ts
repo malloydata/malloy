@@ -94,27 +94,6 @@ describe('qualify:', () => {
     }
   );
 
-  test.when(testDatabase.dialect.supportsNesting)(
-    'on a query with a nest',
-    async () => {
-      const kept = await rowsOf(`run: ${source} -> {
-        group_by: fac_type
-        aggregate: c is count(), a is all(count())
-      } -> {
-        where: c / a > 0.01
-        select: fac_type
-        order_by: fac_type
-      }`);
-      expect(kept.length).toBeGreaterThan(1);
-      await expect(`run: ${source} -> {
-        group_by: fac_type
-        qualify: count() / all(count()) > 0.01
-        nest: n is { aggregate: c is count() }
-        order_by: fac_type
-      }`).toMatchRows(emptyModel, kept);
-    }
-  );
-
   it('leaves calculate: reading every row', async () => {
     const expected = await rowsOf(`run: ${source} -> {
       group_by: state
@@ -234,6 +213,84 @@ describe('having: reading all()', () => {
       order_by: c, state
     }`).toEqualResult(emptyModel, expected);
   });
+
+  it('reads all() and exclude() of a name in the result', async () => {
+    const stolports = "where: fac_type = 'STOLPORT'";
+    const expected = await rowsOf(`run: ${source} -> {
+      ${stolports}
+      group_by: state
+      aggregate: c is count(), a is all(count()), x is exclude(count(), state)
+    } -> {
+      where: c / a > 0.1 and c / x > 0.1
+      select: state, c
+      order_by: state
+    }`);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(expected.length).toBeLessThan(5);
+    await expect(`run: ${source} -> {
+      ${stolports}
+      group_by: state
+      aggregate: c is count()
+      having: c / all(c) > 0.1
+      qualify: c / exclude(c, state) > 0.1
+      order_by: state
+    }`).toEqualResult(emptyModel, expected);
+  });
+
+  it('comes before a window written in qualify:', async () => {
+    const expected = await rowsOf(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count(), a is all(count())
+    } -> {
+      where: c / a < 0.03
+      group_by: state, c
+      calculate: r is rank()
+      order_by: c desc
+    } -> {
+      where: r <= 3
+      select: state, c
+      order_by: c desc
+    }`);
+    expect(expected.length).toBe(3);
+    await expect(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count()
+      having: count() / all(count()) < 0.03
+      qualify: rank() <= 3
+      order_by: c desc
+    }`).toEqualResult(emptyModel, expected);
+  });
+
+  test.when(testDatabase.dialect.supportsNesting)(
+    'in a result with a nest, comes before a window written in qualify:',
+    async () => {
+      const expected = await rowsOf(`run: ${source} -> {
+        group_by: state
+        aggregate: c is count()
+      } -> {
+        where: c < 400
+        group_by: state, c
+        calculate: r is rank()
+        order_by: c desc
+      } -> {
+        where: r <= 3
+        select: state
+        order_by: state
+      }`);
+      expect(expected.length).toBe(3);
+      await expect(`run: ${source} -> {
+        group_by: state
+        aggregate: c is count()
+        having: count() < 400
+        qualify: rank() <= 3
+        nest: n is { group_by: fac_type; limit: 1 }
+        order_by: c desc
+      } -> {
+        select: state
+        order_by: state
+      }`).toMatchRows(emptyModel, expected);
+    }
+  );
 
   test.when(testDatabase.dialect.supportsNesting)(
     'and qualify: both drop rows of a result with a nest',

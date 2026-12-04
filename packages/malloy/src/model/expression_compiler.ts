@@ -881,6 +881,15 @@ export function generateOutputFieldFragment(
   state: GenerateState
 ): string {
   const fi = resultSet.getField(frag.name);
+  if (state.totalGroupSet !== -1) {
+    // Inside all() or exclude(), the field's aggregate over the wider group
+    if (!hasExpression(fi.f.fieldDef)) {
+      throw new Error(
+        `Internal Error: all() or exclude() of '${frag.name}', which has no expression`
+      );
+    }
+    return `(${exprToSQL(resultSet, fi.f.parent, fi.f.fieldDef.e, state)})`;
+  }
   if (state.laterStage) {
     return `(${
       fieldIsAnalytic(fi)

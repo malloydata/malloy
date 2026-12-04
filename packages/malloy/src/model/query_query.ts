@@ -55,6 +55,7 @@ import {
   arrayQueryReturnsValue,
   isIndexSegment,
   isBaseTable,
+  expressionIsAggregate,
   expressionIsAnalytic,
   expressionIsUngroupedAggregate,
   isTemporalType,
@@ -386,12 +387,13 @@ function dropUnless(resultSet: FieldInstanceResult, condition: string): string {
 }
 
 /**
- * Where a result's `having:` and `qualify:` are applied. A `calculate:` sees
- * only the rows `having:` keeps, and `qualify:` comes after `calculate:`.
+ * Where a result's `having:` and `qualify:` are applied. Every window of a
+ * result, in a `calculate:` or written in its `qualify:`, sees only the rows
+ * `having:` keeps, and `qualify:` comes after `calculate:`.
  *
  * A `having:` is SQL HAVING on a result with no nests in it, unless it reads
  * `all()` or `exclude()`, which are window functions in SQL: then, with no
- * `calculate:` to see the rows, it is QUALIFY where the dialect has one.
+ * other window to see the rows, it is QUALIFY where the dialect has one.
  * Otherwise it is the `__delete__N` column and its rows are dropped after
  * stage 0, and the result's windows move to the stage after that
  * (`laterWindows`).
@@ -412,9 +414,12 @@ function filterPlacement(
 ): FilterPlacement {
   const filters = resultSet.firstSegment.filterList ?? [];
   const havings = filters.filter(c => filterKind(c) === 'having');
-  const hasQualify = filters.some(c => filterKind(c) === 'qualify');
+  const qualifies = filters.filter(c => filterKind(c) === 'qualify');
+  const hasQualify = qualifies.length > 0;
   const isLeaf = resultSet.childGroups.length === 1;
-  const hasCalculation = resultSet.fields(fieldIsAnalytic).length > 0;
+  const hasWindow =
+    resultSet.fields(fieldIsAnalytic).length > 0 ||
+    qualifies.some(c => readsWindow(resultSet, c.e));
   let having: FilterPlacement['having'];
   if (havings.length > 0) {
     const readsUngrouped = havings.some(c =>
@@ -422,13 +427,13 @@ function filterPlacement(
     );
     if (isLeaf && !readsUngrouped) {
       having = 'having';
-    } else if (isLeaf && !hasCalculation && dialect.supportsQualify) {
+    } else if (isLeaf && !hasWindow && dialect.supportsQualify) {
       having = 'qualify';
     } else {
       having = 'column';
     }
   }
-  const laterWindows = having === 'column' && hasCalculation;
+  const laterWindows = having === 'column' && hasWindow;
   let qualify: FilterPlacement['qualify'];
   if (hasQualify) {
     if (laterWindows) {
@@ -442,21 +447,33 @@ function filterPlacement(
   return {having, laterWindows, qualify};
 }
 
-const LITERAL_NODES = new Set<string>([
-  'numberLiteral',
-  'stringLiteral',
-  'regexpLiteral',
-  'dateLiteral',
-  'timestampLiteral',
-  'timestamptzLiteral',
-  'filterLiteral',
-  'true',
-  'false',
-  'null',
+// Nodes which read the query's data
+const DATA_NODES = new Set<string>([
+  'field',
+  'outputField',
+  'aggregate',
+  'all',
+  'exclude',
+  'source-reference',
+  'compositeField',
 ]);
 
-// Nodes whose value is a condition. Some dialects have no boolean values, so
-// a condition stays in the later stage, and the values it tests are columns.
+/** Does this expression read the query's data, or is it a constant? */
+function readsData(expr: Expr): boolean {
+  for (const e of exprWalk(expr)) {
+    if (DATA_NODES.has(e.node)) return true;
+    if (
+      e.node === 'function_call' &&
+      expressionIsAggregate(e.overload.returnType.expressionType)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Nodes whose value can be a condition. Some dialects have no boolean values,
+// so a condition stays in the later stage, and the values it tests are columns.
 const CONDITION_NODES = new Set<string>([
   'and',
   'or',
@@ -499,8 +516,8 @@ function readsWindow(resultSet: FieldInstanceResult, expr: Expr): boolean {
 
 /**
  * The expression with each value which reads no window function replaced by
- * `hoist(value)`, a column of an earlier stage. Literals stay, since some
- * window arguments must be literals, and so do output fields, which the
+ * `hoist(value)`, a column of an earlier stage. Constants stay, since some
+ * window arguments must be constants, and so do output fields, which the
  * later stage reads by column.
  */
 function hoistOutOfWindows(
@@ -513,9 +530,7 @@ function hoistOutOfWindows(
     expr.node === 'functionDefaultOrderBy' ||
     CONDITION_NODES.has(expr.node);
   if (!isContainer && !readsWindow(resultSet, expr)) {
-    return LITERAL_NODES.has(expr.node) || expr.node === 'outputField'
-      ? expr
-      : hoist(expr);
+    return expr.node === 'outputField' || !readsData(expr) ? expr : hoist(expr);
   }
   const inner = (e: Expr) => hoistOutOfWindows(resultSet, e, hoist);
   if (exprHasKids(expr)) {
@@ -559,8 +574,9 @@ function isBoolean(context: QueryStruct, part: Expr): boolean {
 /**
  * Moves window-free parts of expressions into `columns` of an earlier stage,
  * `__window_arg_N`, one per distinct SQL, and returns the expression which
- * reads the column back. A part of one result is NULL on other group sets. On a dialect with no boolean value, a boolean part is
- * the column `CASE WHEN part THEN 1 ELSE 0 END`, read back as a condition.
+ * reads the column back. A part of one result is NULL on other group sets.
+ * On a dialect with no boolean value, a boolean part is the column
+ * `CASE WHEN part THEN 1 ELSE 0 END`, read back as a condition.
  */
 function windowArgColumns(
   dialect: Dialect,
@@ -2523,7 +2539,7 @@ export class QueryQuery extends QueryField {
     );
     const laterWindows = results.flatMap(r => r.laterWindows);
 
-    if (laterWindows.length === 0) {
+    if (laterWindows.length === 0 && laterQualifyDrops.length === 0) {
       lastStageName = this.dropRows(
         stageWriter,
         lastStageName,
@@ -2539,11 +2555,13 @@ export class QueryQuery extends QueryField {
         partitions,
         '__having_dropped__'
       );
-      lastStageName = stageWriter.addStage(
-        `SELECT\n  *,\n  ${laterWindows
-          .map(([sql, name]) => `${sql} as ${name}`)
-          .join(',\n  ')}\nFROM ${lastStageName}\n`
-      );
+      if (laterWindows.length > 0) {
+        lastStageName = stageWriter.addStage(
+          `SELECT\n  *,\n  ${laterWindows
+            .map(([sql, name]) => `${sql} as ${name}`)
+            .join(',\n  ')}\nFROM ${lastStageName}\n`
+        );
+      }
       if (laterQualifyDrops.length > 0) {
         lastStageName = stageWriter.addStage(
           `SELECT\n  *,\n  ${laterQualifyDrops
@@ -3184,6 +3202,14 @@ export class QueryQuery extends QueryField {
       let limit: number | undefined;
       let filterSQL: string | undefined;
       if (strategy.kind === 'project') {
+        const filters = resultStruct.firstSegment.filterList ?? [];
+        if (filters.some(c => filterKind(c) === 'qualify')) {
+          throw new MalloyCompileError(
+            "'qualify:' is not supported in a nested 'select:'; use 'where:', or 'group_by:' in the nest",
+            'compiler-qualify-in-nested-select',
+            this.fieldDef.location
+          );
+        }
         limit = strategy.limit;
         const where = this.generateSQLFilters(
           resultStruct,

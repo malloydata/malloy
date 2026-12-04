@@ -450,27 +450,30 @@ takes two rules:
 Rows flow through those steps in that order, at every level of nesting. A `having:`
 keeps or drops grouped rows and may read `all()` and `exclude()`, which are window
 functions in the SQL but aggregates to the person writing the query; the translator
-refuses a calculation there and says to use `qualify:`. A `calculate:` sees only the
-rows `having:` keeps. A `qualify:` keeps or drops rows after every calculation, in a
-`select:` too; its conditions are marked `isQualify` (`filterKind` `'qualify'`). The
+refuses a calculation there and says to use `qualify:`. Every window of a result, in
+a `calculate:` or written in its `qualify:`, sees only the rows `having:` keeps. A
+`qualify:` keeps or drops rows after every calculation, in a top-level `select:` too
+(the compiler refuses it in a nested `select:`); its conditions are marked
+`isQualify` (`filterKind` `'qualify'`). Inside `all()` or `exclude()`, a name in the
+result reads its field's aggregate over the wider group, not the row's value. The
 SQL keeps that order by moving work to later stages; `filterPlacement` decides where
 each filter of a result goes:
 
 - **`having:`** is a `HAVING` on a result with no `group_by:`/`aggregate:` nest below
   it (`childGroups` of one) when it reads no `all()`/`exclude()`; on such a result, a
   `QUALIFY` when it does, the dialect has `supportsQualify` and the result has no
-  `calculate:`; otherwise the `__delete__N` column, whose rows
+  other window; otherwise the `__delete__N` column, whose rows
   `generateSQLHavingCalculateQualifyLimit` drops after stage 0 (shaving a result
   with nests by a window over its partition, `dropRows`).
-- **Later windows.** When a `having:` is that column and the result has a
-  `calculate:`, the windows must run on the kept rows, so they are computed in a
-  stage after the drop (`laterWindows`, `laterStageCompiler`). That stage reads stage
-  0's columns: a result field by its column (`GenerateState.laterStage`), and each
-  part of a window's expression which reads no window from a `__window_arg_N` column
+- **Later windows.** When a `having:` is that column and the result has a window,
+  the windows must run on the kept rows, so they are computed in a stage after the
+  drop (`laterWindows`, `laterStageCompiler`). That stage reads stage 0's columns: a
+  result field by its column (`GenerateState.laterStage`), and each part of a
+  window's expression which reads data but no window from a `__window_arg_N` column
   stage 0 adds (`hoistOutOfWindows`, `windowArgColumns`). A comparison or logical
   operator stays in the later stage and its operands become columns; any other
-  boolean part, on a dialect with no boolean value, becomes a 0/1 column, read back as
-  a condition.
+  boolean part, on a dialect with no boolean value, becomes a 0/1 column, read back
+  as a condition.
 - **`qualify:`** is a `QUALIFY` on a result with no nest below it when the dialect has
   one, the condition reads a window (`qualifyIsClause`, so every `QUALIFY` holds a
   window) and no window moved to a later stage; otherwise a `__qualify__N` column, in
@@ -478,8 +481,8 @@ each filter of a result goes:
   the rows. A query on the single-scan path (`generateSimpleSQL`) applies such a
   `qualify:` over its own columns instead (`generateSQLQualifyOverColumns`): the
   `SELECT` becomes a CTE, and the next stage filters on the conditions written over
-  its output columns. BigQuery needs a `WHERE`, `GROUP BY` or `HAVING` before a
-  `QUALIFY`, so a `SELECT` with none gets `WHERE TRUE`.
+  its output columns. A `QUALIFY` on a `SELECT` with no `WHERE`, `GROUP BY` or
+  `HAVING` gets `WHERE TRUE` before it, which BigQuery needs.
 
 A `FilterCondition` carries its `ungroupings` as a field does; `getExpandedSegment`
 and `extractNestLevels` collect them from both.

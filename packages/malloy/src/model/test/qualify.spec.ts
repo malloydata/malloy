@@ -90,6 +90,15 @@ describe('qualify:', () => {
     expect(sql).toMatch(/WHERE __qualify__ = 0/);
   });
 
+  test('is refused in a nested select:', () => {
+    expect(() =>
+      sqlFor(
+        '_db_',
+        'group_by: astr; nest: n is { select: ai; qualify: ai > 3 }'
+      )
+    ).toThrow("'qualify:' is not supported in a nested 'select:'");
+  });
+
   test('on SQL Server, tests a boolean column as a number', () => {
     const sql = sqlFor(
       '_mssql_',

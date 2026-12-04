@@ -1458,16 +1458,6 @@ describe('query:', () => {
         }`
       ).toTranslate();
     });
-    test('qualify reads analytics and all()', () => {
-      expect(
-        `run:ab->{
-          group_by: astr
-          aggregate: acount
-          calculate: r is rank()
-          qualify: r <= 3, acount / all(acount) > 0.1
-        }`
-      ).toTranslate();
-    });
     test('qualify in select', () => {
       expect(
         'run:a->{ select: astr, ai; calculate: m is max_window(ai); qualify: ai = m }'
