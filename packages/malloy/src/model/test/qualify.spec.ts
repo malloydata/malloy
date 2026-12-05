@@ -50,7 +50,7 @@ describe('qualify:', () => {
   });
 
   // In QUALIFY, some dialects read a name as a source column before an alias
-  test('which reads a calculate: field reads its column, in the next CTE', () => {
+  test('which reads a calculate: field repeats its window, not its name', () => {
     const sql = sqlFor(
       '_db_',
       `group_by: astr
@@ -58,11 +58,7 @@ describe('qualify:', () => {
       calculate: r is rank()
       qualify: r <= 3`
     );
-    expect(sql).not.toMatch(/QUALIFY/);
-    expect(sql).toMatch(
-      /CASE WHEN \("r"\)<=3 THEN 0 ELSE 1 END as __qualify__/
-    );
-    expect(sql).toMatch(/WHERE __qualify__ = 0/);
+    expect(qualifyClause(sql)).toMatch(/^\(RANK\(\) OVER/);
   });
 
   test('with a nest, reads a calculate: field and computes its own window, after the windows', () => {
@@ -137,20 +133,6 @@ describe('qualify:', () => {
     ).sql;
     expect(sql).toMatch(/THEN 1 WHEN NOT [^\n]* THEN 0 END as "__lifted_0"/);
     expect(sql).toMatch(/\("__lifted_0" = 1\)/);
-  });
-
-  test('is refused in a view nested as a select:', () => {
-    const translator = new TestTranslator(`
-      source: s is _db_.table('aTable') extend {
-        view: v is { select: ai; qualify: ai > 3 }
-      }
-      run: s -> { group_by: astr; nest: v }`);
-    expect(translator).toTranslate();
-    const query = translator.getQuery(0)!;
-    const model = makeQueryModel(translator.translate().modelDef!);
-    expect(() => model.compileQuery(query, undefined, false)).toThrow(
-      '`qualify:` is not supported in a nested `select:`'
-    );
   });
 
   test('partitions a window it reads as a calculate: does, on BigQuery', () => {

@@ -457,11 +457,11 @@ aggregate over the wider group. Every window of a result, in a `calculate:` or
 written in its `qualify:`, sees only the rows `having:` keeps, and `qualify:` keeps
 or drops rows after them, in a top-level `select:` too. The translator refuses a
 calculation in `having:`, a dimension of the result inside `all()`/`exclude()`, a
-`qualify:` in a nested `select:` (the compiler refuses a view nested as one), an
+`qualify:` in a nested `select:` (the nest's view, written there or named), an
 aggregate in a `select:`'s `qualify:`, and, as SQL does, a source dimension outside
-an aggregate in a grouped query's `having:` or `qualify:`, unless it is a field or
-expression the query groups by; the translator then rewrites it to the output
-field (see `lang/CONTEXT.md`). A `having:` with no aggregate which reads an output
+an aggregate in a grouped query's `having:` or `qualify:`, unless the query groups
+by exactly that field; the translator then rewrites it to the output field (see
+`lang/CONTEXT.md`). A `having:` with no aggregate which reads an output
 field filters rows as they are grouped (`isDimensionHaving`); any other `having:`,
 a constant one included, filters the grouped rows.
 
@@ -487,11 +487,11 @@ into stage 0 when it can (`planResult`):
   stage. A nested pipeline's stage carries these window columns too.
 - **`qualify:`** is `QUALIFY` when `having:` drops no rows after stage 0, the result
   has no nests, the dialect has `supportsQualify`, the condition has a window in its SQL,
-  since some dialects refuse a `QUALIFY` with none, and it reads no `calculate:`
-  field. Otherwise it is the `__qualify__N` column of a stage after the windows,
-  compiled as they are but reading a `calculate:` field by its column; its rows are
-  dropped before a `limit:` counts them. A `calculate:` field is never read by its
-  alias in `QUALIFY`: DuckDB, for one, reads a source column of the same name first.
+  since some dialects refuse a `QUALIFY` with none. There a `calculate:` field is
+  its expression, never its alias: DuckDB, for one, reads a source column of the
+  same name first. Otherwise it is the `__qualify__N` column of a stage after the
+  windows, compiled as they are but reading a `calculate:` field by its column; its
+  rows are dropped before a `limit:` counts them.
 
 `generateSQLHavingCalculateQualifyLimit` writes the stages after stage 0. A query on
 the single-scan path (`generateSimpleSQL`) has no group sets, so its `having:` is

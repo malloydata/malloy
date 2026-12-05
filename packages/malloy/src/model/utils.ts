@@ -251,19 +251,6 @@ export function exprMap(eNode: Expr, mapFunc: (e: Expr) => Expr): Expr {
 }
 
 /**
- * A key for an expression which is the same for two translations of the same
- * source, wherever each is written
- */
-export function exprKey(e: Expr): string {
-  return JSON.stringify(e, function (this: {node?: string}, key, value) {
-    if (key === 'at' || (key === 'typeDef' && this.node === 'field')) {
-      return undefined;
-    }
-    return value;
-  });
-}
-
-/**
  * Is this node an aggregate: `count()`, `sum()` and the like (filtered or
  * not), `all()`, `exclude()`, or an aggregate function call? It has one value
  * for many rows of the query's input.

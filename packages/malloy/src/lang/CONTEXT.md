@@ -136,10 +136,10 @@ The translator defines the interface for transforming AST into IR.
   then the input space. They run after the query's other statements
   (`QOpDesc.getOp`), so every output field is defined wherever they are
   written. In a grouped query they read an input dimension only inside an
-  aggregate, or as part of a field or expression the query groups by
-  (`group_by: b.x`, `group_by: y is b.x`, `group_by: m is t.month`);
-  `Filter.queryExecute` rewrites that part to the output field, matching
-  expressions by `exprKey` (`groupedExpressions`), and refuses any other.
+  aggregate, or where the query groups by exactly that field (`group_by: b.x`,
+  `group_by: y is b.x`); `Filter.queryExecute` rewrites it to the output
+  field, and refuses any other, naming an output field computed from it.
+  `group_by: m is t.month` doesn't let `having:` read `t.month`; it reads `m`.
 
 #### Steps
 

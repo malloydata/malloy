@@ -135,9 +135,9 @@ export abstract class QueryOperationSpace
   }
 
   /**
-   * The output dimensions of this query which are input expressions, by name:
-   * `group_by: b.x` is the field `b.x`, and `group_by: m is t.month` is the
-   * expression `t.month`
+   * The output dimensions of this query, by name, with the input expression
+   * each is: `group_by: b.x` is the field `b.x`, and `group_by: m is t.month`
+   * is the expression `t.month`
    */
   groupedExpressions(): {name: string; e: model.Expr}[] {
     const grouped: {name: string; e: model.Expr}[] = [];

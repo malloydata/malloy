@@ -1504,7 +1504,6 @@ describe('query:', () => {
       for (const q of [
         'group_by: s is astr; having: astr = "x"',
         'group_by: b.astr; having: b.astr = "x"',
-        'group_by: m is ats.month; having: ats.month = @2003-01',
       ]) {
         expect(`run: ab -> { ${q} }`).toTranslate();
       }
@@ -1535,13 +1534,14 @@ describe('query:', () => {
       );
     });
     test('qualify is not supported in a nested select', () => {
+      const message =
+        '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest';
       expect(
         'run:a->{ group_by: astr; nest: n is { select: ai; qualify: ai > 3 } }'
-      ).toLog(
-        errorMessage(
-          '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest'
-        )
-      );
+      ).toLog(errorMessage(message));
+      expect(`
+        source: s is a extend { view: v is { select: ai; qualify: ai > 3 } }
+        run: s -> { group_by: astr; nest: v }`).toLog(errorMessage(message));
     });
     test('having is not allowed in select', () => {
       expect('run:a->{ select: astr; having: astr = "x" }').toLog(

@@ -213,10 +213,10 @@ interface DroppedRows {
 
 /** Compiles expressions for the stages after stage 0, over its columns */
 interface LaterStageCompiler {
-  /** A window, in the stage after the `having:` drops */
-  window(resultSet: FieldInstanceResult, context: QueryStruct, e: Expr): string;
-  /** A `qualify:` condition, in the stage after the windows */
-  condition(resultSet: FieldInstanceResult, e: Expr): string;
+  /** A `calculate:` field, in the stage after the `having:` drops */
+  window(fi: FieldInstanceField): string;
+  /** A result's `qualify:` conditions, in the stage after the windows */
+  qualify(resultSet: FieldInstanceResult): string;
 }
 
 /**
@@ -366,20 +366,6 @@ function readsWindow(cond: FilterCondition): boolean {
   return expressionIsAnalytic(cond.expressionType);
 }
 
-/** Does this condition read a `calculate:` field? */
-function readsCalculation(
-  resultSet: FieldInstanceResult,
-  cond: FilterCondition
-): boolean {
-  for (const e of exprWalk(cond.e)) {
-    if (e.node === 'outputField') {
-      const fi = resultSet.allFields.get(e.name);
-      if (fi instanceof FieldInstanceField && fieldIsAnalytic(fi)) return true;
-    }
-  }
-  return false;
-}
-
 /**
  * Where each step after stage 0 runs for one result: folded into stage 0 (a
  * HAVING or QUALIFY clause), or in a stage after it (`drop`, and
@@ -419,16 +405,20 @@ function planResult(resultSet: FieldInstanceResult, dialect: Dialect) {
       dialect.supportsQualify &&
       qualifies.some(
         c => readsWindow(c) || expressionIsUngroupedAggregate(c.expressionType)
-      ) &&
-      !qualifies.some(c => readsCalculation(resultSet, c));
+      );
     plan.qualify = qualifyIsClause ? 'QUALIFY' : 'drop';
   }
   return plan;
 }
 
+/** 0 where `condition` is true, else 1, so a row where it is NULL drops too */
+function dropFlag(condition: string): string {
+  return `CASE WHEN ${condition} THEN 0 ELSE 1 END`;
+}
+
 /** An expression which is 1 on this result's rows which fail `condition` */
 function dropUnless(resultSet: FieldInstanceResult, condition: string): string {
-  return `CASE WHEN group_set=${resultSet.groupSet} THEN CASE WHEN ${condition} THEN 0 ELSE 1 END END`;
+  return `CASE WHEN group_set=${resultSet.groupSet} THEN ${dropFlag(condition)} END`;
 }
 
 /**
@@ -1871,12 +1861,7 @@ export class QueryQuery extends QueryField {
     const laterCompiler = this.laterStageCompiler(queryColumns, fi =>
       dialect.sqlQuoteIdentifier(fieldOutputName(fi))
     );
-    const conditions = new AndChain();
-    for (const cond of this.rootResult.firstSegment.filterList ?? []) {
-      if (filterUse(cond) === 'qualify') {
-        conditions.add(laterCompiler.condition(this.rootResult, cond.e));
-      }
-    }
+    const condition = laterCompiler.qualify(this.rootResult);
     for (const [rowId, name] of this.arrayOrderColumns()) {
       queryColumns.push(
         aliasedColumn(rowId, dialect.sqlQuoteIdentifier(name), {
@@ -1891,7 +1876,7 @@ export class QueryQuery extends QueryField {
       from;
     let stageName = stageWriter.addStage(query);
     stageName = stageWriter.addStage(
-      `SELECT\n  *,\n  CASE WHEN ${conditions.sql()} THEN 0 ELSE 1 END as __qualify__\nFROM ${stageName}\n`
+      `SELECT\n  *,\n  ${dropFlag(condition)} as __qualify__\nFROM ${stageName}\n`
     );
     return stageWriter.addStage(
       `SELECT\n${indent(columns.map(c => ` ${c.name}`).join(',\n'))}\nFROM ${stageName}\nWHERE __qualify__ = 0\n` +
@@ -2122,21 +2107,10 @@ export class QueryQuery extends QueryField {
       if (fi instanceof FieldInstanceField) {
         if (fi.fieldUsage.type === 'result') {
           if (plan.windowsAfterHaving && fieldIsAnalytic(fi)) {
-            if (!hasExpression(fi.f.fieldDef)) {
-              throw new Error(
-                'Internal Error: a calculation with no expression'
-              );
-            }
             after.windows.push(
-              aliasedColumn(
-                after.laterCompiler.window(
-                  resultSet,
-                  fi.f.parent,
-                  fi.f.fieldDef.e
-                ),
-                outputName,
-                {isDimension: false}
-              )
+              aliasedColumn(after.laterCompiler.window(fi), outputName, {
+                isDimension: false,
+              })
             );
             continue;
           }
@@ -2235,15 +2209,9 @@ export class QueryQuery extends QueryField {
         inGroupSet(this.generateSQLFilters(resultSet, 'qualify'))
       );
     } else if (plan.qualify === 'drop') {
-      const conditions = new AndChain();
-      for (const cond of resultSet.firstSegment.filterList ?? []) {
-        if (filterUse(cond) === 'qualify') {
-          conditions.add(after.laterCompiler.condition(resultSet, cond.e));
-        }
-      }
       after.laterQualifies.push({
         result: resultSet,
-        condition: conditions.sql(),
+        condition: after.laterCompiler.qualify(resultSet),
       });
     }
   }
@@ -2294,24 +2262,33 @@ export class QueryQuery extends QueryField {
       };
       return exprToSQL(resultSet, context, liftDataLeaves(e, lift), state);
     };
-    const windowState: GenerateState = new GenerateState().withStage0Reader({
+    const window = (fi: FieldInstanceField): string => {
+      if (!hasExpression(fi.f.fieldDef)) {
+        throw new Error('Internal Error: a calculation with no expression');
+      }
+      return compile(fi.parent, fi.f.parent, fi.f.fieldDef.e, windowState);
+    };
+    const windowState = new GenerateState().withStage0Reader({
       column,
-      calculation: fi => {
-        if (!hasExpression(fi.f.fieldDef)) {
-          throw new Error('Internal Error: a calculation with no expression');
-        }
-        return compile(fi.parent, fi.f.parent, fi.f.fieldDef.e, windowState);
-      },
+      calculation: window,
     });
     const conditionState = new GenerateState().withStage0Reader({
       column,
       calculation: fi => column(fi, false),
     });
     return {
-      window: (resultSet, context, e) =>
-        compile(resultSet, context, e, windowState),
-      condition: (resultSet, e) =>
-        compile(resultSet, this.parent, e, conditionState),
+      window,
+      qualify: resultSet => {
+        const conditions = new AndChain();
+        for (const cond of resultSet.firstSegment.filterList ?? []) {
+          if (filterUse(cond) === 'qualify') {
+            conditions.add(
+              compile(resultSet, this.parent, cond.e, conditionState)
+            );
+          }
+        }
+        return conditions.sql();
+      },
     };
   }
 
@@ -3070,11 +3047,14 @@ export class QueryQuery extends QueryField {
       let limit: number | undefined;
       let filterSQL: string | undefined;
       if (strategy.kind === 'project') {
-        const filters = resultStruct.firstSegment.filterList ?? [];
-        // A view nested here; the translator refuses one written in the nest
-        if (filters.some(c => c.clause === 'qualify')) {
+        // The translator refuses this; IR from elsewhere would lose the rows
+        if (
+          resultStruct.firstSegment.filterList?.some(
+            c => c.clause === 'qualify'
+          )
+        ) {
           throw new MalloyCompileError(
-            '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest',
+            '`qualify:` is not supported in a nested `select:`',
             'compiler-qualify-in-nested-select',
             resultStruct.turtleDef.location
           );

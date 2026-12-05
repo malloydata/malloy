@@ -46,16 +46,6 @@ export class ProjectBuilder
         'illegal-operation-in-select-segment',
         'Illegal statement in a select query operation'
       );
-    } else if (
-      qp instanceof Filter &&
-      qp.clause === 'qualify' &&
-      this.isNestIn
-    ) {
-      // The compiler refuses a view with a `qualify:` nested as a `select:`
-      qp.logError(
-        'qualify-in-nested-select',
-        '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest'
-      );
     } else {
       super.execute(qp);
     }

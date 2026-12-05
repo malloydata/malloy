@@ -45,6 +45,19 @@ export class NestFieldDeclaration
           ? pipeline[0].refSummary
           : undefined;
       const checkedPipeline = detectAndRemovePartialStages(pipeline, this);
+      // Windows don't run in a nested `select:`, so `qualify:` has nothing
+      // there to read that `where:` can't
+      const first = checkedPipeline[0];
+      if (
+        first &&
+        model.isProjectSegment(first) &&
+        first.filterList?.some(f => f.clause === 'qualify')
+      ) {
+        this.logError(
+          'qualify-in-nested-select',
+          '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest'
+        );
+      }
       // Reject — at translate time, with a located message — any stage of this
       // nest the compiler can't emit for this dialect, rather than producing
       // broken SQL. The compiler asks segment-at-a-time as it recurses; the

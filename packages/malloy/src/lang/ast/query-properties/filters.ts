@@ -11,7 +11,6 @@ import type {
 } from '../../../model/malloy_types';
 import {
   isAggregateNode,
-  exprKey,
   exprKids,
   exprMapKids,
   exprWalk,
@@ -175,15 +174,17 @@ export class FilterElement extends MalloyElement {
 }
 
 /**
- * The expression with each part it reads outside an aggregate which the
- * query groups by, a field or an expression, replaced by that output field.
- * In a grouped query, such a part has one value in each row.
+ * The expression with each input field it reads outside an aggregate, which
+ * the query groups by, replaced by that output field. In a grouped query,
+ * such a field has one value in each row.
  */
-function readGroupedExpressions(e: Expr, grouped: Map<string, string>): Expr {
+function readGroupedFields(e: Expr, grouped: Map<string, string>): Expr {
   if (isAggregateNode(e)) return e;
-  const name = grouped.get(exprKey(e));
-  if (name !== undefined) return {node: 'outputField', name};
-  return exprMapKids(e, kid => readGroupedExpressions(kid, grouped));
+  if (e.node === 'field') {
+    const name = grouped.get(e.path.join('.'));
+    return name === undefined ? e : {node: 'outputField', name};
+  }
+  return exprMapKids(e, kid => readGroupedFields(kid, grouped));
 }
 
 /** An input dimension the expression reads outside an aggregate */
@@ -288,9 +289,13 @@ export class Filter
         // As in SQL, a condition on the grouped rows reads an input dimension
         // only inside an aggregate, or where the query groups by it
         const grouped = output.groupedExpressions();
-        const e = readGroupedExpressions(
+        const e = readGroupedFields(
           fExpr.e,
-          new Map(grouped.map(g => [exprKey(g.e), g.name]))
+          new Map(
+            grouped.flatMap(g =>
+              g.e.node === 'field' ? [[g.e.path.join('.'), g.name]] : []
+            )
+          )
         );
         const field = ungroupedDimension(e, output);
         if (field !== undefined) {
