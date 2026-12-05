@@ -303,7 +303,7 @@ abstract dialectName: string;             // e.g. 'postgres', 'duckdb'
 abstract getDigest(): string;             // Deterministic hash (see Digest section)
 abstract runSQL(sql: string, options?: RunSQLOptions): Promise<MalloyQueryData>;
 abstract fetchTableSchema(tableName: string, tablePath: string): Promise<TableSourceDef | string>;
-abstract fetchSelectSchema(sqlSource: SQLSourceRequest): Promise<SQLSourceDef | string>;
+abstract fetchSelectSchema(sqlSource: SQLSchemaRequest): Promise<SQLSourceDef | string>;
 ```
 
 BaseConnection provides default no-op implementations for: `close()`, `idle()`, `estimateQueryCost()`, `fetchMetadata()`, `fetchTableMetadata()`. The type guards `isPool()`, `canPersist()`, `canStream()` all default to `false`.

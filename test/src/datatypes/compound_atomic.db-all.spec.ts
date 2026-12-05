@@ -12,7 +12,7 @@ import type {
   ArrayTypeDef,
   FieldDef,
   Expr,
-  SQLSourceRequest,
+  SQLSchemaRequest,
 } from '@malloydata/malloy';
 
 afterAll(() => testDatabase.shutdown());
@@ -930,7 +930,7 @@ describe('compound atomic datatypes', () => {
           kids: {values: [aOne, aTwo]},
         };
         const sql_aoa = testDatabase.dialect.sqlLiteralArray(aoa);
-        const asStruct: SQLSourceRequest = {
+        const asStruct: SQLSchemaRequest = {
           connection: 'db',
           selectStr: `SELECT ${sql_aoa} AS aoa`,
         };

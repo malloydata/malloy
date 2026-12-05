@@ -5,13 +5,14 @@
 
 import {activeName} from '../../../model/malloy_types';
 import type {
+  SQLSchemaRequest,
   InvokedStructRef,
   SourceDef,
   SQLSourceDef,
 } from '../../../model/malloy_types';
 import {mkSQLSourceDef} from '../../../model/source_def_utils';
 import {getSourceRequest, sqlKey} from '../../../model/sql_block';
-import type {NeedCompileSQL, SQLSourceRequest} from '../../translate-response';
+import type {NeedCompileSQL} from '../../translate-response';
 import {Source} from './source';
 import {ErrorFactory} from '../error-factory';
 import type {SQLString} from '../sql-elements/sql-string';
@@ -19,7 +20,7 @@ import type {ModelEntryReference, Document} from '../types/malloy-element';
 
 export class SQLSource extends Source {
   elementType = 'sqlSource';
-  requestBlock?: SQLSourceRequest;
+  requestBlock?: SQLSchemaRequest;
   private connectionNameInvalid = false;
   constructor(
     readonly connectionName: ModelEntryReference,
@@ -28,7 +29,7 @@ export class SQLSource extends Source {
     super({connectionName, select});
   }
 
-  sqlSourceRequest(doc: Document): SQLSourceRequest | undefined {
+  sqlSourceRequest(doc: Document): SQLSchemaRequest | undefined {
     const partialModel = this.select.containsQueries
       ? doc.modelDef()
       : undefined;

@@ -302,6 +302,23 @@ test.when(testDatabase.dialect.supportsNesting)('one-stage nest is in the order 
 npm run lint-fix              # Lint every package and fix what ESLint can; this is the command to run
 ```
 
+### TypeScript conventions
+
+These are the ones lint does not check.
+
+- **An `as` cast is a smell** that almost always needs fixing. It usually means one of two things: the type is already narrowed somewhere the author didn't look, so the cast isn't needed; or a discriminator or type guard is missing, and finding it or writing it is the fix.
+- **`undefined`, not `null`**, for an absent value: `field?: T` or `T | undefined`.
+- **A union's alternatives are named interfaces**, not inline object types: a name makes each alternative easier to read. Export an alternative only when code outside its file uses it.
+  ```ts
+  export type ImportedCode = ImportedText | ImportedModel;
+  interface ImportedText { kind: 'text'; text: string }
+  interface ImportedModel { kind: 'model'; modelDef: ModelDef }
+  ```
+- **`SafeRecord<T>`** (`model/malloy_types.ts`) is for a string-keyed map that is both serialized as JSON and keyed by names users wrote (Malloy source, config, query values). Make it with `mkSafeRecord()` and read it with `safeRecordGet()`; with a plain `Record<string, T>`, a key like `__proto__` or `toString` hits `Object.prototype`.
+- **`model/` imports nothing from `lang/` or `api/`, types included.** `model/` is the center: it defines the IR and compiles it to SQL, and knows nothing about what produces the IR or what calls it. A helper both sides need lives in `model/`. New code follows this; the existing exceptions are tracked in [#3308](https://github.com/malloydata/malloy/issues/3308).
+- **`packages/malloy/src/api/foundation/` and everything below it runs in a browser**: no `fs`, no `path`, and `process.env` only behind a `typeof process` check. IO goes through `URLReader` (see [`api/foundation/CONTEXT.md`](packages/malloy/src/api/foundation/CONTEXT.md)). Build-time generators are exempt; they never ship.
+- **An external resource is named by a URL, never a file name or path.** The host decides what a URL means and reads it through `URLReader`; `@malloydata/malloy` itself never touches a file system.
+
 ### VS Code Integration
 
 The VS Code extension is in a separate repository (`malloy-vscode-extension`), but this repo contains the language server and core functionality it depends on.

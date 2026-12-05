@@ -575,7 +575,7 @@ describe('given: imports', () => {
     // Whatever id child assigned to MAX_ROWS, A's CAP must carry it.
     // Looking up by name in child's modelDef avoids any dependence on
     // the GivenID format (today readable, possibly a UUID later).
-    const childT = t.childTranslators.get('internal://test/langtests/child');
+    const childT = t.translatorForDependency('internal://test/langtests/child');
     const childMaxRows = childT?.modelDef.contents['MAX_ROWS'];
     expect(childMaxRows?.type).toBe('given');
     if (cap?.type === 'given' && childMaxRows?.type === 'given') {
@@ -622,7 +622,7 @@ describe('given: imports', () => {
     expect(md.contents['MAX_ROWS']?.type).toBe('given');
     // And every given declared in child appears in the importer's
     // givens map under the same id child assigned.
-    const childT = t.childTranslators.get('internal://test/langtests/child');
+    const childT = t.translatorForDependency('internal://test/langtests/child');
     const childGivens = childT?.modelDef.givens ?? {};
     expect(Object.keys(childGivens).length).toBeGreaterThan(0);
     for (const id of Object.keys(childGivens)) {

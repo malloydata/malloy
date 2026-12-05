@@ -11,7 +11,7 @@ import type {
   QueryData,
   SQLSourceDef,
   TableSourceDef,
-  SQLSourceRequest,
+  SQLSchemaRequest,
   QueryOptionsReader,
   RunSQLOptions,
   StructDef,
@@ -451,7 +451,7 @@ export class DatabricksConnection
   }
 
   async fetchSelectSchema(
-    sqlRef: SQLSourceRequest
+    sqlRef: SQLSchemaRequest
   ): Promise<SQLSourceDef | string> {
     const structDef: SQLSourceDef = {
       type: 'sql_select',

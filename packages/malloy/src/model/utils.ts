@@ -8,6 +8,7 @@ import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils';
 import type {
   AtomicTypeDef,
+  DependencyTree,
   Expr,
   ExprWithKids,
   FieldDef,
@@ -357,6 +358,22 @@ export class GenerateState {
  */
 export function mkModelID(url?: string): ModelID {
   return url ?? `internal ${uuidv4()}`;
+}
+
+/**
+ * Every URL in a dependency tree, once each, in the order first reached. A
+ * URL reached by several import chains appears in the tree once per chain.
+ */
+export function dependencyURLs(tree: DependencyTree): string[] {
+  const urls = new Set<string>();
+  const walk = (subtree: DependencyTree) => {
+    for (const [url, imported] of Object.entries(subtree)) {
+      urls.add(url);
+      walk(imported);
+    }
+  };
+  walk(tree);
+  return [...urls];
 }
 
 /**

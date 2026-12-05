@@ -16,7 +16,7 @@ import type {
   VirtualMap,
 } from '../model/malloy_types';
 import {mkSafeRecord} from '../model/malloy_types';
-import {mkModelDef, mkModelID} from '../model/utils';
+import {dependencyURLs, mkModelDef, mkModelID} from '../model/utils';
 import {getModelAnnotations} from '../model/annotation_utils';
 import * as ast from './ast';
 import {MalloyToAST} from './malloy-to-ast';
@@ -107,6 +107,22 @@ interface PretranslatedData {
 export type PretranslatedResponse = PretranslatedData | null;
 
 /**
+ * What the host supplied for an imported URL: its text, or a model it
+ * translated earlier.
+ */
+export type ImportedCode = ImportedText | ImportedModel;
+
+interface ImportedText {
+  kind: 'text';
+  text: string;
+}
+
+interface ImportedModel {
+  kind: 'model';
+  modelDef: ModelDef;
+}
+
+/**
  * ParseStep -- Parse the source URL
  */
 interface SourceInfo {
@@ -145,8 +161,14 @@ class ParseStep implements TranslationStep {
       }
       return {urls: [that.sourceURL]};
     }
+    if (srcEnt.value.kind === 'model') {
+      throw new Error(
+        `INTERNAL COMPILER ERROR: asked to parse '${that.sourceURL}', which was supplied already translated; this is likely a compiler bug`
+      );
+    }
     const parseModelTimer = new Timer('parse_malloy');
-    const source = srcEnt.value === '' ? '\n' : srcEnt.value;
+    const text = srcEnt.value.text;
+    const source = text === '' ? '\n' : text;
     this.sourceInfo = getSourceInfo(source);
 
     let parse: MalloyParseInfo | undefined;
@@ -190,6 +212,11 @@ class ParseStep implements TranslationStep {
   }
 }
 
+/**
+ * Parse one URL's text and register what it refers to: the URLs it imports,
+ * the connections and tables it names. The root runs this for every URL in
+ * the translation; see `MalloyTranslator.resolveImports`.
+ */
 class ImportsAndTablesStep implements TranslationStep {
   parseReferences: FindReferencesData | undefined = undefined;
   constructor(readonly parseStep: ParseStep) {}
@@ -233,7 +260,7 @@ class ImportsAndTablesStep implements TranslationStep {
               that.importBaseURL || that.sourceURL
             ).toString()
           );
-          that.addChild(ref);
+          that.root.addURLTranslator(ref);
           that.imports.push({
             importURL: ref,
             location: {url: that.sourceURL, range: firstRef},
@@ -315,9 +342,7 @@ class ImportsAndTablesStep implements TranslationStep {
       allMissing = {...allMissing, connectionDialects};
     }
 
-    const missingImports = (that.root.importZone.getUndefined() ?? []).filter(
-      url => that.root.pretranslatedModels.get(url) === undefined
-    );
+    const missingImports = that.root.importZone.getUndefined() ?? [];
     if (missingImports.length > 0) {
       allMissing = {
         ...allMissing,
@@ -327,16 +352,6 @@ class ImportsAndTablesStep implements TranslationStep {
 
     if (isNeedResponse(allMissing)) {
       return {...allMissing, timingInfo: parseReq.timingInfo};
-    }
-
-    for (const child of that.childTranslators.values()) {
-      if (that.root.pretranslatedModels.get(child.sourceURL)) {
-        continue;
-      }
-      const kidNeeds = child.importsAndTablesStep.step(child);
-      if (isNeedResponse(kidNeeds)) {
-        return kidNeeds;
-      }
     }
 
     return {timingInfo: parseReq.timingInfo};
@@ -379,13 +394,13 @@ class ASTStep implements TranslationStep {
       return this.response;
     }
 
-    const mustResolve = this.importStep.step(that);
+    const mustResolve = that.root.resolveImports();
     stepTimer.incorporate(mustResolve?.timingInfo);
     if (isNeedResponse(mustResolve)) {
       return mustResolve;
     }
     const parseResponse = that.parseStep.response;
-    // Errors in self or children will show up here ..
+    // Errors in this URL or anything it imports will show up here ..
     if (that.root.logger.hasErrors()) {
       this.response = that.fatalResponse();
       return this.response;
@@ -436,15 +451,13 @@ class ASTStep implements TranslationStep {
       return this.response;
     }
 
-    // Now make sure that every child has fully translated itself
-    // before this tree is ready to also translate ...
-    for (const child of that.childTranslators.values()) {
-      if (that.root.pretranslatedModels.get(child.sourceURL)) {
+    for (const imported of that.importedTranslators()) {
+      if (that.root.pretranslatedModel(imported.sourceURL)) {
         continue;
       }
-      const kidNeeds = child.astStep.step(child);
-      if (isNeedResponse(kidNeeds)) {
-        return kidNeeds;
+      const importNeeds = imported.astStep.step(imported);
+      if (isNeedResponse(importNeeds)) {
+        return importNeeds;
       }
     }
 
@@ -588,7 +601,7 @@ class TranslateStep implements TranslationStep {
       return this.response;
     }
 
-    const pretranslate = that.root.pretranslatedModels.get(that.sourceURL);
+    const pretranslate = that.root.pretranslatedModel(that.sourceURL);
     if (pretranslate !== undefined) {
       that.modelDef = pretranslate;
       return {
@@ -677,7 +690,6 @@ class TranslateStep implements TranslationStep {
 
 export abstract class MalloyTranslation {
   abstract root: MalloyTranslator;
-  childTranslators: Map<string, MalloyTranslation>;
   sqlSources: SQLSourceDef[] = [];
   modelDef: ModelDef;
   modelWasModified = false;
@@ -704,7 +716,6 @@ export abstract class MalloyTranslation {
     readonly importBaseURL: string | null = null,
     public grammarRule = 'malloyDocument'
   ) {
-    this.childTranslators = new Map<string, MalloyTranslation>();
     this.modelDef = mkModelDef(sourceURL, mkModelID(sourceURL));
     /**
      * This is sort of the makefile for the translation, all the steps
@@ -742,52 +753,36 @@ export abstract class MalloyTranslation {
     return this._urlIsFullPath;
   }
 
-  addChild(url: string): void {
-    if (!this.childTranslators.get(url)) {
-      this.childTranslators.set(url, new MalloyChildTranslator(url, this.root));
+  /**
+   * The translators for the URLs this one imports. A URL has one translator
+   * per translation, held on the root and shared by every importer.
+   */
+  importedTranslators(): MalloyTranslation[] {
+    const translators: MalloyTranslation[] = [];
+    for (const url of new Set(this.imports.map(i => i.importURL))) {
+      const translator = this.root.urlTranslators.get(url);
+      if (translator) {
+        translators.push(translator);
+      }
     }
+    return translators;
   }
 
   getDependencies(): string[] {
     const dependencies = this.getDependencyTree();
-    return [this.sourceURL, ...flattenDependencyTree(dependencies)];
+    return [this.sourceURL, ...dependencyURLs(dependencies)];
   }
 
   getDependencyTree(): DependencyTree {
-    const pretranslated = this.root.pretranslatedModels.get(this.sourceURL);
+    const pretranslated = this.root.pretranslatedModel(this.sourceURL);
     if (pretranslated !== undefined) {
       return pretranslated.dependencies;
     }
     const dependencies: DependencyTree = {};
-    for (const [_childURL, child] of this.childTranslators) {
-      dependencies[_childURL] = child.getDependencyTree();
+    for (const imported of this.importedTranslators()) {
+      dependencies[imported.sourceURL] = imported.getDependencyTree();
     }
     return dependencies;
-  }
-
-  newlyTranslatedDependencies(): {url: string; modelDef: ModelDef}[] {
-    const pretranslated = this.root.pretranslatedModels.get(this.sourceURL);
-    if (pretranslated !== undefined) {
-      return [];
-    }
-    const newModels: {url: string; modelDef: ModelDef}[] = [];
-    for (const [url, child] of this.childTranslators) {
-      const pretranslated = this.root.pretranslatedModels.get(url);
-      if (pretranslated !== undefined) {
-        continue;
-      }
-      const result = child.translate();
-      if (result.modelDef) {
-        const modelDef = {
-          ...result.modelDef,
-          references: child.references.toArray(),
-          imports: [...child.imports],
-        };
-        newModels.push({url, modelDef});
-        newModels.push(...child.newlyTranslatedDependencies());
-      }
-    }
-    return newModels;
   }
 
   addReference(reference: DocumentReference): void {
@@ -826,10 +821,7 @@ export abstract class MalloyTranslation {
     if (url === this.sourceURL) {
       return this.parseStep.sourceInfo?.lines;
     }
-    const theChild = this.childTranslators.get(url);
-    if (theChild) {
-      return theChild.parseStep.sourceInfo?.lines;
-    }
+    return this.root.urlTranslators.get(url)?.parseStep.sourceInfo?.lines;
   }
 
   codeAtLocation(location: DocumentLocation) {
@@ -892,9 +884,9 @@ export abstract class MalloyTranslation {
     return lovely;
   }
 
-  childRequest(importURL: string): ModelDataRequest {
-    const childURL = decodeURI(new URL(importURL, this.sourceURL).toString());
-    const ret = this.childTranslators.get(childURL)?.translate();
+  importNeeds(importURL: string): ModelDataRequest {
+    const url = decodeURI(new URL(importURL, this.sourceURL).toString());
+    const ret = this.root.urlTranslators.get(url)?.translate();
     if (ret?.compileSQL) {
       return {
         compileSQL: ret.compileSQL,
@@ -903,10 +895,10 @@ export abstract class MalloyTranslation {
   }
 
   importModelDef(importURL: string): ModelDef | undefined {
-    const childURL = decodeURI(new URL(importURL, this.sourceURL).toString());
-    const child = this.childTranslators.get(childURL);
-    if (child) {
-      const result = child.translate();
+    const url = decodeURI(new URL(importURL, this.sourceURL).toString());
+    const imported = this.root.urlTranslators.get(url);
+    if (imported) {
+      const result = imported.translate();
       return result.modelDef;
     }
     return undefined;
@@ -922,10 +914,6 @@ export abstract class MalloyTranslation {
       this.finalAnswer = attempt;
     }
     return attempt;
-  }
-
-  translatorForDependency(url: string): MalloyTranslation | undefined {
-    return this.childTranslators.get(url);
   }
 
   importAt(position: DocumentPosition): ImportLocation | undefined {
@@ -1019,12 +1007,12 @@ export abstract class MalloyTranslation {
   }
 }
 
-export class MalloyChildTranslator extends MalloyTranslation {
+export class MalloyImportTranslator extends MalloyTranslation {
   constructor(
-    rootURL: string,
+    url: string,
     readonly root: MalloyTranslator
   ) {
-    super(rootURL);
+    super(url);
   }
 }
 
@@ -1040,8 +1028,10 @@ export class MalloyChildTranslator extends MalloyTranslation {
  */
 export class MalloyTranslator extends MalloyTranslation {
   schemaZone = new Zone<SourceDef>();
-  importZone = new Zone<string>();
-  pretranslatedModels = new Map<string, ModelDef>();
+  importZone = new Zone<ImportedCode>();
+  /** One translator per URL for the whole translation, this one's included. */
+  urlTranslators = new Map<string, MalloyTranslation>();
+  private importsResolved = false;
   sqlQueryZone = new Zone<SQLSourceDef>();
   connectionDialectZone = new Zone<string>();
   logger: BaseMessageLogger;
@@ -1056,6 +1046,7 @@ export class MalloyTranslator extends MalloyTranslation {
   ) {
     super(rootURL, importURL);
     this.root = this;
+    this.urlTranslators.set(rootURL, this);
     this.logger = new BaseMessageLogger(eventStream);
     if (preload) {
       this.update(preload);
@@ -1064,15 +1055,128 @@ export class MalloyTranslator extends MalloyTranslation {
 
   update(dd: ParseUpdate): void {
     this.schemaZone.updateFrom(dd.tables, dd.errors?.tables);
-    this.importZone.updateFrom(dd.urls, dd.errors?.urls);
+    const imported: ZoneData<ImportedCode> = {};
+    for (const [url, text] of Object.entries(dd.urls ?? {})) {
+      imported[url] = {kind: 'text', text};
+    }
+    for (const [url, modelDef] of Object.entries(dd.translations ?? {})) {
+      imported[url] = {kind: 'model', modelDef};
+    }
+    this.importZone.updateFrom(imported, dd.errors?.urls);
     this.sqlQueryZone.updateFrom(dd.compileSQL, dd.errors?.compileSQL);
     this.connectionDialectZone.updateFrom(
       dd.connectionDialects,
       dd.errors?.connectionDialects
     );
-    for (const url in dd.translations) {
-      this.pretranslatedModels.set(url, dd.translations[url]);
+  }
+
+  addURLTranslator(url: string): void {
+    if (!this.urlTranslators.has(url)) {
+      this.urlTranslators.set(url, this.newURLTranslator(url));
     }
+  }
+
+  protected newURLTranslator(url: string): MalloyTranslation {
+    return new MalloyImportTranslator(url, this);
+  }
+
+  pretranslatedModel(url: string): ModelDef | undefined {
+    const imported = this.importZone.get(url);
+    return imported?.kind === 'model' ? imported.modelDef : undefined;
+  }
+
+  /**
+   * Every imported URL this translation translated, as opposed to received already
+   * translated, with the model to cache for it.
+   */
+  newlyTranslatedDependencies(): {url: string; modelDef: ModelDef}[] {
+    const newModels: {url: string; modelDef: ModelDef}[] = [];
+    for (const [url, translator] of this.urlTranslators) {
+      if (translator === this || this.pretranslatedModel(url) !== undefined) {
+        continue;
+      }
+      const result = translator.translate();
+      if (result.modelDef) {
+        newModels.push({
+          url,
+          modelDef: {
+            ...result.modelDef,
+            references: translator.references.toArray(),
+            imports: [...translator.imports],
+          },
+        });
+      }
+    }
+    return newModels;
+  }
+
+  /**
+   * Parse this URL and every URL it imports, directly or not, asking the
+   * host for whatever they need. URLs join `urlTranslators` as their
+   * importers are parsed, and the loop reaches them in turn. Once nothing is
+   * missing, the import graph is complete and is checked for loops.
+   */
+  resolveImports(): DataRequestResponse | ParseResponse {
+    if (this.importsResolved) {
+      return {};
+    }
+    const own = this.importsAndTablesStep.step(this);
+    if (isNeedResponse(own) || this.logger.hasErrors()) {
+      return own;
+    }
+    for (const translator of this.urlTranslators.values()) {
+      if (
+        translator === this ||
+        this.pretranslatedModel(translator.sourceURL)
+      ) {
+        continue;
+      }
+      // After an error, keep parsing whatever has arrived, so every URL's
+      // errors are reported, but ask the host for nothing more.
+      const needs = translator.importsAndTablesStep.step(translator);
+      if (isNeedResponse(needs) && !this.logger.hasErrors()) {
+        return needs;
+      }
+    }
+    if (this.logger.hasErrors()) {
+      return own;
+    }
+    this.logCircularImport();
+    this.importsResolved = true;
+    return own;
+  }
+
+  private logCircularImport(): void {
+    const done = new Set<MalloyTranslation>();
+    const chain: MalloyTranslation[] = [];
+    const visit = (translator: MalloyTranslation): boolean => {
+      if (done.has(translator)) {
+        return false;
+      }
+      const loopStart = chain.indexOf(translator);
+      if (loopStart >= 0) {
+        const importer = chain[chain.length - 1];
+        const at = importer.imports.find(
+          i => i.importURL === translator.sourceURL
+        )?.location;
+        this.logError(
+          'circular-import',
+          {loop: [...chain.slice(loopStart), translator].map(t => t.sourceURL)},
+          {at}
+        );
+        return true;
+      }
+      chain.push(translator);
+      for (const imported of translator.importedTranslators()) {
+        if (visit(imported)) {
+          return true;
+        }
+      }
+      chain.pop();
+      done.add(translator);
+      return false;
+    };
+    visit(this);
   }
 
   private lockZonesIfRestricted(): void {
@@ -1128,14 +1232,3 @@ export interface UpdateData
   errors: Partial<ErrorData>;
 }
 export type ParseUpdate = Partial<UpdateData>;
-
-function flattenDependencyTree(dependencies: DependencyTree) {
-  return [
-    ...Object.keys(dependencies),
-    ...Object.keys(dependencies)
-      .map(dependency => {
-        return flattenDependencyTree(dependencies[dependency]);
-      })
-      .flat(),
-  ];
-}

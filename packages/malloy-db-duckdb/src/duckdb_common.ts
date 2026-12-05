@@ -16,7 +16,7 @@ import type {
   TestableConnection,
   SQLSourceDef,
   TableSourceDef,
-  SQLSourceRequest,
+  SQLSchemaRequest,
 } from '@malloydata/malloy';
 import {
   DuckDBDialect,
@@ -129,7 +129,7 @@ export abstract class DuckDBCommon
   ): AsyncIterableIterator<QueryRecord>;
 
   async fetchSelectSchema(
-    sqlRef: SQLSourceRequest
+    sqlRef: SQLSchemaRequest
   ): Promise<SQLSourceDef | string> {
     const sqlDef: SQLSourceDef = {
       type: 'sql_select',
