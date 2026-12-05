@@ -328,7 +328,7 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
   return found;
 }
 
-/** A grouped stage of the group-set stream, and the columns it has. */
+/** A grouped stage of the group-set stream, and its columns, quoted. */
 interface Stream {
   stage: string;
   columns: string[];
@@ -2210,12 +2210,16 @@ export class QueryQuery extends QueryField {
             );
           }
 
-          // A tail query reads the stream twice, so where this result is or
-          // holds one, its own dimensions break ties: its rows are unique on
-          // them within the partition, so both reads keep the same rows.
+          // A tail query reads the stream twice, once for its first stage's
+          // rows and once for their parents. Where this result holds one,
+          // its own dimensions break ties: its rows are unique on them within
+          // the partition, so both reads keep the same rows.
           const readTwice =
-            result.selectStructs([], r =>
-              runsAsTailQuery(r.turtleDef, this.parent.dialect)
+            result.selectStructs(
+              [],
+              r =>
+                r !== result &&
+                runsAsTailQuery(r.turtleDef, this.parent.dialect)
             ).length > 0;
           const tieBreak = readTwice
             ? result.fieldNames(
@@ -3408,7 +3412,9 @@ export class QueryQuery extends QueryField {
             ? fields[o.field - 1]
             : fields.find(f => f.name === o.field);
         if (f === undefined) {
-          throw new Error(`Internal Error: no field to order by: ${o.field}`);
+          throw new Error(
+            `Internal Error: order_by: ${o.field} is not a field of a select: stage in a tail query`
+          );
         }
         return `${quote(f.name)} ${o.dir ?? 'asc'}`;
       });
@@ -3538,10 +3544,10 @@ export class QueryQuery extends QueryField {
       // The internal names (the keys, `__tail`) are none of the names the
       // nest's stages define.
       const taken = new Set([
-        ...firstStageFields.map(f => f.as ?? f.name),
+        ...firstStageFields.map(f => f.name),
         ...nest.turtleDef.pipeline.slice(1).flatMap(stageNames),
       ]);
-      const parent = this.tailKeys(nest, taken);
+      const parentKeys = this.tailKeys(nest, taken);
       let tailName = unusedName('__tail', taken);
       while (stream.columns.includes(quote(`${tailName}__${groupSet}`))) {
         tailName = unusedName(`_${tailName}`, taken);
@@ -3549,8 +3555,8 @@ export class QueryQuery extends QueryField {
 
       const firstStageRows = stageWriter.addStage(
         `SELECT ${[
-          ...parent.columns.map(
-            (c, i) => `${c} as ${quote(parent.keys[i].name)}`
+          ...parentKeys.columns.map(
+            (c, i) => `${c} as ${quote(parentKeys.keys[i].name)}`
           ),
           ...firstStageFields.map(
             f => `${quote(`${f.name}__${groupSet}`)} as ${quote(f.name)}`
@@ -3562,14 +3568,14 @@ export class QueryQuery extends QueryField {
         name: firstStageRows,
         dialect: dialect.name,
         connection: this.parent.connectionName,
-        fields: [...parent.keys, ...firstStageFields],
+        fields: [...parentKeys.keys, ...firstStageFields],
       };
       // A `select:` stage with stages after it is one row per row of the
       // stage before it, so it runs over those rows, keeping K; the nest of
       // the stages after it follows.
       let [stage, ...laterStages] = nest.turtleDef.pipeline.slice(1);
       while (isProjectSegment(stage) && laterStages.length > 0) {
-        rows = this.selectOverRows(stage, rows, parent.keys, stageWriter);
+        rows = this.selectOverRows(stage, rows, parentKeys.keys, stageWriter);
         [stage, ...laterStages] = laterStages;
       }
       if (!isQuerySegment(stage)) {
@@ -3587,7 +3593,7 @@ export class QueryQuery extends QueryField {
           `Internal Error: no type for nest '${nest.turtleDef.name}'`
         );
       }
-      const tail = (over: FinalizeSourceDef, keys: FieldDef[]) =>
+      const compileTail = (over: FinalizeSourceDef, keys: FieldDef[]) =>
         this.compileOverRows(
           '~tail~',
           this.tailQuerySegment(
@@ -3606,8 +3612,8 @@ export class QueryQuery extends QueryField {
       stream = this.spliceTailRows(
         stream,
         groupSet,
-        parent.columns.map((c, i) => [c, quote(parent.keys[i].name)]),
-        tail(rows, parent.keys),
+        parentKeys.columns.map((c, i) => [c, quote(parentKeys.keys[i].name)]),
+        compileTail(rows, parentKeys.keys),
         quote(tailName),
         tailColumn,
         stageWriter
@@ -3622,7 +3628,7 @@ export class QueryQuery extends QueryField {
         const noRows = stageWriter.addStage(
           `SELECT * FROM ${rows.name} WHERE 1=0\n`
         );
-        const emptyTailStage = tail({...rows, name: noRows}, []);
+        const emptyTailStage = compileTail({...rows, name: noRows}, []);
         this.tailQuerySQL.set(
           nest,
           `COALESCE(${tailValue}, (SELECT ${quote(tailName)} FROM ${emptyTailStage}))`
@@ -3647,6 +3653,13 @@ export class QueryQuery extends QueryField {
     stageWriter: StageWriter
   ): Stream {
     const keyOf = new Map(keyColumns);
+    for (const [column] of keyColumns) {
+      if (!stream.columns.includes(column)) {
+        throw new Error(
+          `Internal Error: tail query key ${column} is not a column of ${stream.stage}`
+        );
+      }
+    }
     const tailRowColumns = stream.columns.map(c =>
       c === 'group_set'
         ? `${groupSet} as group_set`

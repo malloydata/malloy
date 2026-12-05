@@ -55,9 +55,9 @@ export function nestStrategy(
   if (!dialect.supportsNesting) {
     return {kind: 'unsupported', reason: 'nesting-unsupported'};
   }
-  // On such a dialect a nest's later stages run as a query of its first
-  // stage's rows (`runsAsTailQuery`), which a `select:` first stage, having
-  // no rows of its own in the stream, can't be.
+  // Without `supportsPipelinesInViews`, a nest's later stages run as a query
+  // of its first stage's rows (`runsAsTailQuery`). A `select:` first stage
+  // has no rows of its own in the stream to run them over.
   const tailQueries = !dialect.supportsPipelinesInViews;
   if (
     tailQueries &&

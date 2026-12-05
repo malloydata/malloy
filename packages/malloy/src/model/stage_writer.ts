@@ -136,8 +136,8 @@ export class StageWriter {
   }
 
   /**
-   * The nest whose later stages these are: its last stage's rows as an
-   * array, or (a last stage with no dimensions) its one row as a record.
+   * SQL for the value of these stages: the last stage's rows as an array, or
+   * its one row as a record.
    */
   generateCoorelatedSubQuery(
     dialect: Dialect,

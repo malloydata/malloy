@@ -780,9 +780,10 @@ export abstract class Dialect {
   abstract sqlCreateFunction(id: string, funcText: string): string;
 
   /**
-   * The rows of a nest's last stage as an array, for a correlated subquery:
-   * `[]`, never null, when there are none (`sqlArrayOrEmpty` inside the
-   * subquery: Trino refuses a correlated subquery inside a `COALESCE`).
+   * The rows of a nest's last stage as an array, for a correlated subquery.
+   * Where a dialect has `supportsPipelinesInViews`, `[]`, never null, when
+   * there are none (`sqlArrayOrEmpty` inside the subquery: Trino refuses a
+   * correlated subquery inside a `COALESCE`).
    */
   abstract sqlCreateFunctionCombineLastStage(
     lastStageName: string,

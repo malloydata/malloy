@@ -485,14 +485,20 @@ R by `UNION ALL` (`spliceTailRows`), and the pass that aggregates the nest takes
 parent's `__tail` (`tailQuerySQL`). A later `select:` stage runs over the rows before
 it, keeping K (`selectOverRows`).
 
-Two rules hold across files. The stream is read twice, for R and in the `UNION ALL`,
-and an engine that computes a CTE once per reference computes it twice: whatever
-picks rows has to pick the same rows both times, which is why a nest's `limit:`
-breaks ties on its dimensions where the nest is or holds a tail query
-(`generateSQLHavingLimit`); a source that differs between reads is not covered,
-and nothing reports it. And a tail query can't run
-everything in place can: `nestStrategy` refuses a `select:` first stage with a
-stage after it, and `calculate:` in a `select:` stage, on these dialects.
+Rules that hold across files:
+
+- The stream is read twice, for R and in the `UNION ALL`, and an engine that
+  computes a CTE once per reference computes it twice. Whatever picks rows has to
+  pick the same rows both times: a nest's `limit:` breaks ties on its dimensions
+  where the nest holds a tail query (`generateSQLHavingLimit`). A source that
+  differs between reads is not covered, and nothing reports it.
+- Some nests can run in place but not as a tail query: `nestStrategy` refuses, on
+  these dialects, a `select:` first stage with a stage after it, and `calculate:`
+  in a `select:` stage.
+- A tail query's segments are built in `query_query.ts` (`tailQuerySegment`,
+  `selectOverRows`), not by the translator: a field the translator adds to a
+  `QuerySegment` (usage summaries, joins, ungroupings) has to be carried there
+  too, or it is lost on these dialects only.
 
 `test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` runs each query in place and
 with DuckDB's `supportsPipelinesInViews` off, and compares the results.

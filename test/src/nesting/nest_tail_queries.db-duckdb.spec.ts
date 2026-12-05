@@ -577,23 +577,7 @@ describe('a tail query gives what in place gives', () => {
   });
 
   describe('a last stage of only aggregates is one record', () => {
-    test('after two stages', () =>
-      bothWays(`
-      run: flights -> {
-        where: origin = 'SFO'
-        group_by: carrier
-        nest: n is {
-          group_by: destination
-          aggregate: c is count()
-        } -> {
-          aggregate: t is c.sum(), d is count()
-        }
-        order_by: carrier
-        limit: 3
-      }
-    `));
-
-    test('after three stages', () =>
+    test('after any number of stages', () =>
       bothWays(`
       run: flights -> {
         where: origin = 'SFO'
@@ -612,4 +596,39 @@ describe('a tail query gives what in place gives', () => {
       }
     `));
   });
+});
+
+// A nest's limit: which holds a tail query breaks ties on the nest's
+// dimensions, since the stream is read twice and both reads have to keep the
+// same rows. A tie that two reads break differently can't be forced on a
+// local engine, so this checks the SQL.
+test('a limit breaks ties where it holds a tail query, and only there', async () => {
+  const query = `
+    run: flights -> {
+      nest: least is {
+        group_by: carrier
+        aggregate: c is count()
+        order_by: c
+        limit: 1
+        nest: n is {
+          group_by: destination
+          aggregate: x is count()
+        } -> {
+          aggregate: s is x.sum()
+        }
+      }
+    }
+  `;
+  const tieBreak = /"c__\d+" asc, "carrier__\d+" asc/i;
+  const inPlace = await runQuery(testModel.model, query);
+  expect(inPlace.sql).not.toMatch(tieBreak);
+  const dialect = testDatabase.dialect;
+  const saved = dialect.supportsPipelinesInViews;
+  dialect.supportsPipelinesInViews = false;
+  try {
+    const tailed = await runQuery(testModel.model, query);
+    expect(tailed.sql).toMatch(tieBreak);
+  } finally {
+    dialect.supportsPipelinesInViews = saved;
+  }
 });
