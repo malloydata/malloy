@@ -4,8 +4,15 @@
  */
 
 import type * as Malloy from '@malloydata/malloy-interfaces';
-import type {FilterCondition} from '../../../model/malloy_types';
+import type {
+  EvalSpace,
+  Expr,
+  FilterClause,
+  FilterCondition,
+} from '../../../model/malloy_types';
+import {exprKids} from '../../../model/utils';
 import {
+  expressionInvolvesAggregate,
   expressionIsAggregate,
   expressionIsAnalytic,
 } from '../../../model/malloy_types';
@@ -70,8 +77,24 @@ export class FilterElement extends MalloyElement {
     return undefined;
   }
 
+  /** The condition as a `where:`, such as a source's own filter */
   filterCondition(fs: FieldSpace): FilterCondition {
+    return this.conditionOf(fs, 'where').condition;
+  }
+
+  /**
+   * The condition, and its `evalSpace`: whether it reads the query's input,
+   * or only its output and constants
+   */
+  conditionOf(
+    fs: FieldSpace,
+    clause: FilterClause
+  ): {
+    condition: FilterCondition;
+    evalSpace: EvalSpace;
+  } {
     const exprVal = this.expr.getExpression(fs);
+    const evalSpace = exprVal.evalSpace;
     if (exprVal.type !== 'boolean') {
       if (exprVal.type !== 'error') {
         this.expr.logError(
@@ -80,17 +103,22 @@ export class FilterElement extends MalloyElement {
         );
       }
       return {
-        node: 'filterCondition',
-        code: this.exprSrc,
-        e: {node: 'false'},
-        expressionType: 'scalar',
-        refSummary: exprVal.refSummary,
-        isSourceFilter: false,
+        condition: {
+          node: 'filterCondition',
+          clause,
+          code: this.exprSrc,
+          e: {node: 'false'},
+          expressionType: 'scalar',
+          refSummary: exprVal.refSummary,
+          isSourceFilter: false,
+        },
+        evalSpace,
       };
     }
     const stableFilter = this.getStableFilter();
     const exprCond: FilterCondition = {
       node: 'filterCondition',
+      clause,
       code: this.exprSrc,
       e: exprVal.value,
       expressionType: exprVal.expressionType,
@@ -98,7 +126,10 @@ export class FilterElement extends MalloyElement {
       stableFilter,
       isSourceFilter: false,
     };
-    return exprCond;
+    if (exprVal.ungroupings !== undefined) {
+      exprCond.ungroupings = exprVal.ungroupings;
+    }
+    return {condition: exprCond, evalSpace};
   }
 
   filterExpressionFilter():
@@ -152,56 +183,107 @@ export class FilterElement extends MalloyElement {
   }
 }
 
+/** A source field this condition reads outside any aggregate */
+function bareSourceField(e: Expr): string | undefined {
+  if (e.node === 'field') return e.path.join('.');
+  const isAggregate =
+    e.node === 'aggregate' ||
+    e.node === 'filteredExpr' ||
+    e.node === 'all' ||
+    e.node === 'exclude' ||
+    (e.node === 'function_call' &&
+      expressionIsAggregate(e.overload.returnType.expressionType));
+  if (isAggregate) return undefined;
+  for (const kid of exprKids(e)) {
+    const field = bareSourceField(kid);
+    if (field !== undefined) return field;
+  }
+  return undefined;
+}
+
 export class Filter
   extends ListOf<FilterElement>
   implements QueryPropertyInterface
 {
   elementType = 'filter';
-  havingClause?: boolean;
+  clause?: FilterClause;
   forceQueryClass = undefined;
   queryRefinementStage = LegalRefinementStage.Head;
 
-  set having(isHaving: boolean) {
-    this.elementType = isHaving ? 'having' : 'where';
-    this.havingClause = isHaving;
-    this.queryRefinementStage = isHaving
-      ? LegalRefinementStage.Tail
-      : LegalRefinementStage.Head;
+  setClause(clause: FilterClause) {
+    this.clause = clause;
+    this.elementType = clause;
+    this.queryRefinementStage =
+      clause === 'where'
+        ? LegalRefinementStage.Head
+        : LegalRefinementStage.Tail;
   }
 
   protected checkedFilterCondition(
     fs: FieldSpace,
-    filter: FilterElement
+    filter: FilterElement,
+    queryType?: QueryBuilder['type']
   ): FilterCondition | undefined {
-    const fExpr = filter.filterCondition(fs);
+    const {condition: fExpr, evalSpace} = filter.conditionOf(
+      fs,
+      this.clause ?? 'where'
+    );
 
     // Aggregates are ALSO checked at SQL generation time, but checking
     // here allows better reflection of errors back to user.
-    if (this.havingClause !== undefined) {
-      const isAggregate = expressionIsAggregate(fExpr.expressionType);
-      const isAnalytic = expressionIsAnalytic(fExpr.expressionType);
-      if (this.havingClause) {
-        if (isAnalytic) {
-          filter.logError(
-            'analytic-in-having',
-            'Analytic expressions are not allowed in `having:`'
-          );
-          return;
-        }
-      } else {
-        if (isAnalytic) {
-          filter.logError(
-            'analytic-in-where',
-            'Analytic expressions are not allowed in `where:`'
-          );
-          return;
-        } else if (isAggregate) {
-          filter.logError(
-            'aggregate-in-where',
-            'Aggregate expressions are not allowed in `where:`; use `having:`'
-          );
-        }
+    const isAggregate = expressionIsAggregate(fExpr.expressionType);
+    const isAnalytic = expressionIsAnalytic(fExpr.expressionType);
+    if (this.clause === 'having') {
+      if (isAnalytic) {
+        filter.logError(
+          'analytic-in-having',
+          'Analytic expressions are not allowed in `having:`; use `qualify:`'
+        );
+        return;
       }
+    } else if (this.clause === 'where') {
+      if (isAnalytic) {
+        filter.logError(
+          'analytic-in-where',
+          'Analytic expressions are not allowed in `where:`'
+        );
+        return;
+      } else if (isAggregate) {
+        filter.logError(
+          'aggregate-in-where',
+          'Aggregate expressions are not allowed in `where:`; use `having:`'
+        );
+      }
+    } else if (this.clause === 'qualify') {
+      if (
+        queryType === 'project' &&
+        expressionInvolvesAggregate(fExpr.expressionType)
+      ) {
+        filter.logError(
+          'aggregate-in-select-qualify',
+          'Aggregate expressions are not allowed in `qualify:` in a `select:`'
+        );
+        return;
+      }
+    }
+    // As in SQL, a condition on the grouped rows can't read a source field
+    // outside an aggregate, which has many values in one row
+    if (
+      (this.clause === 'having' || this.clause === 'qualify') &&
+      queryType === 'grouping' &&
+      evalSpace === 'input'
+    ) {
+      const reads =
+        this.clause === 'having'
+          ? 'output fields and aggregates'
+          : 'output fields, aggregates and calculations';
+      const field = bareSourceField(fExpr.e);
+      const notInOutput = field ? `; '${field}' is not in the output` : '';
+      filter.logError(
+        'source-field-in-grouped-filter',
+        `\`${this.clause}:\` can read only ${reads}${notInOutput}. Use \`where:\` to filter source rows, or add the field to \`group_by:\``
+      );
+      return;
     }
     return fExpr;
   }
@@ -213,11 +295,16 @@ export class Filter
   }
 
   queryExecute(executeFor: QueryBuilder) {
-    const filterFS = this.havingClause
-      ? executeFor.resultFS
-      : executeFor.inputFS;
+    const filterFS =
+      this.clause === 'having' || this.clause === 'qualify'
+        ? executeFor.resultFS
+        : executeFor.inputFS;
     for (const filter of this.list) {
-      const fExpr = this.checkedFilterCondition(filterFS, filter);
+      const fExpr = this.checkedFilterCondition(
+        filterFS,
+        filter,
+        executeFor.type
+      );
       if (fExpr !== undefined) {
         executeFor.filters.push(fExpr);
         executeFor.resultFS.addFieldUserFromFilter(fExpr);

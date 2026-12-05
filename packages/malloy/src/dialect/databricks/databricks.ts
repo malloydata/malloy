@@ -102,6 +102,10 @@ export class DatabricksDialect extends Dialect {
   supportsCTEinCoorelatedSubQueries = true;
   supportsSafeCast = true;
   dontUnionIndex = false;
+  // Databricks has QUALIFY, but refuses an aggregate function in it ("Aggregate
+  // functions are not supported in QUALIFY"). Malloy's QUALIFY conditions read
+  // aggregates, such as RANK() OVER (ORDER BY COUNT(1)), so a qualify: is
+  // applied in a later stage instead.
   supportsQualify = false;
   supportsNesting = true;
   supportsNestedProjectionLimit = true;

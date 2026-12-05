@@ -192,7 +192,8 @@ export class Drill extends Filter implements QueryPropertyInterface {
       if (!drillDimensions.some(n => pathBegins(n.nestPath, pathSoFar))) {
         const wheres = segment.filterList ?? [];
         for (const filter of wheres) {
-          if (expressionIsAggregate(filter.expressionType)) continue;
+          // The drilled row already passed the view's having: and qualify:
+          if (filter.clause !== 'where') continue;
           if (collectedWheres === undefined) {
             collectedWheres = filter.e;
             collectedWhereFieldUsage = fieldUsageFrom(filter.refSummary);
@@ -372,6 +373,7 @@ export class Drill extends Filter implements QueryPropertyInterface {
 
     const exprCond: FilterCondition = {
       node: 'filterCondition',
+      clause: 'where',
       code: filter.exprSrc,
       isSourceFilter: false,
       e:

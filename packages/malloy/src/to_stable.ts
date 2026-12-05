@@ -305,7 +305,13 @@ function getResultMetadataAnnotation(
 function addDrillFiltersTag(tag: Tag, drillFilters: FilterCondition[]) {
   for (let i = 0; i < drillFilters.length; i++) {
     const filter = drillFilters[i];
-    if (filter.expressionType !== 'scalar' || filter.isSourceFilter) continue;
+    if (
+      filter.expressionType !== 'scalar' ||
+      filter.isSourceFilter ||
+      filter.clause === 'qualify'
+    ) {
+      continue;
+    }
     tag.set(['drill_filters', i, 'code'], filter.code);
     if (filter.filterView) {
       tag.set(['drill_filters', i, 'filter_view'], filter.filterView);

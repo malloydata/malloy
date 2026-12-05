@@ -400,6 +400,11 @@ export function getExpandedSegment(
     });
 
     updatedSegment = {...segment, queryFields: updatedQueryFields};
+
+    // A `having:` or `qualify:` can read all() or exclude() too
+    for (const cond of segment.filterList ?? []) {
+      collectedUngroupings.push(...(cond.ungroupings ?? []));
+    }
   }
 
   // Seed for the walker:
@@ -761,6 +766,7 @@ function getPartitionCompositeFilter(
   if (issues !== undefined) return {issues, partitionFilter: undefined};
   const partitionFilter: FilterCondition = {
     node: 'filterCondition',
+    clause: 'where',
     code: '',
     expressionType: 'scalar',
     e: {
@@ -1356,6 +1362,7 @@ function extractNestLevels(segment: PipeSegment): NestLevels {
       }
     }
     for (const filter of segment.filterList ?? []) {
+      ungroupings.push(...(filter.ungroupings ?? []));
       if (!expressionIsScalar(filter.expressionType)) continue;
       const fields = getSingleValueFilterFields(filter.e);
       singleValueFilters.push(...fields);

@@ -39,6 +39,7 @@ const QUERY_PROPERTIES = [
   'order_by',
   'where',
   'having',
+  'qualify',
   'nest',
   'declare',
 ];

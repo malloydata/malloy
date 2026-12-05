@@ -43,6 +43,7 @@ import {
   TemporalFilterExpression,
 } from '@malloydata/malloy-filter';
 import {
+  fieldIsAnalytic,
   sqlFullChildReference,
   type FieldInstanceResult,
   type FieldInstanceField,
@@ -578,7 +579,8 @@ function generateAnalyticFragment(
     resultStruct.root().isComplexQuery && resultStruct.root().emitsGroupSet;
   const partitionFields = getAnalyticPartitions(
     resultStruct,
-    partitionByFields
+    partitionByFields,
+    state
   );
   const allPartitions = [
     ...(isComplex ? ['group_set'] : []),
@@ -614,8 +616,8 @@ function generateAnalyticFragment(
           continue;
         }
       }
-      if (resultStruct.firstSegment.type === 'reduce') {
-        const orderSQL = orderingField.fif.getAnalyticalSQL(false);
+      if (resultStruct.firstSegment.type === 'reduce' || state.laterStage) {
+        const orderSQL = windowFieldSQL(state, orderingField.fif, false);
         // const orderSQL = this.generateDimFragment(resultSet, context, arg, state)
         obSQL.push(` ${orderSQL} ${ordering.dir || 'ASC'}`);
       } else if (resultStruct.firstSegment.type === 'project') {
@@ -804,7 +806,7 @@ export function generateFunctionCallExpression(
 
     if (expressionIsAnalytic(overload.returnType.expressionType)) {
       const extraPartitions = (frag.partitionBy ?? []).map(outputName => {
-        return `(${resultSet.getField(outputName).getAnalyticalSQL(false)})`;
+        return `(${windowFieldSQL(state, resultSet.getField(outputName), false)})`;
       });
       return generateAnalyticFragment(
         context.dialect.name,
@@ -864,13 +866,44 @@ export function generateFieldFragment(
   }
 }
 
+/**
+ * A result field's SQL in a window: its own SQL, or, compiling for a stage
+ * after stage 0, its column there
+ */
+function windowFieldSQL(
+  state: GenerateState,
+  fi: FieldInstanceField,
+  forPartition: boolean
+): string {
+  return state.laterStage
+    ? state.laterStage.column(fi, forPartition)
+    : fi.getAnalyticalSQL(forPartition);
+}
+
 export function generateOutputFieldFragment(
   resultSet: FieldInstanceResult,
   _context: QueryStruct,
   frag: OutputFieldNode,
-  _state: GenerateState
+  state: GenerateState
 ): string {
-  return `(${resultSet.getField(frag.name).getAnalyticalSQL(false)})`;
+  const fi = resultSet.getField(frag.name);
+  if (state.totalGroupSet !== -1) {
+    // Inside all() or exclude(), the field's aggregate over the wider group
+    if (!hasExpression(fi.f.fieldDef)) {
+      throw new Error(
+        `Internal Error: all() or exclude() of '${frag.name}', which has no expression`
+      );
+    }
+    return `(${exprToSQL(resultSet, fi.f.parent, fi.f.fieldDef.e, state)})`;
+  }
+  if (state.laterStage) {
+    return `(${
+      fieldIsAnalytic(fi)
+        ? state.laterStage.calculation(fi)
+        : state.laterStage.column(fi, false)
+    })`;
+  }
+  return `(${fi.getAnalyticalSQL(false)})`;
 }
 
 export function generateParameterFragment(
@@ -1186,7 +1219,8 @@ export function getFunctionOrderBy(
 
 export function getAnalyticPartitions(
   resultStruct: FieldInstanceResult,
-  extraPartitionFields?: string[]
+  extraPartitionFields: string[] | undefined,
+  state: GenerateState
 ): string[] {
   const ret: string[] = [];
   let p = resultStruct.parent;
@@ -1194,7 +1228,7 @@ export function getAnalyticPartitions(
     const scalars = p.fields(
       fi => isBasicScalar(fi.f) && fi.fieldUsage.type === 'result'
     );
-    const partitionSQLs = scalars.map(fi => fi.getAnalyticalSQL(true));
+    const partitionSQLs = scalars.map(fi => windowFieldSQL(state, fi, true));
     ret.push(...partitionSQLs);
     p = p.parent;
   }

@@ -41,6 +41,14 @@ type InstanceFieldUsage =
   | {type: 'where'}
   | {type: 'dependant'};
 
+/** Is this an analytic (window) field -- a `calculate:`? */
+export function fieldIsAnalytic(fi: FieldInstanceField): boolean {
+  return (
+    hasExpression(fi.f.fieldDef) &&
+    expressionIsAnalytic(fi.f.fieldDef.expressionType)
+  );
+}
+
 export class FieldInstanceField implements FieldInstance {
   type: FieldInstanceType = 'field';
   additionalGroupSets: number[] = [];
@@ -160,7 +168,6 @@ export class FieldInstanceResult implements FieldInstance {
   depth = 0;
   childGroups: number[] = [];
   firstSegment: PipeSegment;
-  hasHaving = false;
   ungroupedSets = new Map<string, UngroupSet>();
   // query: QueryQuery;
 

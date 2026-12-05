@@ -1429,7 +1429,103 @@ describe('query:', () => {
       expect(
         'run:ab->{ calculate: prevc is lag(count()); group_by: astr; having: prevc > 10 }'
       ).toLog(
-        errorMessage('Analytic expressions are not allowed in `having:`')
+        errorMessage(
+          'Analytic expressions are not allowed in `having:`; use `qualify:`'
+        )
+      );
+    });
+    test('and, or and not combine any conditions a clause allows', () => {
+      expect(
+        `run:ab->{
+          group_by: astr
+          aggregate: c is count()
+          calculate: r is rank()
+          having: not (c / all(c) < 0.05) and c > 3
+          qualify: r <= 3 or c / all(c) > 0.1, not (r = 2)
+        }`
+      ).toTranslate();
+    });
+    test('and does not let an aggregate into where', () => {
+      expect(
+        'run:ab->{ group_by: astr; where: count() > 3 and astr = "x" }'
+      ).toLog(errorMessage(/aggregate/i));
+    });
+    test('having reads all() and exclude()', () => {
+      expect(
+        `run:ab->{
+          group_by: astr, ai
+          having: acount / all(acount) > 0.1, acount / exclude(acount, ai) > 0.2
+        }`
+      ).toTranslate();
+    });
+    test('all() and exclude() do not read a dimension of the result', () => {
+      expect(
+        'run:ab->{ group_by: astr; aggregate: c is count(); having: c * length(astr) >= all(c * length(astr)) }'
+      ).toLog(
+        errorMessage(
+          "all() cannot read 'astr', which has a value for each row of the result, not one over the wider group"
+        )
+      );
+    });
+    test('qualify in a grouped query reads only its output', () => {
+      expect('run:a->{ group_by: astr; qualify: ai > 3 }').toLog(
+        errorMessage(
+          "`qualify:` can read only output fields, aggregates and calculations; 'ai' is not in the output. Use `where:` to filter source rows, or add the field to `group_by:`"
+        )
+      );
+    });
+    test('having reads no source field outside an aggregate', () => {
+      expect('run:a->{ group_by: astr; having: ai > 3 }').toLog(
+        errorMessage(
+          "`having:` can read only output fields and aggregates; 'ai' is not in the output. Use `where:` to filter source rows, or add the field to `group_by:`"
+        )
+      );
+      expect('run:a->{ group_by: astr; having: count() > 3 and ai > 3 }').toLog(
+        errorMessage(/^`having:` can read only .* 'ai' is not in the output/)
+      );
+      // A renamed dimension is in the output by its new name
+      expect('run:a->{ group_by: s is astr; having: astr = "x" }').toLog(
+        errorMessage(/'astr' is not in the output/)
+      );
+    });
+    test('having reads an output dimension by its name', () => {
+      expect('run:a->{ group_by: astr; having: astr = "x" }').toTranslate();
+      expect(
+        'run:a->{ group_by: ai is length(astr); having: ai > 3 }'
+      ).toTranslate();
+    });
+    test('having reads source fields inside an aggregate', () => {
+      expect(
+        `run:a->{
+          group_by: astr
+          having: sum(ai) > 3, count() { where: ai > 3 } > 1, astr = 'x'
+        }`
+      ).toTranslate();
+    });
+    test('qualify in a select reads no aggregate', () => {
+      expect('run:a->{ select: astr; qualify: all(count()) > 3 }').toLog(
+        errorMessage(
+          'Aggregate expressions are not allowed in `qualify:` in a `select:`'
+        )
+      );
+    });
+    test('qualify is not supported in a nested select', () => {
+      expect(
+        'run:a->{ group_by: astr; nest: n is { select: ai; qualify: ai > 3 } }'
+      ).toLog(
+        errorMessage(
+          '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest'
+        )
+      );
+    });
+    test('qualify in select', () => {
+      expect(
+        'run:a->{ select: astr, ai; calculate: m is max_window(ai); qualify: ai = m }'
+      ).toTranslate();
+    });
+    test('having is not allowed in select', () => {
+      expect('run:a->{ select: astr; having: astr = "x" }').toLog(
+        errorMessage('Illegal statement in a select query operation')
       );
     });
     test('where single', () => {
@@ -1755,6 +1851,27 @@ describe('query:', () => {
       const f = q.pipeline[0].filterList!;
       expect(f.length).toBe(1);
       expect(f[0]).toBeExpr('{filterCondition {ai = 2}}');
+    });
+    test("drill skips the view's having: and qualify:", () => {
+      const m = new TestTranslator(`
+        source: aext is a extend {
+          view: by_astr is {
+            group_by: astr
+            aggregate: c is count()
+            calculate: r is rank()
+            having: c > 1
+            qualify: r <= 3
+          }
+        }
+        run: aext -> {
+          drill: by_astr.astr = 'x'
+          aggregate: n is count()
+        }
+      `);
+      expect(m).toTranslate();
+      const f = m.modelDef.queryList[0].pipeline[0].filterList!;
+      expect(f.length).toBe(1);
+      expect(f[0]).toBeExpr('{filterCondition {astr = {"x"}}}');
     });
     test.each([
       ['is null', 'by_ai.ai is null', []],

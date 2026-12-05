@@ -167,6 +167,7 @@ type MessageParameterTypes = {
   'unsupported-type-for-time-extraction': string;
   'ungroup-of-non-aggregate': string;
   'ungroup-of-ungrouped-aggregate': string;
+  'ungroup-of-output-dimension': string;
   'ungroup-field-not-in-output': string;
   'ungroup-with-non-scalar': string;
   'invalid-duration-quantity': string;
@@ -243,6 +244,9 @@ type MessageParameterTypes = {
   'group-by-aggregate': string;
   'non-boolean-filter': string;
   'analytic-in-having': string;
+  'aggregate-in-select-qualify': string;
+  'source-field-in-grouped-filter': string;
+  'qualify-in-nested-select': string;
   'analytic-in-where': string;
   'aggregate-in-where': string;
   'order-by-not-found-in-output': string;

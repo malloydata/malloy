@@ -6,9 +6,11 @@
 import type {UngroupNode} from '../../../model/malloy_types';
 import {
   expressionIsAggregate,
+  expressionIsScalar,
   expressionIsUngroupedAggregate,
   fieldUsageFrom,
 } from '../../../model/malloy_types';
+import {exprWalk} from '../../../model/utils';
 
 import {QuerySpace} from '../field-space/query-spaces';
 import {ReferenceField} from '../field-space/reference-field';
@@ -41,6 +43,20 @@ export class ExprUngroup extends ExpressionDef {
         'ungroup-of-ungrouped-aggregate',
         `${this.control}() expression must not already be ungrouped`
       );
+    }
+    // A dimension of the result has one value per row, not one over the
+    // wider group that all() or exclude() computes
+    if (fs.isQueryFieldSpace()) {
+      for (const e of exprWalk(exprVal.value)) {
+        if (e.node !== 'outputField') continue;
+        const entry = fs.outputSpace().entry(e.name);
+        if (entry && expressionIsScalar(entry.typeDesc().expressionType)) {
+          return this.expr.loggedErrorExpr(
+            'ungroup-of-output-dimension',
+            `${this.control}() cannot read '${e.name}', which has a value for each row of the result, not one over the wider group`
+          );
+        }
+      }
     }
     const ungroup: UngroupNode = {
       node: this.control,

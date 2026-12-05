@@ -189,6 +189,7 @@ export const malloyCustomErrorCases: ErrorCase[] = [
       'order_by',
       'where',
       'having',
+      'qualify',
       'nest',
       'sample',
       'timezone',

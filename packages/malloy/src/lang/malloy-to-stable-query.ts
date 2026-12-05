@@ -526,6 +526,8 @@ export class MalloyToQuery
         kind: 'having',
         ...h,
       }));
+    } else if (cx.qualifyStatement()) {
+      this.notAllowed(cx, 'Qualify statements');
     } else if (cx.nestStatement()) {
       const obcx = cx.nestStatement()!;
       return this.getNestStatement(obcx);

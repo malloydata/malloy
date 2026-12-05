@@ -51,7 +51,7 @@ export class IndexBuilder implements QueryBuilder {
   }
 
   execute(qp: QueryProperty): void {
-    if (qp instanceof Filter) {
+    if (qp instanceof Filter && qp.clause !== 'qualify') {
       qp.queryExecute(this);
     } else if (qp instanceof Limit) {
       if (this.limit) {

@@ -36,7 +36,14 @@ export const timestampT = mkTypeDesc('timestamp');
 export const timestamptzT = mkTypeDesc('timestamptz');
 export const boolT = mkTypeDesc('boolean');
 export const errorT = mkTypeDesc('error');
-export const aggregateBoolT = mkTypeDesc('boolean', 'aggregate');
+/** A boolean of any expression type; each clause checks which it allows */
+export const anyBoolT = [
+  boolT,
+  mkTypeDesc('boolean', 'aggregate'),
+  mkTypeDesc('boolean', 'ungrouped_aggregate'),
+  mkTypeDesc('boolean', 'scalar_analytic'),
+  mkTypeDesc('boolean', 'aggregate_analytic'),
+];
 export const anyAtomicT = [numberT, stringT, dateT, timestampT, boolT];
 
 /**

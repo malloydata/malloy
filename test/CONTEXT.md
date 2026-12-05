@@ -14,7 +14,7 @@ The directory is the subject; the filename's `db-` part says which databases run
 | `expressions/` | operators, `pick`/`case`, `::` and `:::`, `??`, `like`/regex, apply `?` and alternation |
 | `functions/` | functions that don't need `calculate:` (stdlib, `name!type()`, `sql_*`) |
 | `calculations/` | `calculate:`, windows, `partition_by:` |
-| `filters/` | `where:` and `having:` |
+| `filters/` | `where:`, `having:` and `qualify:` |
 | `filter_expressions/` | the `f'…'` filter language |
 | `time/` | truncation, extraction, literals, ranges, measurement, `timestamptz`, `timezone:` |
 | `nesting/` | `nest:` |

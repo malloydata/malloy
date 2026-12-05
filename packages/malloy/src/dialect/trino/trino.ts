@@ -165,7 +165,7 @@ export class TrinoDialect extends PostgresBase {
   supportsAggDistinct = false;
   supportsCTEinCoorelatedSubQueries = false;
   dontUnionIndex = true; // bigquery can't use a sample table more than once in a query.
-  supportsQualify = true;
+  supportsQualify = false; // Trino and Presto have no QUALIFY
   supportsSafeCast = true;
   supportsNesting = true;
   supportsNestedProjectionLimit = true;
