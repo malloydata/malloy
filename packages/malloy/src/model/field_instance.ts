@@ -145,7 +145,7 @@ export class FieldInstanceField implements FieldInstance {
   }
 }
 
-type RepeatedResultType = 'nested' | 'inline_all_numbers' | 'inline';
+export type RepeatedResultType = 'nested' | 'inline_all_numbers' | 'inline';
 
 export type UngroupSet = {
   type: 'all' | 'exclude';

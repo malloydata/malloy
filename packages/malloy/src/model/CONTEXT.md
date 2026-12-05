@@ -474,11 +474,41 @@ correlated subquery; others (Trino) push it through `generatePipelinedStages`, w
 emits a carry-forward CTE — `SELECT * replace (…)` when `supportsSelectReplace`, else an
 explicit column list.
 
+**Tail queries — a multi-stage nest where it can't run in place.** A dialect
+without `supportsPipelinesInViews` runs a nest `P1 -> P2 -> … -> Pk` whose first
+stage is grouped as a query of P1's rows (`runsAsTailQuery`, `generateTailQueries`).
+Just before the pass that aggregates the nest's depth, those rows R are the nest's
+group set in the stream, each carrying the dimensions K of every result the nest is
+in. `R -> {group_by: K; nest: __tail is P2 -> … -> Pk}` is compiled like any query,
+a tail of more than one stage in turn; its rows go back into the stream in place of
+R by `UNION ALL` (`spliceTailRows`), and the pass that aggregates the nest takes each
+parent's `__tail` (`tailQuerySQL`). A later `select:` stage runs over the rows before
+it, keeping K (`selectOverRows`).
+
+Rules that hold across files:
+
+- The stream is read twice, for R and in the `UNION ALL`, and an engine that
+  computes a CTE once per reference computes it twice. Whatever picks rows has to
+  pick the same rows both times: a nest's `limit:` breaks ties on its dimensions
+  where the nest holds a tail query (`generateSQLHavingLimit`). A source that
+  differs between reads is not covered, and nothing reports it.
+- Some nests can run in place but not as a tail query: `nestStrategy` refuses, on
+  these dialects, a `select:` first stage with a stage after it, and `calculate:`
+  in a `select:` stage.
+- A tail query's segments are built in `query_query.ts` (`tailQuerySegment`,
+  `selectOverRows`), not by the translator: a field the translator adds to a
+  `QuerySegment` (usage summaries, joins, ungroupings) has to be carried there
+  too, or it is lost on these dialects only.
+
+`test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` runs each query in place and
+with DuckDB's `supportsPipelinesInViews` off, and compares the results.
+
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is
 reached **only** by Trino (`supportsSelectReplace=false`), the group_set remap **only**
-by Databricks (`hasLateralColumnAliasInSelect`), and the lateral-join-bag `GROUP BY` by
-BigQuery/standardsql and Databricks (`cantPartitionWindowFunctionsOnExpressions`). A
+by Databricks (`hasLateralColumnAliasInSelect`), the lateral-join-bag `GROUP BY` by
+BigQuery/standardsql and Databricks (`cantPartitionWindowFunctionsOnExpressions`), and
+tail queries by Presto, MySQL, Snowflake and Databricks (`supportsPipelinesInViews`). A
 green duckdb precheck says nothing about them — run `npm run dbtest trino`/
 `databricks`/`bigquery` (or a single-dialect connection).
 

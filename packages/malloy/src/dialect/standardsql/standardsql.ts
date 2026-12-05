@@ -338,6 +338,15 @@ ${indent(sql)}
     return `SELECT ARRAY((SELECT AS STRUCT * FROM ${lastStageName}))\n`;
   }
 
+  // BigQuery returns a NULL array as [].
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return arraySQL;
+  }
+
+  sqlCreateFunctionCombineLastStageRecord(lastStageName: string): string {
+    return `SELECT AS STRUCT * FROM ${lastStageName}\n`;
+  }
+
   sqlSelectAliasAsStruct(
     alias: string,
     dialectFieldList: DialectFieldList

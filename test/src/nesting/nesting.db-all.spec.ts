@@ -252,9 +252,13 @@ describe('limits', () => {
     expect(data[1]).toHaveProperty('values.0.weight', 24);
   });
 
+  // Where the dialect cannot run a nest's later stages in place, a last
+  // stage of `select:` with a `limit:` runs as a nested select: with a
+  // limit, which needs supportsNestedProjectionLimit (not MySQL).
   test.when(
     testDatabase.dialect.supportsNesting &&
-      testDatabase.dialect.supportsPipelinesInViews &&
+      (testDatabase.dialect.supportsPipelinesInViews ||
+        testDatabase.dialect.supportsNestedProjectionLimit) &&
       testDatabase.name !== 'trino'
   )('limit select - nested pipeline', async () => {
     const {data} = await runQuery(
@@ -384,7 +388,7 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
-test.when(testDatabase.dialect.supportsPipelinesInViews)(
+test.when(testDatabase.dialect.supportsNesting)(
   'pipelined nest is in the order its last stage asked for',
   async () => {
     await expect(`
@@ -401,7 +405,7 @@ test.when(testDatabase.dialect.supportsPipelinesInViews)(
   }
 );
 
-test.when(testDatabase.dialect.supportsPipelinesInViews)(
+test.when(testDatabase.dialect.supportsNesting)(
   'pipelined nest orders by a name which needs quoting',
   async () => {
     await expect(`
@@ -433,7 +437,7 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
-test.when(testDatabase.dialect.supportsPipelinesInViews)(
+test.when(testDatabase.dialect.supportsNesting)(
   'pipelined nest orders by an output field number',
   async () => {
     await expect(`
@@ -450,7 +454,7 @@ test.when(testDatabase.dialect.supportsPipelinesInViews)(
   }
 );
 
-test.when(testDatabase.dialect.supportsPipelinesInViews)(
+test.when(testDatabase.dialect.supportsNesting)(
   'pipelined nest ending in select orders by an output field number',
   async () => {
     await expect(`
@@ -467,7 +471,7 @@ test.when(testDatabase.dialect.supportsPipelinesInViews)(
   }
 );
 
-test.when(testDatabase.dialect.supportsPipelinesInViews)(
+test.when(testDatabase.dialect.supportsNesting)(
   'pipelined nest with no order_by is largest first',
   async () => {
     await expect(`
@@ -567,7 +571,9 @@ test.when(testDatabase.dialect.supportsNesting)(
 // []), `limit:` (used to reference a column swallowed into the aggregate),
 // `where:`, and the multi-stage case. `limit:` on a projection nest is a
 // dialect capability (`supportsNestedProjectionLimit`); a multi-stage nest
-// needs `supportsPipelinesInViews`. The matchers print the generated SQL on
+// whose first stage is a projection needs `supportsPipelinesInViews`, and
+// one whose first stage is grouped runs anywhere nests do. The matchers
+// print the generated SQL on
 // failure, which is how cross-dialect issues get diagnosed.
 const tm = wrapTestModel(testDatabase, '');
 const table = "db.table('malloytest.state_facts')";
@@ -715,7 +721,7 @@ describe('nested select', () => {
       }
     `;
 
-  test.when(testDatabase.dialect.supportsPipelinesInViews)(
+  test.when(testDatabase.dialect.supportsNesting)(
     'multi-stage nest works',
     async () => {
       await expect(multiStageQuery).toMatchRows(tm, [
@@ -726,15 +732,6 @@ describe('nested select', () => {
         {f1: 'O'},
         {f1: 'S'},
       ]);
-    }
-  );
-
-  test.when(!testDatabase.dialect.supportsPipelinesInViews)(
-    'multi-stage nest is rejected at compile time',
-    async () => {
-      await expect(runQuery(tm.model, multiStageQuery)).rejects.toThrow(
-        /does not support a multi-stage pipeline/
-      );
     }
   );
 
@@ -821,6 +818,211 @@ describe('Nested Source Table', () => {
   });
 });
 
+// Trino runs a nest's later stages in place, as a correlated subquery, and
+// refuses one which filters ("Given correlated subquery is not supported").
+// These tests have a later stage with a where: or a limit:.
+const laterStageCanFilter =
+  testDatabase.dialect.supportsNesting && testDatabase.name !== 'trino';
+
+// A select: stage with stages after it keeps a row per row before it, rows
+// which are the same included, and its limit: is per row of the nest's
+// parent: 5 for each name, not 5 in all.
+test.when(laterStageCanFilter)(
+  'a select: stage between stages keeps its rows and its limit per parent',
+  async () => {
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        where: popular_name = 'Isabella' or popular_name = 'Sophia'
+        group_by: popular_name
+        nest: n is {
+          group_by: state
+          aggregate: b is births.sum()
+        } -> {
+          select: big is b > 1000000
+          order_by: big desc
+          limit: 5
+        } -> {
+          group_by: big
+          aggregate: k is count()
+        }
+        order_by: popular_name
+      }
+    `).toEqualResult(tm, [
+      {popular_name: 'Isabella', n: [{big: true, k: 5}]},
+      {popular_name: 'Sophia', n: [{big: true, k: 5}]},
+    ]);
+  }
+);
+
+// A nest which is an array is never null: with no rows it is [], whether it
+// has one stage or several, and whichever stage keeps no rows.
+test.when(laterStageCanFilter)(
+  'a nest with no rows is an empty array',
+  async () => {
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        where: popular_name = 'Ava'
+        group_by: popular_name
+        nest: one_stage is { where: state = 'XX'; group_by: state }
+        nest: one_select is { where: state = 'XX'; select: state }
+        nest: empty_first is {
+          where: state = 'XX'
+          group_by: state
+          aggregate: c is count()
+        } -> {
+          group_by: state, c
+        }
+        nest: empty_later is {
+          group_by: state
+          aggregate: c is count()
+        } -> {
+          where: c > 1000
+          group_by: state, c
+        }
+      }
+    `).toEqualResult(tm, [
+      {
+        popular_name: 'Ava',
+        one_stage: [],
+        one_select: [],
+        empty_first: [],
+        empty_later: [],
+      },
+    ]);
+  }
+);
+
+// A nest whose last stage has no dimensions is a record, never null, even
+// when a stage keeps no rows. What its aggregates are over no rows is not the
+// same everywhere yet (0 in place, null in a one-stage nest), so this checks
+// the shape, not the values a result matcher would need.
+test.when(laterStageCanFilter)(
+  'a record nest with no rows is a record',
+  async () => {
+    const {data} = await runQuery(
+      tm.model,
+      `
+        run: db.table('malloytest.state_facts') -> {
+          where: popular_name = 'Ava'
+          group_by: popular_name
+          nest: one_stage is { where: state = 'XX'; aggregate: k is count() }
+          nest: empty_first is {
+            where: state = 'XX'
+            group_by: state
+            aggregate: c is count()
+          } -> {
+            aggregate: k is count()
+          }
+          nest: empty_later is {
+            group_by: state
+            aggregate: c is count()
+          } -> {
+            where: c > 1000
+            aggregate: k is count()
+          }
+        }
+      `
+    );
+    for (const nest of ['one_stage', 'empty_first', 'empty_later']) {
+      expect(data[0][nest]).toHaveProperty('k');
+    }
+  }
+);
+
+// A nest whose last stage has no dimensions is one record, however many
+// stages it has.
+test.when(testDatabase.dialect.supportsNesting)(
+  'a last stage of only aggregates is a record after any number of stages',
+  async () => {
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        where: popular_name = 'Ava'
+        group_by: popular_name
+        nest: one is { aggregate: s is count() }
+        nest: two is {
+          group_by: state
+          aggregate: c is count()
+        } -> {
+          aggregate: s is c.sum()
+        }
+        nest: three is {
+          group_by: state, births
+          aggregate: c is count()
+        } -> {
+          group_by: state
+          aggregate: t is c.sum()
+        } -> {
+          aggregate: s is t.sum()
+        }
+      }
+    `).toEqualResult(tm, [
+      {popular_name: 'Ava', one: {s: 3}, two: {s: 3}, three: {s: 3}},
+    ]);
+  }
+);
+
+// The limit cuts through a tie (Ava and Madison both have 3). Where a
+// multi-stage nest runs as a tail query, the stream is read twice; both
+// reads have to keep the same row for the nest to land on it. Either row
+// may be kept, so the name isn't checked.
+test.when(testDatabase.dialect.supportsNesting)(
+  'a multi-stage nest under a limit which cuts a tie',
+  async () => {
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        nest: least is {
+          group_by: popular_name
+          aggregate: c is count()
+          order_by: c
+          limit: 1
+          nest: n is {
+            group_by: state
+            aggregate: x is count()
+          } -> {
+            group_by: any is x > 0
+            aggregate: states is x.sum()
+          }
+        }
+      }
+    `).toMatchRows(tm, [{least: [{c: 3, n: [{any: true, states: 3}]}]}]);
+  }
+);
+
+// A nest of only aggregates is a record. Postgres's record of a group set
+// with no rows took two arguments per aggregate, and allows 100.
+test.when(testDatabase.dialect.supportsNesting)(
+  'a nest of 51 aggregates',
+  async () => {
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        group_by: popular_name
+        where: popular_name = 'Isabella'
+        nest: r is {
+          where: state = 'CA'
+          aggregate: a1 is count(), a2 is count(), a3 is count(), a4 is count(), a5 is count(), a6 is count(), a7 is count(), a8 is count(), a9 is count(), a10 is count(), a11 is count(), a12 is count(), a13 is count(), a14 is count(), a15 is count(), a16 is count(), a17 is count(), a18 is count(), a19 is count(), a20 is count(), a21 is count(), a22 is count(), a23 is count(), a24 is count(), a25 is count(), a26 is count(), a27 is count(), a28 is count(), a29 is count(), a30 is count(), a31 is count(), a32 is count(), a33 is count(), a34 is count(), a35 is count(), a36 is count(), a37 is count(), a38 is count(), a39 is count(), a40 is count(), a41 is count(), a42 is count(), a43 is count(), a44 is count(), a45 is count(), a46 is count(), a47 is count(), a48 is count(), a49 is count(), a50 is count(), a51 is count()
+        }
+      }
+    `).toMatchResult(tm, {r: {a1: 1, a51: 1}});
+  }
+);
+
+test.when(testDatabase.dialect.supportsNesting)(
+  'a query of an array keeps the rows whose array is empty',
+  async () => {
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        group_by: popular_name
+        nest: ca is { where: state = 'CA'; group_by: state }
+      } -> {
+        group_by: popular_name
+        aggregate: n is count(ca.state)
+      } -> {
+        aggregate: names is count(), with_ca is n.sum()
+      }
+    `).toEqualResult(tm, [{names: 6, with_ca: 1}]);
+  }
+);
+
 it('nest/unnest -basic', async () => {
   // in a joined table when the joined is leafiest
   //  we need to make sure we don't count rows that
@@ -845,24 +1047,21 @@ it('nest/unnest -basic', async () => {
   });
 });
 
-test.when(
-  testDatabase.dialect.supportsNesting &&
-    testDatabase.dialect.supportsPipelinesInViews
-)('single value to udf', async () => {
-  const testModel = wrapTestModel(testDatabase, '');
-  await expect(`
+test.when(testDatabase.dialect.supportsNesting)(
+  'single value to udf',
+  async () => {
+    const testModel = wrapTestModel(testDatabase, '');
+    await expect(`
         run: db.table('malloytest.state_facts') extend {
           view: fun is {
             aggregate: t is count()
           } -> { select: t1 is t+1 }
         } -> { nest: fun }
       `).toMatchPaths(testModel, {'fun.t1': 52});
-});
+  }
+);
 
-test.when(
-  testDatabase.dialect.supportsNesting &&
-    testDatabase.dialect.supportsPipelinesInViews
-)(
+test.when(testDatabase.dialect.supportsNesting)(
   'Multi value to udf',
 
   async () => {
@@ -881,12 +1080,11 @@ test.when(
   }
 );
 
-test.when(
-  testDatabase.dialect.supportsNesting &&
-    testDatabase.dialect.supportsPipelinesInViews
-)('Multi value to udf group by', async () => {
-  const testModel = wrapTestModel(testDatabase, '');
-  await expect(`
+test.when(testDatabase.dialect.supportsNesting)(
+  'Multi value to udf group by',
+  async () => {
+    const testModel = wrapTestModel(testDatabase, '');
+    await expect(`
         run: db.table('malloytest.state_facts') extend {
           view: fun is {
             group_by: one is 1
@@ -896,16 +1094,16 @@ test.when(
           nest: fun
         }
       `).toMatchPaths(testModel, {'fun.t1': 52});
-});
+  }
+);
 
-test.when(
-  testDatabase.dialect.supportsNesting &&
-    testDatabase.dialect.supportsPipelinesInViews
-)('Nested pipelines sort properly', async () => {
-  const doTrace = false; // Have to turn this on to debug this test
-  const result = await testDatabase.runtime
-    .loadQuery(
-      `
+test.when(testDatabase.dialect.supportsNesting)(
+  'Nested pipelines sort properly',
+  async () => {
+    const doTrace = false; // Have to turn this on to debug this test
+    const result = await testDatabase.runtime
+      .loadQuery(
+        `
         source: state_facts is db.table('malloytest.state_facts')
         extend {
             view: base_view is {
@@ -948,32 +1146,33 @@ test.when(
         }
         run: state_facts -> sort_issue
       `
-    )
-    .run();
-  if (doTrace) console.log(result.sql);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const d: any = result.data.toObject();
-  const baseView: {state: string; airports: number}[] = d[0]['base_view'];
-  if (doTrace) console.log(baseView);
-  let baseMax = baseView[0];
-  for (const b of baseView) {
-    expect(b.airports).toBeGreaterThanOrEqual(baseMax.airports);
-    baseMax = b;
-  }
+      )
+      .run();
+    if (doTrace) console.log(result.sql);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const d: any = result.data.toObject();
+    const baseView: {state: string; airports: number}[] = d[0]['base_view'];
+    if (doTrace) console.log(baseView);
+    let baseMax = baseView[0];
+    for (const b of baseView) {
+      expect(b.airports).toBeGreaterThanOrEqual(baseMax.airports);
+      baseMax = b;
+    }
 
-  const baseView2: {state: string; aircrafts: number}[] = d[0]['base_view2'];
-  if (doTrace) console.log(baseView2);
-  let baseMax2 = baseView2[0];
-  for (const b of baseView2) {
-    expect(b.aircrafts).toBeGreaterThanOrEqual(baseMax2.aircrafts);
-    baseMax2 = b;
+    const baseView2: {state: string; aircrafts: number}[] = d[0]['base_view2'];
+    if (doTrace) console.log(baseView2);
+    let baseMax2 = baseView2[0];
+    for (const b of baseView2) {
+      expect(b.aircrafts).toBeGreaterThanOrEqual(baseMax2.aircrafts);
+      baseMax2 = b;
+    }
+    // implicit order by
+    const baseView3: {state: string; aircrafts: number}[] = d[0]['base_view3'];
+    if (doTrace) console.log(baseView3);
+    let baseMax3 = baseView3[0];
+    for (const b of baseView3) {
+      expect(b.aircrafts).toBeLessThanOrEqual(baseMax3.aircrafts);
+      baseMax3 = b;
+    }
   }
-  // implicit order by
-  const baseView3: {state: string; aircrafts: number}[] = d[0]['base_view3'];
-  if (doTrace) console.log(baseView3);
-  let baseMax3 = baseView3[0];
-  for (const b of baseView3) {
-    expect(b.aircrafts).toBeLessThanOrEqual(baseMax3.aircrafts);
-    baseMax3 = b;
-  }
-});
+);

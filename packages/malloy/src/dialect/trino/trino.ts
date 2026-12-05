@@ -244,7 +244,9 @@ export class TrinoDialect extends PostgresBase {
     const filterClause = cond ? ` FILTER (WHERE ${cond})` : '';
     const arrayAgg = `ARRAY_AGG(CAST(ROW(${expressions}) AS ROW(${definitions})) ${orderByClause})${filterClause}`;
     // SLICE(array, start, length) is 1-based; length n keeps the first n.
-    return limit !== undefined ? `SLICE(${arrayAgg}, 1, ${limit})` : arrayAgg;
+    return this.sqlArrayOrEmpty(
+      limit !== undefined ? `SLICE(${arrayAgg}, 1, ${limit})` : arrayAgg
+    );
   }
 
   sqlAnyValueTurtle(groupSet: number, fieldList: DialectFieldList): string {
@@ -402,7 +404,23 @@ ${indent(sql)}
     const fields = fieldList.map(f => f.sqlExpression).join(', ');
     const definitions = this.buildTypeExpression(fieldList);
     const o = this.sqlCombineLastStageOrderBy(orderBy, fieldList);
-    return `SELECT ARRAY_AGG(CAST(ROW(${fields}) as ROW(${definitions}))${o}) FROM ${lastStageName}\n`;
+    const list = this.sqlArrayOrEmpty(
+      `ARRAY_AGG(CAST(ROW(${fields}) as ROW(${definitions}))${o})`
+    );
+    return `SELECT ${list} FROM ${lastStageName}\n`;
+  }
+
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return `COALESCE(${arraySQL}, ARRAY[])`;
+  }
+
+  sqlCreateFunctionCombineLastStageRecord(
+    lastStageName: string,
+    fieldList: DialectFieldList
+  ): string {
+    const fields = fieldList.map(f => f.sqlExpression).join(', ');
+    const definitions = this.buildTypeExpression(fieldList);
+    return `SELECT CAST(ROW(${fields}) as ROW(${definitions})) FROM ${lastStageName}\n`;
   }
 
   sqlSelectAliasAsStruct(alias: string, fieldList: DialectFieldList): string {
@@ -922,29 +940,26 @@ export class PrestoDialect extends TrinoDialect {
     isArray: boolean,
     _isInNestedPipeline: boolean
   ): string {
+    // A left join of the unnest: a row whose array is empty or null keeps
+    // one row, with a null element and a null row key.
+    const elements = `CASE WHEN CARDINALITY(${source}) > 0 THEN ${source} ELSE ARRAY[NULL] END`;
+    const rowKey = (almost: string) =>
+      `CROSS JOIN UNNEST(ARRAY[CASE WHEN CARDINALITY(${source}) > 0 THEN ${almost} END]) as ${alias}_ignore(__row_id_from_${alias})`;
     if (isArray) {
       if (needDistinctKey) {
-        // return `LEFT JOIN UNNEST(transform(${source}, x -> CAST(ROW(x) as ROW(value) )) WITH ORDINALIITY as words_0(value,__row_id_from_${alias}) ON TRUE`;
         return (
-          '-- Simulate a left join\n' +
-          `CROSS JOIN  UNNEST(COALESCE(${source},ARRAY[NULL])) WITH ORDINALITY as ${alias}(value, __row_id_almost_${alias})\n` +
-          `CROSS JOIN UNNEST(ARRAY[CASE WHEN ${source} IS NOT NULL THEN __row_id_almost_${alias} END]) as ${alias}_ignore(__row_id_from_${alias})`
+          `CROSS JOIN UNNEST(${elements}) WITH ORDINALITY as ${alias}(value, __row_id_almost_${alias})\n` +
+          rowKey(`__row_id_almost_${alias}`)
         );
-      } else {
-        // return `CROSS JOIN UNNEST(zip_with(${source},array[],(r,ignore) -> (r, ignore))) as ${alias}(value, ignore)`;
-        return `CROSS JOIN  UNNEST(COALESCE(${source}, ARRAY[NULL])) as ${alias}(value) `;
       }
+      return `CROSS JOIN UNNEST(${elements}) as ${alias}(value)`;
     } else if (needDistinctKey) {
-      // return `CROSS JOIN UNNEST(zip_with(${source},array[],(r,ignore) -> (r, ignore))) WITH ORDINALITY as ${alias}_outer(${alias}, ignore,__row_id_from_${alias})`;
       return (
-        '-- Simulate a left join\n' +
-        `CROSS JOIN UNNEST(COALESCE(${source}, ARRAY[NULL])) WITH ORDINALITY as ${alias}_outer(${alias}, __row_id_almost_${alias})\n` +
-        `CROSS JOIN UNNEST(ARRAY[CASE WHEN ${source} IS NOT NULL THEN __row_id_almost_${alias} END]) as ${alias}_ignore(__row_id_from_${alias})`
+        `CROSS JOIN UNNEST(${elements}) WITH ORDINALITY as ${alias}_outer(${alias}, __row_id_almost_${alias})\n` +
+        rowKey(`__row_id_almost_${alias}`)
       );
-    } else {
-      // return `CROSS JOIN UNNEST(zip_with(${source},array[],(r,ignore) -> (r, ignore)))as ${alias}_outer(${alias},ignore)`;
-      return `CROSS JOIN  UNNEST(COALESCE(${source}, ARRAY[NULL])) as ${alias}_outer(${alias})`;
     }
+    return `CROSS JOIN UNNEST(${elements}) as ${alias}_outer(${alias})`;
   }
 
   getDialectFunctions(): {[name: string]: DialectFunctionOverloadDef[]} {

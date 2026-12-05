@@ -171,7 +171,12 @@ export class PostgresDialect extends PostgresBase {
     fieldList: DialectFieldList
   ): string {
     const fields = this.mapFields(fieldList);
-    return `TO_JSONB((ARRAY_AGG((SELECT __x FROM (SELECT ${fields}) as __x)) FILTER (WHERE group_set=${groupSet}))[1])`;
+    // A row of NULLs, as the record above is a row: a function call would
+    // take two arguments per field, and Postgres allows 100.
+    const nullValues = fieldList
+      .map(f => `NULL as ${this.sqlQuoteIdentifier(f.rawName)}`)
+      .join(', ');
+    return `COALESCE(TO_JSONB((ARRAY_AGG((SELECT __x FROM (SELECT ${fields}) as __x)) FILTER (WHERE group_set=${groupSet}))[1]), (SELECT TO_JSONB(__x) FROM (SELECT ${nullValues}) as __x))`;
   }
 
   sqlUnnestAlias(
@@ -276,7 +281,16 @@ export class PostgresDialect extends PostgresBase {
 
   //
   sqlCreateFunctionCombineLastStage(lastStageName: string): string {
-    return `SELECT JSONB_AGG(${lastStageName}) FROM ${lastStageName}\n`;
+    const list = this.sqlArrayOrEmpty(`JSONB_AGG(${lastStageName})`);
+    return `SELECT ${list} FROM ${lastStageName}\n`;
+  }
+
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return `COALESCE(${arraySQL}, '[]'::JSONB)`;
+  }
+
+  sqlCreateFunctionCombineLastStageRecord(lastStageName: string): string {
+    return `SELECT TO_JSONB(${lastStageName}) FROM ${lastStageName}\n`;
   }
 
   sqlFinalStage(lastStageName: string, _fields: string[]): string {

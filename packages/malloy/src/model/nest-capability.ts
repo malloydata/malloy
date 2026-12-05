@@ -4,8 +4,12 @@
  */
 
 import type {Dialect} from '../dialect/dialect';
-import type {PipeSegment} from './malloy_types';
-import {isProjectSegment} from './malloy_types';
+import type {PipeSegment, TurtleDef} from './malloy_types';
+import {
+  expressionIsAnalytic,
+  isProjectSegment,
+  isQuerySegment,
+} from './malloy_types';
 
 /**
  * Why the compiler can't emit a segment for a dialect. The translator maps each
@@ -15,7 +19,8 @@ import {isProjectSegment} from './malloy_types';
 export type NestUnsupported =
   | 'nesting-unsupported'
   | 'nested-multi-stage-unsupported'
-  | 'nested-projection-limit-unsupported';
+  | 'nested-projection-limit-unsupported'
+  | 'nested-projection-calculate-unsupported';
 
 /**
  * How the compiler should emit one stage of a nest's pipeline — or, if the
@@ -25,11 +30,11 @@ export type NestUnsupported =
  * located error. "How do I emit this" and "can I emit this" are one answer, so
  * neither side can drift from the other.
  *
- * It is a *segment* question, not a pipeline one. The compiler compiles the
+ * It is a *segment* question, not a pipeline one: the compiler compiles the
  * first stage of a pipeline and recurses on the rest, so every stage is asked
- * in turn as "the first stage" — pipeline length is irrelevant. `hasSuccessor`
- * (is a stage materialized after this one?) is the only positional input, and
- * it is what the multi-stage gate keys on.
+ * in turn. Where the stage is matters in two ways: whether a stage comes
+ * after it (`hasSuccessor`), and, on a dialect which runs a nest's later
+ * stages as a tail query, whether it is the nest's first stage.
  *
  * The dialect-free half of this — "is this stage an inline projection?" — is a
  * plain `segment.type === 'project'`, used directly by the structural callers
@@ -44,26 +49,77 @@ export type NestStrategy =
 export function nestStrategy(
   segment: PipeSegment,
   dialect: Dialect,
-  hasSuccessor: boolean
+  position: {hasSuccessor: boolean; isFirstStage: boolean}
 ): NestStrategy {
+  const {hasSuccessor, isFirstStage} = position;
   if (!dialect.supportsNesting) {
     return {kind: 'unsupported', reason: 'nesting-unsupported'};
   }
-  // A stage with another stage after it must be materialized as a nested
-  // pipeline stage, which not every dialect can do inside a view.
-  if (hasSuccessor && !dialect.supportsPipelinesInViews) {
+  // Without `supportsPipelinesInViews`, a nest's later stages run as a query
+  // of its first stage's rows (`runsAsTailQuery`). A `select:` first stage
+  // has no rows of its own in the stream to run them over.
+  const tailQueries = !dialect.supportsPipelinesInViews;
+  if (
+    tailQueries &&
+    isFirstStage &&
+    hasSuccessor &&
+    segment.type !== 'reduce'
+  ) {
     return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
   }
   if (isProjectSegment(segment)) {
     // A projection applies `limit:` by slicing its aggregated array; some
-    // dialects can't slice an aggregate (see sqlAggregateTurtle).
-    if (segment.limit !== undefined && !dialect.supportsNestedProjectionLimit) {
+    // dialects can't slice an aggregate (see sqlAggregateTurtle). A later
+    // `select:` stage of a tail query with a stage after it applies it with
+    // ROW_NUMBER (`QueryQuery.selectOverRows`) instead.
+    const limitBySlice = !(tailQueries && !isFirstStage && hasSuccessor);
+    if (
+      segment.limit !== undefined &&
+      !dialect.supportsNestedProjectionLimit &&
+      limitBySlice
+    ) {
       return {
         kind: 'unsupported',
         reason: 'nested-projection-limit-unsupported',
       };
     }
+    // In a tail query a `select:` stage is a nested projection, or runs
+    // over all of the rows before it rather than per parent row: either way
+    // it can't hold a window function.
+    if (tailQueries && hasCalculate(segment)) {
+      return {
+        kind: 'unsupported',
+        reason: 'nested-projection-calculate-unsupported',
+      };
+    }
     return {kind: 'project', limit: segment.limit};
   }
   return {kind: 'reduce'};
+}
+
+/**
+ * A stage with `calculate:`: a `select:` stage like that can't run in a tail
+ * query (see `nestStrategy`).
+ */
+function hasCalculate(segment: PipeSegment): boolean {
+  return (
+    isQuerySegment(segment) &&
+    segment.queryFields.some(
+      f => 'expressionType' in f && expressionIsAnalytic(f.expressionType)
+    )
+  );
+}
+
+/**
+ * Whether a nest's later stages run as a query of its first stage's rows
+ * (`QueryQuery.generateTailQueries`) rather than in place: a grouped first
+ * stage with stages after it, where the dialect cannot run them in place.
+ */
+export function runsAsTailQuery(turtle: TurtleDef, dialect: Dialect): boolean {
+  const [first] = turtle.pipeline;
+  return (
+    turtle.pipeline.length > 1 &&
+    first.type === 'reduce' &&
+    !dialect.supportsPipelinesInViews
+  );
 }

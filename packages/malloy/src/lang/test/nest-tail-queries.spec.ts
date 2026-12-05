@@ -1,0 +1,58 @@
+/*
+ * Copyright Contributors to the Malloy project
+ * SPDX-License-Identifier: MIT
+ */
+
+import {errorMessage, model} from './test-translator';
+import './parse-expects';
+
+/*
+ * A nest of more than one stage whose first stage is grouped runs its later
+ * stages as a query of its first stage's rows (`runsAsTailQuery`) where the
+ * dialect cannot run them in place.
+ */
+describe('nest tail queries', () => {
+  test('a grouped first stage runs on a dialect which cannot nest pipelines', () => {
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> {
+        group_by: astr
+        nest: n is {
+          group_by: ai
+          nest: d is { group_by: ad }
+          nest: e is { group_by: astr }
+        } -> { group_by: d.ad; aggregate: c is count(e.astr) } -> { select: ad }
+      }
+    `).toTranslate();
+  });
+
+  test('a select: stage with a stage after it runs there, but not first', () => {
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> {
+        group_by: astr
+        nest: n is { group_by: ai } -> { select: ai; limit: 2 } -> { select: ai }
+      }
+    `).toTranslate();
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> { group_by: astr; nest: n is { select: ai } -> { select: ai } }
+    `).toLog(
+      errorMessage(
+        /can't run a nested query whose first stage is a 'select:' with another stage after it/
+      )
+    );
+  });
+
+  test('calculate: in a nested select: is refused there', () => {
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> {
+        group_by: astr
+        nest: n is { group_by: ai } -> { select: ai; calculate: r is row_number() }
+      }
+    `).toLog(
+      errorMessage(/does not support 'calculate:' in a nested 'select:'/)
+    );
+  });
+});
