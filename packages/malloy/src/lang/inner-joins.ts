@@ -30,6 +30,7 @@ import {
   isSourceDef,
 } from '../model/malloy_types';
 import {pathToKey} from '../model/utils';
+import {filterKind} from '../model/filter_kind';
 
 type JoinSet = Map<string, string[]>;
 
@@ -84,7 +85,8 @@ function findRequiredJoins(
   // proves nothing here.
   const walker = new NullWalker(lookup);
   for (const f of filters) {
-    if (expressionIsScalar(f.expressionType) && !f.isQualify) {
+    const kind = filterKind(f);
+    if (kind === 'where' || kind === 'dimensionHaving') {
       add(walker.rejects(f.e, []));
     }
   }

@@ -237,6 +237,20 @@ describe('having: reading all()', () => {
     }`).toEqualResult(emptyModel, expected);
   });
 
+  it('can drop the only row of a query without group_by:', async () => {
+    const dropped = async (query: string) =>
+      expect(await rowsOf(query)).toEqual([]);
+    await dropped(`run: ${source} -> {
+      aggregate: c is count()
+      having: c < all(c)
+    }`);
+    await dropped(`run: ${source} -> {
+      aggregate: c is count()
+      qualify: c < 5
+      nest: by_state is { group_by: state; limit: 2 }
+    }`);
+  });
+
   it('comes before a window written in qualify:', async () => {
     const expected = await rowsOf(`run: ${source} -> {
       group_by: state

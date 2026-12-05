@@ -100,7 +100,7 @@ describe('qualify:', () => {
     const query = translator.getQuery(0)!;
     const model = makeQueryModel(translator.translate().modelDef!);
     expect(() => model.compileQuery(query, undefined, false)).toThrow(
-      "'qualify:' is not supported in a nested 'select:'"
+      '`qualify:` is not supported in a nested `select:`'
     );
   });
 

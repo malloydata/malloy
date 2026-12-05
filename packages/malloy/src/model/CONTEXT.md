@@ -455,9 +455,13 @@ a `calculate:` or written in its `qualify:`, sees only the rows `having:` keeps.
 `qualify:` keeps or drops rows after every calculation, in a top-level `select:` too;
 the translator refuses it in a nested `select:` (and the compiler, in a view nested
 as one), an aggregate in a `select:`'s, and a field not in the output in a grouped
-query's. Its conditions are marked `isQualify` (`filterKind` `'qualify'`). Inside `all()` or `exclude()`, a name in the
-result reads its field's aggregate over the wider group, not the row's value. The
-SQL keeps that order by moving work to later stages; `filterPlacement` decides where
+query's. Its conditions are marked `isQualify`. `filterKind` (`filter_kind.ts`)
+says which clause a condition in a `filterList` came from; code outside the compiler
+which copies or reads a query's filters (drill, `to_stable`, inner joins) asks it
+rather than testing the expression type. Inside `all()` or `exclude()`, a name in
+the result reads its field's aggregate over the wider group, not the row's value;
+the translator refuses a name there which is a dimension of the result. The SQL
+keeps that order by moving work to later stages; `filterPlacement` decides where
 each filter of a result goes:
 
 - **`having:`** is a `HAVING` on a result with no `group_by:`/`aggregate:` nest below
@@ -484,8 +488,11 @@ each filter of a result goes:
   `SELECT` becomes a CTE, and the next stage filters on the conditions written over
   its output columns; each array's row number which orders a `select:` rides along
   as a column (`arrayOrderColumns`). A window in a root `qualify:` keeps a query
-  off that path where a `calculate:` would (`canUseSingleGroupSetSQL`). A `QUALIFY` on a `SELECT` with no `WHERE`, `GROUP BY` or
-  `HAVING` gets `WHERE TRUE` before it, which BigQuery needs.
+  off that path where a `calculate:` would (`canUseSingleGroupSetSQL`). A `QUALIFY`
+  on a `SELECT` with no `WHERE`, `GROUP BY` or `HAVING` gets `WHERE TRUE` before it,
+  which BigQuery needs. A query with no `group_by:` makes one row; when a `having:`
+  or `qualify:` drops it, the combine stage's `HAVING COUNT(*) > 0` keeps it from
+  coming back as a row of NULLs.
 
 A `FilterCondition` carries its `ungroupings` as a field does; `getExpandedSegment`
 and `extractNestLevels` collect them from both.

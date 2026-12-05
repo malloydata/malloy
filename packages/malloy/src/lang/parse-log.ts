@@ -166,6 +166,7 @@ type MessageParameterTypes = {
   'unsupported-type-for-time-extraction': string;
   'ungroup-of-non-aggregate': string;
   'ungroup-of-ungrouped-aggregate': string;
+  'ungroup-of-output-dimension': string;
   'ungroup-field-not-in-output': string;
   'ungroup-with-non-scalar': string;
   'invalid-duration-quantity': string;

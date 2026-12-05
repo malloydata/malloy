@@ -1458,6 +1458,15 @@ describe('query:', () => {
         }`
       ).toTranslate();
     });
+    test('all() and exclude() do not read a dimension of the result', () => {
+      expect(
+        'run:ab->{ group_by: astr; aggregate: c is count(); having: c * length(astr) >= all(c * length(astr)) }'
+      ).toLog(
+        errorMessage(
+          "all() cannot read 'astr', which has a value for each row of the result, not one over the wider group"
+        )
+      );
+    });
     test('qualify in a grouped query reads only its output', () => {
       expect('run:a->{ group_by: astr; qualify: ai > 3 }').toLog(
         errorMessage(
@@ -1477,7 +1486,7 @@ describe('query:', () => {
         'run:a->{ group_by: astr; nest: n is { select: ai; qualify: ai > 3 } }'
       ).toLog(
         errorMessage(
-          "'qualify:' is not supported in a nested 'select:'; use 'where:', or 'group_by:' in the nest"
+          '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest'
         )
       );
     });
@@ -1814,6 +1823,27 @@ describe('query:', () => {
       const f = q.pipeline[0].filterList!;
       expect(f.length).toBe(1);
       expect(f[0]).toBeExpr('{filterCondition {ai = 2}}');
+    });
+    test("drill skips the view's having: and qualify:", () => {
+      const m = new TestTranslator(`
+        source: aext is a extend {
+          view: by_astr is {
+            group_by: astr
+            aggregate: c is count()
+            calculate: r is rank()
+            having: c > 1
+            qualify: r <= 3
+          }
+        }
+        run: aext -> {
+          drill: by_astr.astr = 'x'
+          aggregate: n is count()
+        }
+      `);
+      expect(m).toTranslate();
+      const f = m.modelDef.queryList[0].pipeline[0].filterList!;
+      expect(f.length).toBe(1);
+      expect(f[0]).toBeExpr('{filterCondition {astr = {"x"}}}');
     });
     test.each([
       ['is null', 'by_ai.ai is null', []],

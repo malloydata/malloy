@@ -46,7 +46,6 @@ import {
   hasExpression,
   isAtomic,
   TD,
-  expressionIsCalculation,
   expressionIsScalar,
   activeName,
   fieldIsIntrinsic,
@@ -87,6 +86,11 @@ import {
   QueryField,
 } from './query_node';
 import {StageWriter} from './stage_writer';
+import {
+  filterKind,
+  type FilterKind,
+  QUALIFY_IN_NESTED_SELECT,
+} from './filter_kind';
 import type {FieldInstance} from './field_instance';
 import {
   fieldIsAnalytic,
@@ -341,26 +345,6 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
 }
 
 /**
- * What a condition in a query's `filterList` filters. A `where:` reads the
- * source and filters the rows every aggregate reads, ungrouped ones included.
- * A `having:` on a dimension is a scalar too, but reads output fields: it keeps
- * or drops result rows and changes no aggregate. Any other `having:` reads an
- * aggregate. A `qualify:` keeps or drops result rows after window functions
- * have read them.
- */
-type FilterKind = 'where' | 'dimensionHaving' | 'having' | 'qualify';
-
-function filterKind(cond: FilterCondition): FilterKind | undefined {
-  if (cond.isQualify) return 'qualify';
-  if (expressionIsCalculation(cond.expressionType)) return 'having';
-  if (!expressionIsScalar(cond.expressionType)) return undefined;
-  for (const e of exprWalk(cond.e)) {
-    if (e.node === 'outputField') return 'dimensionHaving';
-  }
-  return 'where';
-}
-
-/**
  * Can this result's `qualify:` be a SQL QUALIFY clause? Only where the
  * dialect has one, and only when the condition reads a window function, since
  * some dialects refuse a QUALIFY with none. Otherwise it is computed as a
@@ -581,10 +565,10 @@ function isBoolean(context: QueryStruct, part: Expr): boolean {
 function windowArgColumns(
   dialect: Dialect,
   columns: StageOutputColumn[]
-): (sql: string, isBoolean: boolean, groupSets?: number[]) => Expr {
+): (sql: string, boolean: boolean, groupSets?: number[]) => Expr {
   const names = new Map<string, string>();
-  return (sql, isBoolean, groupSets = []) => {
-    const asNumber = isBoolean && dialect.booleanType === 'none';
+  return (sql, boolean, groupSets = []) => {
+    const asNumber = boolean && dialect.booleanType === 'none';
     const value = caseGroup(
       groupSets,
       asNumber ? `CASE WHEN ${sql} THEN 1 ELSE 0 END` : sql
@@ -3045,7 +3029,16 @@ export class QueryQuery extends QueryField {
       s += `WHERE ${where}\n`;
     }
 
-    s += sqlGroupBy(this.parent.dialect, columns);
+    const groupBy = sqlGroupBy(this.parent.dialect, columns);
+    s += groupBy;
+    // With no GROUP BY, the combine makes one row even when having: or
+    // qualify: dropped the result's only row
+    const dropsRows = (this.rootResult.firstSegment.filterList ?? []).some(
+      c => filterKind(c) === 'having' || filterKind(c) === 'qualify'
+    );
+    if (groupBy === '' && dropsRows) {
+      s += 'HAVING COUNT(*) > 0\n';
+    }
 
     // order by, limit
     const orderTerms = this.genereateSQLOrderBy(
@@ -3233,7 +3226,7 @@ export class QueryQuery extends QueryField {
         const filters = resultStruct.firstSegment.filterList ?? [];
         if (filters.some(c => filterKind(c) === 'qualify')) {
           throw new MalloyCompileError(
-            "'qualify:' is not supported in a nested 'select:'; use 'where:', or 'group_by:' in the nest",
+            QUALIFY_IN_NESTED_SELECT,
             'compiler-qualify-in-nested-select',
             resultStruct.turtleDef.location
           );
@@ -3374,7 +3367,7 @@ export class QueryQuery extends QueryField {
         nested?: NestedArrayAggregate;
       }
     | {why: string} {
-    if (filters.some(f => f.isQualify)) {
+    if (filters.some(f => filterKind(f) === 'qualify')) {
       return {why: 'it has a `qualify:`'};
     }
     if (!filters.every(f => expressionIsScalar(f.expressionType))) {

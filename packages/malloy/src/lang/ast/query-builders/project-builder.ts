@@ -9,6 +9,7 @@ import type {
   ProjectSegment,
 } from '../../../model/malloy_types';
 import {isPartialSegment, isProjectSegment} from '../../../model/malloy_types';
+import {QUALIFY_IN_NESTED_SELECT} from '../../../model/filter_kind';
 
 import {ErrorFactory} from '../error-factory';
 import type {SourceFieldSpace} from '../types/field-space';
@@ -46,10 +47,7 @@ export class ProjectBuilder
         'Illegal statement in a select query operation'
       );
     } else if (qp.elementType === 'qualify' && this.isNestIn) {
-      qp.logError(
-        'qualify-in-nested-select',
-        "'qualify:' is not supported in a nested 'select:'; use 'where:', or 'group_by:' in the nest"
-      );
+      qp.logError('qualify-in-nested-select', QUALIFY_IN_NESTED_SELECT);
     } else {
       super.execute(qp);
     }
