@@ -6,7 +6,7 @@ The integration points are:
 - **`computeExpression(fs: FieldSpace): ExprValue`** — evaluate this node and return an IR value + type. This is what a node implements. Callers never invoke it directly.
 - **`computeForms(fs: FieldSpace): Forms`** — implemented as well by the few nodes whose value has more than one form (below); `getForms` calls it, and their `computeExpression` only reads the plain value out of it. The default wraps `computeExpression`.
 - **`getExpression(fs)`** and **`getForms(fs)`** — what callers use. Both are sealed on `ExpressionDef`; `getForms` memoizes, and `getExpression` is the plain value read out of it.
-- **`apply(fs, op, left, byApplyOperator): ExprValue`** — called when this node appears as the _right_ operand of a binary operator; allows the node to override how the comparison is assembled (see below).
+- **`apply(fs, op, left, byApplyOperator): ExprValue`** — called when this node appears as the *right* operand of a binary operator; allows the node to override how the comparison is assembled (see below).
 
 ## ExprValue is shared — treat it as immutable
 
@@ -24,7 +24,7 @@ copying an operand keeps its granularity, and with it the range of its unit;
 a node whose value is not its operand's value must drop the unit.
 
 The memo is why `+`/`-` chains compile in linear rather than exponential time:
-`delta()` evaluates both operands and then hands the _nodes_ to `numeric()`, which
+`delta()` evaluates both operands and then hands the *nodes* to `numeric()`, which
 evaluates them again, so without it each `+` doubled the work beneath it.
 
 ## A value has forms
@@ -43,13 +43,13 @@ the value can be read as, the default first. A reading is a **moment**, an
 ordinary `ExprValue`, and, when the value is also a range, the **end** of that
 range. A range always starts at the moment, so only the end is held.
 
-| value                                                                                                       | readings                                                                                                                             |
-| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| a plain value                                                                                               | one reading, no range                                                                                                                |
-| a value with a granularity: a truncation, a field defined with one, `min`/`max` of one, a selector's result | one reading, ending one unit later (the default `computeForms`)                                                                      |
-| `@2020`                                                                                                     | a date reading and a timestamp reading, each with a constant end                                                                     |
-| a choice: `pick`, `??`, `case`                                                                              | a reading for each type every alternative can be read as, and a range when some alternative has one                                  |
-| a function call                                                                                             | a reading for each type a date-literal argument can be read as which matches an overload; a range only from a selector's granularity |
+| value | readings |
+|---|---|
+| a plain value | one reading, no range |
+| a value with a granularity: a truncation, a field defined with one, `min`/`max` of one, a selector's result | one reading, ending one unit later (the default `computeForms`) |
+| `@2020` | a date reading and a timestamp reading, each with a constant end |
+| a choice: `pick`, `??`, `case` | a reading for each type every alternative can be read as, and a range when some alternative has one |
+| a function call | a reading for each type a date-literal argument can be read as which matches an overload; a range only from a selector's granularity |
 
 A form which is not the plain value cannot reach a field or the IR: nothing
 in `malloy_types` can hold `Forms`, and ordinary code asks for
@@ -70,11 +70,11 @@ overload. With nothing to choose by, it is the default.
 
 Moment or range is chosen by the consumer:
 
-| consumer                         | a time literal                                                                                                       | anything else with a range |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `?`                              | the range                                                                                                            | the range                  |
-| `=` `!=` `<` `<=` `>` `>=`       | the range when the literal is on the right (written by the literal's own `apply`); the moment when it is on the left | the moment                 |
-| anything else that needs a value | the moment                                                                                                           | the moment                 |
+| consumer | a time literal | anything else with a range |
+|---|---|---|
+| `?` | the range | the range |
+| `=` `!=` `<` `<=` `>` `>=` | the range when the literal is on the right (written by the literal's own `apply`); the moment when it is on the left | the moment |
+| anything else that needs a value | the moment | the moment |
 
 `+ n` and `- n` with no unit step by the granularity. A value with a range and
 no granularity is a choice among different units, and offsetting one is an
@@ -104,7 +104,7 @@ with no boolean values.
 Instead it does:
 
 ```ts
-this.right.apply(fs, this.op, this.left);
+this.right.apply(fs, this.op, this.left)
 ```
 
 The **right** operand controls how the expression is assembled. The default
@@ -118,13 +118,12 @@ LHS**. The LHS arrives through `apply`.
 
 ### Partial node catalog
 
-| Class                                 | Stores                    | `apply` behavior                                                                                                                       |
-| ------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `PartialCompare` (`> 5`)              | `op` + `right` only       | ignores the incoming `op`; does `this.right.apply(fs, this.op, expr)`                                                                  |
+| Class | Stores | `apply` behavior |
+|---|---|---|
+| `PartialCompare` (`> 5`) | `op` + `right` only | ignores the incoming `op`; does `this.right.apply(fs, this.op, expr)` |
 | `ExprAlternationTree` (`5 \| 6 \| 7`) | a tree of values/partials | when `applyOp` is `=`/`!=` and the tree is all plain values, emits an `in` IR node; otherwise recurses, applying each branch to `expr` |
 
 Both classes also:
-
 - Return `undefined` from `requestExpression` (so the `?` apply operator does not try to
   use them as standalone values)
 - Return an error from `getExpression` (since they are not valid stand-alone values)
@@ -243,7 +242,6 @@ through `apply`.
 
 To support partial `in` you would need a node class (`ExprPartialIn` /
 `ExprPartialInGiven`) that:
-
 - Stores only `notIn` + the choices (no `expr`)
 - Returns `undefined` from `requestExpression`
 - Returns a `partial-as-value` error from `getExpression`

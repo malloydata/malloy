@@ -68,9 +68,8 @@ expect(model`run: a -> { select: * }`).toTranslate();
 Creates source with marked locations for testing error positions. Use `${'text'}` to mark positions:
 
 ```typescript
-expect(markSource`run: a -> { select: ${'bad_field'} }`).toLog(
-  errorMessage('Unknown field')
-);
+expect(markSource`run: a -> { select: ${'bad_field'} }`)
+  .toLog(errorMessage('Unknown field'));
 ```
 
 The marked locations can be verified against error positions in the `toLog` matcher.
@@ -78,7 +77,6 @@ The marked locations can be verified against error positions in the `toLog` matc
 ## Jest Matchers
 
 Import matchers by including:
-
 ```typescript
 import './parse-expects';
 ```
@@ -109,7 +107,7 @@ expect(expr`upper(astr)`).compilesTo('{upper astr}');
 expect(expr`now.year`).compilesTo('{timeTrunc-year {now}}');
 ```
 
-This is better than `toTranslate()` for expressions because it verifies the _actual IR generated_, not just that compilation succeeded.
+This is better than `toTranslate()` for expressions because it verifies the *actual IR generated*, not just that compilation succeeded.
 
 ### `toReturnType(type)`
 
@@ -124,13 +122,11 @@ expect('ai + 1').toReturnType('number');
 Verifies that compilation produces specific errors or warnings:
 
 ```typescript
-expect('run: a -> { select: unknown_field }').toLog(
-  errorMessage('Unknown field')
-);
+expect('run: a -> { select: unknown_field }')
+  .toLog(errorMessage('Unknown field'));
 
-expect(markSource`run: a -> { select: ${'bad'} }`).toLog(
-  error('unknown-field', {field: 'bad'})
-);
+expect(markSource`run: a -> { select: ${'bad'} }`)
+  .toLog(error('unknown-field', {field: 'bad'}));
 ```
 
 ### `toLogAtLeast(...problems)`
@@ -150,16 +146,16 @@ expect(expr`ai + af`).hasFieldUsage([['ai'], ['af']]);
 ### By message (string or regex):
 
 ```typescript
-errorMessage('exact message');
-errorMessage(/pattern/);
-warningMessage('warning text');
+errorMessage('exact message')
+errorMessage(/pattern/)
+warningMessage('warning text')
 ```
 
 ### By code (type-safe):
 
 ```typescript
-error('unknown-field', {field: 'x'});
-warning('deprecated-syntax');
+error('unknown-field', {field: 'x'})
+warning('deprecated-syntax')
 ```
 
 ## Example Patterns
@@ -188,9 +184,8 @@ test('join works', () => {
 
 ```typescript
 test('unknown field produces error', () => {
-  expect(`run: a -> { select: not_a_field }`).toLog(
-    errorMessage(/Unknown field/)
-  );
+  expect(`run: a -> { select: not_a_field }`)
+    .toLog(errorMessage(/Unknown field/));
 });
 ```
 
@@ -198,9 +193,8 @@ test('unknown field produces error', () => {
 
 ```typescript
 test('error at correct location', () => {
-  expect(markSource`run: a -> { select: ${'bad'} }`).toLog(
-    error('unknown-field')
-  );
+  expect(markSource`run: a -> { select: ${'bad'} }`)
+    .toLog(error('unknown-field'));
   // The marked location is automatically verified
 });
 ```
@@ -209,13 +203,13 @@ test('error at correct location', () => {
 
 ```typescript
 test('BigQuery function available on bq_a', () => {
-  expect(`run: bq_a -> { select: x is date_from_unix_date(1) }`).toTranslate();
+  expect(`run: bq_a -> { select: x is date_from_unix_date(1) }`)
+    .toTranslate();
 });
 
 test('DuckDB function not available on bq_a', () => {
-  expect(`run: bq_a -> { select: x is to_timestamp(1) }`).toLog(
-    errorMessage(/Unknown function/)
-  );
+  expect(`run: bq_a -> { select: x is to_timestamp(1) }`)
+    .toLog(errorMessage(/Unknown function/));
 });
 ```
 
