@@ -120,6 +120,25 @@ describe('qualify:', () => {
     expect(sql).toMatch(/WHERE __qualify__ = 0/);
   });
 
+  test('reads a boolean field as a value on SQL Server, which has no booleans', () => {
+    const translator = new TestTranslator(`##! experimental.dialect.sqlserver
+      source: m is _mssql_.table('aTable') extend { dimension: big is ai > 3 }
+      run: m -> {
+        select: astr, ai
+        calculate: r is rank() { order_by: ai }
+        qualify: big and r < 3
+      }`);
+    expect(translator).toTranslate();
+    const query = translator.getQuery(0)!;
+    const sql = makeQueryModel(translator.translate().modelDef!).compileQuery(
+      query,
+      undefined,
+      false
+    ).sql;
+    expect(sql).toMatch(/THEN 1 WHEN NOT [^\n]* THEN 0 END as "__lifted_0"/);
+    expect(sql).toMatch(/\("__lifted_0" = 1\)/);
+  });
+
   test('is refused in a view nested as a select:', () => {
     const translator = new TestTranslator(`
       source: s is _db_.table('aTable') extend {
@@ -175,7 +194,7 @@ describe('having: reading all()', () => {
       expect(dropped).toBeGreaterThan(0);
       expect(sql.search(/RANK\(\) OVER/)).toBeGreaterThan(dropped);
       // An aggregate in a window is a column of stage 0
-      expect(sql).toMatch(/COUNT\(1\)(\s+END)+ as "__lifted_0"/);
+      expect(sql).toMatch(/COUNT\(1\)\s+END as "__lifted_0"/);
       expect(sql).toMatch(/LAG\(\(?"__lifted_0"/);
     });
 
@@ -197,6 +216,19 @@ describe('having: reading all()', () => {
     const dropped = sql.search(/__delete__\d+ = 1/);
     expect(dropped).toBeGreaterThan(0);
     expect(sql.search(/RANK\(\) OVER/)).toBeGreaterThan(dropped);
+  });
+
+  test('keeps the windows through a nested pipeline, on Trino', () => {
+    const sql = sqlFor(
+      '_trino_',
+      `group_by: astr
+      aggregate: c is count()
+      having: c > 3
+      calculate: r is rank()
+      nest: q is { group_by: ad; nest: p is { select: ai } -> { group_by: ai } }`
+    );
+    // The stage which runs the pipeline names every column it keeps
+    expect(sql).toMatch(/SELECT group_set, [^\n]*"r__0", \(SELECT/);
   });
 
   test('reads an output field in a window from its column', () => {

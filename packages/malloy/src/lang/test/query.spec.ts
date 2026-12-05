@@ -1463,7 +1463,7 @@ describe('query:', () => {
         'run:ab->{ group_by: astr; aggregate: c is count(); having: c * length(astr) >= all(c * length(astr)) }'
       ).toLog(
         errorMessage(
-          "all() cannot read 'astr', which has a value for each row of the result, not one over the wider group"
+          "all() cannot read 'astr', a dimension of the result; use aggregates and source fields in it"
         )
       );
     });
@@ -1483,16 +1483,38 @@ describe('query:', () => {
       expect('run:a->{ group_by: astr; having: count() > 3 and ai > 3 }').toLog(
         errorMessage(/^`having:` can read only .* 'ai' is not in the output/)
       );
-      // A renamed dimension is in the output by its new name
-      expect('run:a->{ group_by: s is astr; having: astr = "x" }').toLog(
+      // Grouped only inside an expression, astr has many values in a row
+      expect('run:a->{ group_by: s is upper(astr); having: astr = "x" }').toLog(
         errorMessage(/'astr' is not in the output/)
       );
+      // A dimension of the parent is not grouped in the nest
+      expect(
+        'run:a->{ group_by: astr; nest: n is { group_by: ai; having: astr = "x" } }'
+      ).toLog(errorMessage(/'astr' is not in the output/));
     });
     test('having reads an output dimension by its name', () => {
-      expect('run:a->{ group_by: astr; having: astr = "x" }').toTranslate();
+      expect('run:a->{ having: astr = "x"; group_by: astr }').toTranslate();
       expect(
         'run:a->{ group_by: ai is length(astr); having: ai > 3 }'
       ).toTranslate();
+    });
+    test('having reads a source dimension the query groups by', () => {
+      for (const q of [
+        'group_by: s is astr; having: astr = "x"',
+        'group_by: b.astr; having: b.astr = "x"',
+      ]) {
+        expect(`run: ab -> { ${q} }`).toTranslate();
+      }
+      // It reads the output field
+      const t = new TestTranslator(
+        'run: a -> { group_by: s is astr; having: astr = "x" }'
+      );
+      expect(t).toTranslate();
+      const q = t.getQuery(0);
+      const f = q?.pipeline[0].type === 'reduce' && q.pipeline[0].filterList;
+      expect(f && f[0].e).toMatchObject({
+        kids: {left: {node: 'outputField', name: 's'}},
+      });
     });
     test('having reads source fields inside an aggregate', () => {
       expect(

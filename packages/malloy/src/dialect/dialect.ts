@@ -1478,6 +1478,24 @@ export abstract class Dialect {
   }
 
   /**
+   * A condition as a value a column can hold; `sqlConditionFromValue` reads
+   * the column back as the condition. NULL stays NULL.
+   */
+  sqlValueFromCondition(condition: string): string {
+    if (this.booleanType === 'none') {
+      return `CASE WHEN ${condition} THEN 1 WHEN NOT (${condition}) THEN 0 END`;
+    }
+    return condition;
+  }
+
+  sqlConditionFromValue(value: string): string {
+    if (this.booleanType === 'none') {
+      return `(${value} = 1)`;
+    }
+    return value;
+  }
+
+  /**
    * What a boolean value looks like in a query result
    */
   resultBoolean(bv: boolean) {

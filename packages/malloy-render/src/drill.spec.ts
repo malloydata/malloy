@@ -393,6 +393,24 @@ describe('drill query', () => {
     }
   });
 
+  test('leaves out a having: on a dimension', async () => {
+    const query = `
+      run: flights_base -> {
+        group_by: carriers.nickname
+        aggregate: flight_count
+        having: nickname = 'Southwest'
+      }
+    `;
+    const result = await core.runtime
+      .loadModel(baseModel)
+      .loadQuery(query)
+      .run();
+    const table = getDataTree(API.util.wrapResult(result));
+    expect(table.rows[0].getStableDrillQueryMalloy()).toEqual(
+      'run: flights_base -> { drill: carriers.nickname = "Southwest" } + { select: * }'
+    );
+  });
+
   test('can handle deeply nested', async () => {
     const model = `
       source: flights is flights_base extend {

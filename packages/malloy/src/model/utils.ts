@@ -20,6 +20,7 @@ import type {
 import {
   exprHasE,
   exprHasKids,
+  expressionIsAggregate,
   fieldIsIntrinsic,
   activeName,
   mkSafeRecord,
@@ -220,7 +221,8 @@ export function* exprWalk(
   }
 }
 
-export function exprMap(eNode: Expr, mapFunc: (e: Expr) => Expr): Expr {
+/** A copy of the node, with `mapFunc` applied to each child expression */
+export function exprMapKids(eNode: Expr, mapFunc: (e: Expr) => Expr): Expr {
   let mapExpr = {...eNode};
   if (exprHasKids(eNode)) {
     const parentNode: ExprWithKids = {...eNode};
@@ -237,7 +239,29 @@ export function exprMap(eNode: Expr, mapFunc: (e: Expr) => Expr): Expr {
   if (exprHasE(mapExpr)) {
     mapExpr.e = mapFunc(mapExpr.e);
   }
-  return mapFunc(mapExpr);
+  return mapExpr;
+}
+
+export function exprMap(eNode: Expr, mapFunc: (e: Expr) => Expr): Expr {
+  return mapFunc(exprMapKids(eNode, mapFunc));
+}
+
+/**
+ * Is this node an aggregate: `count()`, `sum()` and the like (filtered or
+ * not), `all()`, `exclude()`, or an aggregate function call? It has one value
+ * for many rows of the query's input.
+ */
+export function exprIsAggregate(e: Expr): boolean {
+  switch (e.node) {
+    case 'aggregate':
+    case 'filteredExpr':
+    case 'all':
+    case 'exclude':
+      return true;
+    case 'function_call':
+      return expressionIsAggregate(e.overload.returnType.expressionType);
+  }
+  return false;
 }
 export type SQLExprElement = string | Expr;
 

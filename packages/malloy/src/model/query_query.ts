@@ -54,13 +54,10 @@ import {
   arrayQueryReturnsValue,
   isIndexSegment,
   isBaseTable,
-  expressionIsAggregate,
   expressionIsAnalytic,
   expressionIsUngroupedAggregate,
   isTemporalType,
   fieldUsageFrom,
-  exprHasE,
-  exprHasKids,
 } from './malloy_types';
 import {
   AndChain,
@@ -71,6 +68,8 @@ import {
   groupingKey,
   caseGroup,
   composeSQLExpr,
+  exprIsAggregate,
+  exprMapKids,
   exprWalk,
 } from './utils';
 import type {JoinInstance} from './join_instance';
@@ -226,10 +225,10 @@ interface LaterStageCompiler {
  * after the `having:` drops, and the `qualify:` conditions after them.
  */
 interface AfterStage0 {
-  qualify: AndChain;
+  qualifyClause: AndChain;
   havingDrops: FieldInstanceResult[];
   windows: StageOutputColumn[];
-  qualifies: {result: FieldInstanceResult; condition: string}[];
+  laterQualifies: {result: FieldInstanceResult; condition: string}[];
   later: LaterStageCompiler;
 }
 
@@ -360,7 +359,7 @@ function filterUse(cond: FilterCondition): FilterUse {
   // IR written before conditions carried their clause
   if (cond.clause === undefined) {
     throw new Error(
-      'This model was compiled by an older version of Malloy; compile it again'
+      'This model was translated by an older version of Malloy; translate it again'
     );
   }
   return cond.clause === 'having' && expressionIsScalar(cond.expressionType)
@@ -456,46 +455,24 @@ function dropUnless(resultSet: FieldInstanceResult, condition: string): string {
 }
 
 /**
- * Does this node read the query's data as one value: a field, an aggregate
- * (filtered or not), `all()` or `exclude()`? A stage after stage 0 reads
- * such a value from a column of stage 0. An output field is a column
- * already.
+ * Does this node read the query's data as one value: a field or an aggregate?
+ * A stage after stage 0 reads such a value from a column of stage 0. An
+ * output field is a column already.
  */
 function isDataLeaf(e: Expr): boolean {
-  switch (e.node) {
-    case 'field':
-    case 'compositeField':
-    case 'source-reference':
-    case 'aggregate':
-    case 'filteredExpr':
-    case 'all':
-    case 'exclude':
-      return true;
-    case 'function_call':
-      return expressionIsAggregate(e.overload.returnType.expressionType);
-  }
-  return false;
+  return (
+    e.node === 'field' ||
+    e.node === 'compositeField' ||
+    e.node === 'source-reference' ||
+    exprIsAggregate(e)
+  );
 }
 
 /** The expression with each data leaf replaced by `lift(leaf)` */
 function liftDataLeaves(expr: Expr, lift: (leaf: Expr) => Expr): Expr {
-  if (isDataLeaf(expr)) return lift(expr);
-  const inner = (e: Expr) => liftDataLeaves(e, lift);
-  if (exprHasKids(expr)) {
-    const kids: Record<string, Expr | Expr[] | null> = {};
-    for (const [name, kid] of Object.entries(expr.kids)) {
-      kids[name] = Array.isArray(kid)
-        ? kid.map(inner)
-        : kid === null
-          ? null
-          : inner(kid);
-    }
-    return {...expr, kids} as Expr;
-  }
-  if (exprHasE(expr)) {
-    return {...expr, e: inner(expr.e)} as Expr;
-  }
-  return expr;
+  return isDataLeaf(expr)
+    ? lift(expr)
+    : exprMapKids(expr, e => liftDataLeaves(e, lift));
 }
 
 /** The name a field has in its result */
@@ -2258,7 +2235,7 @@ export class QueryQuery extends QueryField {
     if (plan.having === 'HAVING') {
       resultSet.root().havings.add(inGroupSet(having));
     } else if (plan.having === 'QUALIFY') {
-      after.qualify.add(inGroupSet(having));
+      after.qualifyClause.add(inGroupSet(having));
     } else if (plan.having === 'drop') {
       after.havingDrops.push(resultSet);
       output.columns.push(
@@ -2270,7 +2247,7 @@ export class QueryQuery extends QueryField {
       );
     }
     if (plan.qualify === 'QUALIFY') {
-      after.qualify.add(
+      after.qualifyClause.add(
         inGroupSet(this.generateSQLFilters(resultSet, 'qualify'))
       );
     } else if (plan.qualify === 'drop') {
@@ -2280,7 +2257,10 @@ export class QueryQuery extends QueryField {
           conditions.add(after.later.condition(resultSet, cond.e));
         }
       }
-      after.qualifies.push({result: resultSet, condition: conditions.sql()});
+      after.laterQualifies.push({
+        result: resultSet,
+        condition: conditions.sql(),
+      });
     }
   }
 
@@ -2290,9 +2270,9 @@ export class QueryQuery extends QueryField {
    * from a `__lifted_N` column this adds to `stage0Columns`, NULL on other
    * group sets as every column of a result is. A window reads a `calculate:`
    * field it names by computing it again, as stage 0 does; a `qualify:`
-   * condition, a stage later, reads it by its column. A boolean leaf is a
-   * column like any other value: the dialects which reach these stages all
-   * have boolean values.
+   * condition, a stage later, reads it by its column. A boolean field is
+   * lifted as a value (`sqlValueFromCondition`), since on some dialects a
+   * condition is not a value a column can hold.
    */
   private laterStageCompiler(
     stage0Columns: StageOutputColumn[],
@@ -2308,9 +2288,15 @@ export class QueryQuery extends QueryField {
       state: GenerateState
     ): string => {
       const lift = (leaf: Expr): Expr => {
+        const isBoolean =
+          leaf.node === 'field' &&
+          context.getFieldByName(leaf.path).fieldDef.type === 'boolean';
+        const sql = exprToSQL(resultSet, context, leaf);
+        // NULL on other group sets; exprToSQL fences an aggregate itself
+        const fenced = root.emitsGroupSet && leaf.node !== 'aggregate';
         const value = caseGroup(
-          root.emitsGroupSet ? [resultSet.groupSet] : [],
-          exprToSQL(resultSet, context, leaf)
+          fenced ? [resultSet.groupSet] : [],
+          isBoolean ? dialect.sqlValueFromCondition(sql) : sql
         );
         let name = lifted.get(value);
         if (name === undefined) {
@@ -2318,7 +2304,9 @@ export class QueryQuery extends QueryField {
           lifted.set(value, name);
           stage0Columns.push(aliasedColumn(value, name, {isDimension: false}));
         }
-        return composeSQLExpr([name]);
+        return composeSQLExpr([
+          isBoolean ? dialect.sqlConditionFromValue(name) : name,
+        ]);
       };
       return exprToSQL(resultSet, context, liftDataLeaves(e, lift), state);
     };
@@ -2440,7 +2428,7 @@ export class QueryQuery extends QueryField {
       '__having_dropped__'
     );
     addColumns(after.windows.map(c => c.sql));
-    const qualifyDrops = after.qualifies.map(({result, condition}) => ({
+    const qualifyDrops = after.laterQualifies.map(({result, condition}) => ({
       result,
       column: `__qualify__${result.groupSet}`,
       sql: dropUnless(result, condition),
@@ -2462,8 +2450,11 @@ export class QueryQuery extends QueryField {
   }
 
   /** For each result, PARTITION BY its dimensions and its parents' */
-  private resultPartitions(results: FieldInstanceResult[]): string[] {
-    const partitions: string[] = [];
+  private resultPartitions(
+    results: FieldInstanceResult[]
+  ): Map<FieldInstanceResult, string> {
+    // By result: a nested `select:` shares its parent's group set
+    const partitions = new Map<FieldInstanceResult, string>();
     for (const result of results) {
       const dimensions: string[] = [];
       let r: FieldInstanceResult | undefined = result;
@@ -2475,11 +2466,13 @@ export class QueryQuery extends QueryField {
         }
         r = r.parent;
       }
-      partitions[result.groupSet] =
+      partitions.set(
+        result,
         dimensions.length > 0
           ? 'PARTITION BY ' +
-            dimensions.map(this.parent.dialect.castToString).join(',')
-          : '';
+              dimensions.map(this.parent.dialect.castToString).join(',')
+          : ''
+      );
     }
     return partitions;
   }
@@ -2493,31 +2486,22 @@ export class QueryQuery extends QueryField {
     stageWriter: StageWriter,
     lastStageName: string,
     dropped: DroppedRows[],
-    partitions: string[],
+    partitions: Map<FieldInstanceResult, string>,
     shavingPrefix: string
   ): string {
     if (dropped.length === 0) return lastStageName;
-    // A result may have more than one column; it drops a row if any is 1
-    const columnsOf = new Map<FieldInstanceResult, string[]>();
-    for (const {result, column} of dropped) {
-      columnsOf.set(result, [...(columnsOf.get(result) ?? []), column]);
-    }
     const leafDrops: string[] = [];
     const shavings: string[] = [];
     const shaved: string[] = [];
-    for (const [result, columns] of columnsOf) {
-      const drop =
-        columns.length === 1
-          ? columns[0]
-          : `CASE WHEN ${columns.map(c => `${c} = 1`).join(' OR ')} THEN 1 ELSE 0 END`;
+    for (const {result, column} of dropped) {
       if (result.childGroups.length === 1) {
-        leafDrops.push(`(group_set = ${result.groupSet} AND ${drop} = 1)`);
+        leafDrops.push(`(group_set = ${result.groupSet} AND ${column} = 1)`);
       } else {
         const groups = result.childGroups.join(',');
         const shaving = `${shavingPrefix}${result.groupSet}`;
         shavings.push(
-          `MAX(CASE WHEN group_set IN (${groups}) THEN ${drop} END) OVER(${
-            partitions[result.groupSet]
+          `MAX(CASE WHEN group_set IN (${groups}) THEN ${column} END) OVER(${
+            partitions.get(result) ?? ''
           }) as ${shaving}`
         );
         shaved.push(`(group_set IN (${groups}) AND ${shaving} > 0)`);
@@ -2545,7 +2529,7 @@ export class QueryQuery extends QueryField {
     stageWriter: StageWriter,
     lastStageName: string,
     results: FieldInstanceResult[],
-    partitions: string[]
+    partitions: Map<FieldInstanceResult, string>
   ): string {
     const rowNumbers: string[] = [];
     const overLimit: DroppedRows[] = [];
@@ -2570,8 +2554,8 @@ export class QueryQuery extends QueryField {
       }
       // A row is numbered within its parent's row
       const partition =
-        result.parent && partitions[result.parent.groupSet]
-          ? partitions[result.parent.groupSet] + ', group_set'
+        result.parent && partitions.get(result.parent)
+          ? partitions.get(result.parent) + ', group_set'
           : 'PARTITION BY group_set';
       const rowNumber = `__row_number__${result.groupSet}`;
       rowNumbers.push(
@@ -2618,10 +2602,10 @@ export class QueryQuery extends QueryField {
     };
     const dialect = this.parent.dialect;
     const after: AfterStage0 = {
-      qualify: new AndChain(),
+      qualifyClause: new AndChain(),
       havingDrops: [],
       windows: [],
-      qualifies: [],
+      laterQualifies: [],
       later: this.laterStageCompiler(f.columns, (fi, forPartition) =>
         dialect.sqlQuoteIdentifier(
           `${fieldOutputName(fi)}__${fi.parent.groupSet}${
@@ -2657,7 +2641,7 @@ export class QueryQuery extends QueryField {
       wheres +
       groupBy +
       this.rootResult.havings.sql('having') +
-      after.qualify.sql('qualify');
+      after.qualifyClause.sql('qualify');
 
     // generate the stage
     const resultStage = stageWriter.addStage(s);
@@ -2673,7 +2657,7 @@ export class QueryQuery extends QueryField {
       f.outputPipelinedSQL,
       this.resultStage,
       stageWriter,
-      f.columns
+      [...f.columns, ...after.windows]
     );
 
     return this.resultStage;

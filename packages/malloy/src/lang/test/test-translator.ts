@@ -236,6 +236,13 @@ export const prestoTableDef: SourceDef = {
   fields: baseFields,
 };
 
+// Trino nests a pipeline, and has no SELECT * REPLACE
+export const trinoTableDef: SourceDef = {
+  ...prestoTableDef,
+  dialect: 'trino',
+  connection: '_trino_',
+};
+
 // SQL Server has no boolean values (booleanType 'none'), so no column of
 // its table is a boolean
 export const mssqlTableDef: SourceDef = {
@@ -258,6 +265,7 @@ export const mockSchema: TableSourceDef[] = [
   bqTableDef,
   pgTableDef,
   prestoTableDef,
+  trinoTableDef,
   mssqlTableDef,
   {
     type: 'table',
@@ -438,7 +446,7 @@ export class TestTranslator extends MalloyTranslator {
   testRoot?: TestRoot;
   connectionDialectZone = new TestConnectionDialectZone();
   /*
-   * There are six connections:
+   * There are seven connections:
    *   _db_  - duckdb dialect, with the following tables ...
    *      aTable, malloytest.carriers, malloytest.flights, malloytest.airports
    *   _db2_ - duckdb dialect, with one table, aTable. A second connection
@@ -448,6 +456,7 @@ export class TestTranslator extends MalloyTranslator {
    *   _pg_  - postgres dialect, with one table
    *      aTable
    *   _presto_ - presto dialect, with one table, aTable
+   *   _trino_ - trino dialect, with one table, aTable
    *   _mssql_ - sqlserver dialect, which has no boolean values, with one
    *      table, aTable
    *
@@ -480,6 +489,7 @@ export class TestTranslator extends MalloyTranslator {
       _bq_: {type: 'connection', name: '_bq_'},
       _pg_: {type: 'connection', name: '_pg_'},
       _presto_: {type: 'connection', name: '_presto_'},
+      _trino_: {type: 'connection', name: '_trino_'},
       _mssql_: {type: 'connection', name: '_mssql_'},
       a: {...aTableDef, primaryKey: 'astr', name: 'a'},
       b: {...aTableDef, primaryKey: 'astr', name: 'b'},
@@ -555,6 +565,7 @@ export class TestTranslator extends MalloyTranslator {
     this.connectionDialectZone.define('_bq_', 'standardsql');
     this.connectionDialectZone.define('_pg_', 'postgres');
     this.connectionDialectZone.define('_presto_', 'presto');
+    this.connectionDialectZone.define('_trino_', 'trino');
     this.connectionDialectZone.define('_mssql_', 'sqlserver');
     for (const flag of options.compilerFlags ?? []) {
       this.compilerFlagSrc.push(`##! ${flag}\n`);

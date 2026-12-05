@@ -132,6 +132,13 @@ The translator defines the interface for transforming AST into IR.
 - A nest's view (`NestFieldDeclaration`) is built against the query's input
   space whichever space asks for it, the output space included (a `having:`
   which names the nest), and the definition is built once and kept.
+- `having:` and `qualify:` resolve names in the output space, output first,
+  then the input space. They run after the query's other statements
+  (`QOpDesc.getOp`), so every output field is defined wherever they are
+  written. In a grouped query they read an input dimension only inside an
+  aggregate, or where the query groups by exactly that field (`group_by: b.x`
+  or `group_by: y is b.x`); `Filter.queryExecute` rewrites such a field to
+  the output field (`outputNameOfDimension`) and refuses any other.
 
 #### Steps
 

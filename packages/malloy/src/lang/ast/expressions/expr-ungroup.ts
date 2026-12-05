@@ -53,7 +53,7 @@ export class ExprUngroup extends ExpressionDef {
         if (entry && expressionIsScalar(entry.typeDesc().expressionType)) {
           return this.expr.loggedErrorExpr(
             'ungroup-of-output-dimension',
-            `${this.control}() cannot read '${e.name}', which has a value for each row of the result, not one over the wider group`
+            `${this.control}() cannot read '${e.name}', a dimension of the result; use aggregates and source fields in it`
           );
         }
       }

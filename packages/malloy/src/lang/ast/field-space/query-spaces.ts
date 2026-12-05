@@ -134,6 +134,42 @@ export abstract class QueryOperationSpace
     return this.exprSpace;
   }
 
+  /**
+   * The name of the output field which is exactly the input dimension at
+   * `path`, as both `group_by: b.astr` and `group_by: s is b.astr` are
+   */
+  outputNameOfDimension(path: string[]): string | undefined {
+    const samePath = (p: string[]) =>
+      p.length === path.length && p.every((name, i) => name === path[i]);
+    for (const [name, entry] of this.entries()) {
+      if (!(entry instanceof SpaceField)) continue;
+      const def = entry.getQueryFieldDef(this.exprSpace);
+      const defPath =
+        def?.type === 'fieldref'
+          ? def.path
+          : def && model.hasExpression(def) && def.e.node === 'field'
+            ? def.e.path
+            : undefined;
+      if (
+        defPath &&
+        samePath(defPath) &&
+        model.expressionIsScalar(entry.typeDesc().expressionType)
+      ) {
+        return name;
+      }
+    }
+    return undefined;
+  }
+
+  /** Is the input field at `path` a dimension? */
+  inputFieldIsDimension(path: string[]): boolean {
+    const found = this.exprSpace.lookup(path.map(n => new FieldName(n))).found;
+    return (
+      found !== undefined &&
+      model.expressionIsScalar(found.typeDesc().expressionType)
+    );
+  }
+
   outputSpace(): QueryOperationSpace {
     return this;
   }

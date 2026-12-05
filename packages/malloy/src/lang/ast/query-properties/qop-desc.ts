@@ -93,7 +93,15 @@ export class QOpDesc extends ListOf<QueryProperty> {
     isNestIn: QueryOperationSpace | undefined
   ): OpDesc {
     const build = this.getBuilder(inputFS, isNestIn, this);
-    for (const qp of this.list) {
+    // `having:` and `qualify:` read the output, so they run once every
+    // output field is defined, wherever they are written
+    const readsOutput = (qp: QueryProperty) =>
+      qp.elementType === 'having' || qp.elementType === 'qualify';
+    const ordered = [
+      ...this.list.filter(qp => !readsOutput(qp)),
+      ...this.list.filter(readsOutput),
+    ];
+    for (const qp of ordered) {
       if (
         this.opClass &&
         qp.forceQueryClass &&

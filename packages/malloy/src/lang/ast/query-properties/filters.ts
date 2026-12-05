@@ -10,7 +10,7 @@ import type {
   FilterClause,
   FilterCondition,
 } from '../../../model/malloy_types';
-import {exprKids} from '../../../model/utils';
+import {exprIsAggregate, exprKids, exprMapKids} from '../../../model/utils';
 import {
   expressionInvolvesAggregate,
   expressionIsAggregate,
@@ -27,6 +27,7 @@ import type {FieldSpace} from '../types/field-space';
 import {isLiteral, type Literal} from '../types/literal';
 import {ListOf, MalloyElement} from '../types/malloy-element';
 import type {QueryBuilder} from '../types/query-builder';
+import type {QueryOperationSpace} from '../field-space/query-spaces';
 import type {QueryPropertyInterface} from '../types/query-property-interface';
 import {LegalRefinementStage} from '../types/query-property-interface';
 import {ExprFilterExpression} from '../expressions/expr-filter-expr';
@@ -183,20 +184,32 @@ export class FilterElement extends MalloyElement {
   }
 }
 
-/** A source field this condition reads outside any aggregate */
-function bareSourceField(e: Expr): string | undefined {
-  if (e.node === 'field') return e.path.join('.');
-  const isAggregate =
-    e.node === 'aggregate' ||
-    e.node === 'filteredExpr' ||
-    e.node === 'all' ||
-    e.node === 'exclude' ||
-    (e.node === 'function_call' &&
-      expressionIsAggregate(e.overload.returnType.expressionType));
-  if (isAggregate) return undefined;
+/**
+ * The expression with each input field it reads outside an aggregate
+ * replaced by the output field which `group_by:` makes of it, if there is
+ * one. In a grouped query, such a field has one value in each row.
+ */
+function readGroupedFields(e: Expr, output: QueryOperationSpace): Expr {
+  if (exprIsAggregate(e)) return e;
+  if (e.node === 'field') {
+    const name = output.outputNameOfDimension(e.path);
+    return name === undefined ? e : {node: 'outputField', name};
+  }
+  return exprMapKids(e, kid => readGroupedFields(kid, output));
+}
+
+/** An input dimension the expression reads outside an aggregate */
+function ungroupedDimension(
+  e: Expr,
+  output: QueryOperationSpace
+): string | undefined {
+  if (exprIsAggregate(e)) return undefined;
+  if (e.node === 'field' && output.inputFieldIsDimension(e.path)) {
+    return e.path.join('.');
+  }
   for (const kid of exprKids(e)) {
-    const field = bareSourceField(kid);
-    if (field !== undefined) return field;
+    const found = ungroupedDimension(kid, output);
+    if (found !== undefined) return found;
   }
   return undefined;
 }
@@ -206,7 +219,7 @@ export class Filter
   implements QueryPropertyInterface
 {
   elementType = 'filter';
-  clause?: FilterClause;
+  clause: FilterClause = 'where';
   forceQueryClass = undefined;
   queryRefinementStage = LegalRefinementStage.Head;
 
@@ -224,10 +237,7 @@ export class Filter
     filter: FilterElement,
     queryType?: QueryBuilder['type']
   ): FilterCondition | undefined {
-    const {condition: fExpr, evalSpace} = filter.conditionOf(
-      fs,
-      this.clause ?? 'where'
-    );
+    const {condition: fExpr} = filter.conditionOf(fs, this.clause);
 
     // Aggregates are ALSO checked at SQL generation time, but checking
     // here allows better reflection of errors back to user.
@@ -266,25 +276,6 @@ export class Filter
         return;
       }
     }
-    // As in SQL, a condition on the grouped rows can't read a source field
-    // outside an aggregate, which has many values in one row
-    if (
-      (this.clause === 'having' || this.clause === 'qualify') &&
-      queryType === 'grouping' &&
-      evalSpace === 'input'
-    ) {
-      const reads =
-        this.clause === 'having'
-          ? 'output fields and aggregates'
-          : 'output fields, aggregates and calculations';
-      const field = bareSourceField(fExpr.e);
-      const notInOutput = field ? `; '${field}' is not in the output` : '';
-      filter.logError(
-        'source-field-in-grouped-filter',
-        `\`${this.clause}:\` can read only ${reads}${notInOutput}. Use \`where:\` to filter source rows, or add the field to \`group_by:\``
-      );
-      return;
-    }
     return fExpr;
   }
 
@@ -295,20 +286,36 @@ export class Filter
   }
 
   queryExecute(executeFor: QueryBuilder) {
+    const output = executeFor.resultFS;
     const filterFS =
-      this.clause === 'having' || this.clause === 'qualify'
-        ? executeFor.resultFS
-        : executeFor.inputFS;
+      this.clause === 'where' ? executeFor.inputFS : executeFor.resultFS;
     for (const filter of this.list) {
-      const fExpr = this.checkedFilterCondition(
+      let fExpr = this.checkedFilterCondition(
         filterFS,
         filter,
         executeFor.type
       );
-      if (fExpr !== undefined) {
-        executeFor.filters.push(fExpr);
-        executeFor.resultFS.addFieldUserFromFilter(fExpr);
+      if (fExpr === undefined) continue;
+      if (executeFor.type === 'grouping' && this.clause !== 'where') {
+        // As in SQL, a condition on the grouped rows reads an input dimension
+        // only inside an aggregate, or where the query groups by it
+        const e = readGroupedFields(fExpr.e, output);
+        const field = ungroupedDimension(e, output);
+        if (field !== undefined) {
+          const reads =
+            this.clause === 'having'
+              ? 'output fields and aggregates'
+              : 'output fields, aggregates and calculations';
+          filter.logError(
+            'source-field-in-grouped-filter',
+            `\`${this.clause}:\` can read only ${reads}; '${field}' is not in the output. Use \`where:\` to filter source rows, or add the field to \`group_by:\``
+          );
+          continue;
+        }
+        fExpr = {...fExpr, e};
       }
+      executeFor.filters.push(fExpr);
+      executeFor.resultFS.addFieldUserFromFilter(fExpr);
     }
   }
 }

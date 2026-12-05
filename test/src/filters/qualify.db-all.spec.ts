@@ -41,6 +41,7 @@ describe('qualify:', () => {
     }`).toEqualResult(emptyModel, expected);
   });
 
+  // exclude() keeps fac_type, so it differs from all()
   it('reads exclude()', async () => {
     const expected = await rowsOf(`run: ${source} -> {
       group_by: fac_type, state
@@ -192,11 +193,16 @@ describe('having: reading all()', () => {
   });
 
   // `county` is also a column of the source, which is never 'CA'
-  it('reads an output field, not a source column of its name', async () => {
+  it('reads an output field first, then a grouped source field', async () => {
     await expect(`run: ${source} -> {
       group_by: county is state
       having: county = 'CA'
     }`).toEqualResult(emptyModel, [{county: 'CA'}]);
+    // A source field the query groups by reads its output field
+    await expect(`run: ${source} -> {
+      group_by: s is state
+      having: state = 'CA'
+    }`).toEqualResult(emptyModel, [{s: 'CA'}]);
   });
 
   it('leaves calculate: reading only the rows it keeps', async () => {
@@ -266,6 +272,30 @@ describe('having: reading all()', () => {
       order_by: state
     }`).toEqualResult(emptyModel, expected);
   });
+
+  // A nested select: shares its parent's group_set
+  test.when(testDatabase.dialect.supportsNesting)(
+    'drops whole rows of a result with a nested select:',
+    async () => {
+      const query = (having: string) => `run: ${source} -> {
+        where: state = 'AK' or state = 'CA' or state = 'RI' or state = 'TX'
+        group_by: state
+        aggregate: c is count()
+        ${having}
+        nest: x is { select: code; order_by: code; limit: 2 }
+        nest: y is { group_by: fac_type; limit: 1 }
+        order_by: state
+      }`;
+      const all = await rowsOf(query(''));
+      const expected = all.filter(r => (r['c'] as number) > 500);
+      expect(expected.length).toBeGreaterThan(1);
+      expect(expected.length).toBeLessThan(all.length);
+      await expect(query('having: c > 500')).toEqualResult(
+        emptyModel,
+        expected
+      );
+    }
+  );
 
   it('can drop the only row of a query without group_by:', async () => {
     const dropped = async (query: string) =>
