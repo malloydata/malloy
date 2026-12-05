@@ -31,7 +31,7 @@ export class ProjectBuilder
   constructor(
     baseFS: SourceFieldSpace,
     refineThis: PipeSegment | undefined,
-    isNestIn: QueryOperationSpace | undefined,
+    readonly isNestIn: QueryOperationSpace | undefined,
     astEl: MalloyElement
   ) {
     super();
@@ -44,6 +44,11 @@ export class ProjectBuilder
       qp.logError(
         'illegal-operation-in-select-segment',
         'Illegal statement in a select query operation'
+      );
+    } else if (qp.elementType === 'qualify' && this.isNestIn) {
+      qp.logError(
+        'qualify-in-nested-select',
+        "'qualify:' is not supported in a nested 'select:'; use 'where:', or 'group_by:' in the nest"
       );
     } else {
       super.execute(qp);

@@ -90,13 +90,30 @@ describe('qualify:', () => {
     expect(sql).toMatch(/WHERE __qualify__ = 0/);
   });
 
-  test('is refused in a nested select:', () => {
-    expect(() =>
-      sqlFor(
-        '_db_',
-        'group_by: astr; nest: n is { select: ai; qualify: ai > 3 }'
-      )
-    ).toThrow("'qualify:' is not supported in a nested 'select:'");
+  test('is refused in a view nested as a select:', () => {
+    const translator = new TestTranslator(`
+      source: s is _db_.table('aTable') extend {
+        view: v is { select: ai; qualify: ai > 3 }
+      }
+      run: s -> { group_by: astr; nest: v }`);
+    expect(translator).toTranslate();
+    const query = translator.getQuery(0)!;
+    const model = makeQueryModel(translator.translate().modelDef!);
+    expect(() => model.compileQuery(query, undefined, false)).toThrow(
+      "'qualify:' is not supported in a nested 'select:'"
+    );
+  });
+
+  test('partitions a window it reads as a calculate: does, on BigQuery', () => {
+    const sql = sqlFor(
+      '_bq_',
+      `group_by: x is upper(astr), ai
+      aggregate: c is count()
+      qualify: rank() { partition_by: x; order_by: c desc } <= 2`
+    );
+    expect(qualifyClause(sql)).toMatch(
+      /PARTITION BY group_set, \(__lateral_join_bag/
+    );
   });
 
   test('on SQL Server, tests a boolean column as a number', () => {
@@ -158,6 +175,7 @@ describe('having: reading all()', () => {
       calculate: s is sum_window(pick 1 when c > 3 else 0)
       having: count() / all(count()) > 0.05`
     );
+    expect(sql).toMatch(/END\s+as "__window_arg_0"/);
     expect(sql).not.toMatch(/>3 as "__window_arg/);
   });
 });

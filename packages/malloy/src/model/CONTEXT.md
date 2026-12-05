@@ -452,9 +452,10 @@ keeps or drops grouped rows and may read `all()` and `exclude()`, which are wind
 functions in the SQL but aggregates to the person writing the query; the translator
 refuses a calculation there and says to use `qualify:`. Every window of a result, in
 a `calculate:` or written in its `qualify:`, sees only the rows `having:` keeps. A
-`qualify:` keeps or drops rows after every calculation, in a top-level `select:` too
-(the compiler refuses it in a nested `select:`); its conditions are marked
-`isQualify` (`filterKind` `'qualify'`). Inside `all()` or `exclude()`, a name in the
+`qualify:` keeps or drops rows after every calculation, in a top-level `select:` too;
+the translator refuses it in a nested `select:` (and the compiler, in a view nested
+as one), an aggregate in a `select:`'s, and a field not in the output in a grouped
+query's. Its conditions are marked `isQualify` (`filterKind` `'qualify'`). Inside `all()` or `exclude()`, a name in the
 result reads its field's aggregate over the wider group, not the row's value. The
 SQL keeps that order by moving work to later stages; `filterPlacement` decides where
 each filter of a result goes:
@@ -471,9 +472,9 @@ each filter of a result goes:
   result field by its column (`GenerateState.laterStage`), and each part of a
   window's expression which reads data but no window from a `__window_arg_N` column
   stage 0 adds (`hoistOutOfWindows`, `windowArgColumns`). A comparison or logical
-  operator stays in the later stage and its operands become columns; any other
-  boolean part, on a dialect with no boolean value, becomes a 0/1 column, read back
-  as a condition.
+  operator stays in the later stage and its operands become columns; on a dialect
+  with no boolean value, a boolean function call or source field becomes a 0/1
+  column, read back as a condition (`isBoolean`).
 - **`qualify:`** is a `QUALIFY` on a result with no nest below it when the dialect has
   one, the condition reads a window (`qualifyIsClause`, so every `QUALIFY` holds a
   window) and no window moved to a later stage; otherwise a `__qualify__N` column, in
@@ -481,7 +482,9 @@ each filter of a result goes:
   the rows. A query on the single-scan path (`generateSimpleSQL`) applies such a
   `qualify:` over its own columns instead (`generateSQLQualifyOverColumns`): the
   `SELECT` becomes a CTE, and the next stage filters on the conditions written over
-  its output columns. A `QUALIFY` on a `SELECT` with no `WHERE`, `GROUP BY` or
+  its output columns; each array's row number which orders a `select:` rides along
+  as a column (`arrayOrderColumns`). A window in a root `qualify:` keeps a query
+  off that path where a `calculate:` would (`canUseSingleGroupSetSQL`). A `QUALIFY` on a `SELECT` with no `WHERE`, `GROUP BY` or
   `HAVING` gets `WHERE TRUE` before it, which BigQuery needs.
 
 A `FilterCondition` carries its `ungroupings` as a field does; `getExpandedSegment`

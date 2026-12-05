@@ -4,8 +4,9 @@
  */
 
 import type * as Malloy from '@malloydata/malloy-interfaces';
-import type {FilterCondition} from '../../../model/malloy_types';
+import type {EvalSpace, FilterCondition} from '../../../model/malloy_types';
 import {
+  expressionInvolvesAggregate,
   expressionIsAggregate,
   expressionIsAnalytic,
 } from '../../../model/malloy_types';
@@ -71,7 +72,19 @@ export class FilterElement extends MalloyElement {
   }
 
   filterCondition(fs: FieldSpace): FilterCondition {
+    return this.conditionOf(fs).condition;
+  }
+
+  /**
+   * The condition, and its `evalSpace`: whether it reads the query's input,
+   * or only its output and constants
+   */
+  conditionOf(fs: FieldSpace): {
+    condition: FilterCondition;
+    evalSpace: EvalSpace;
+  } {
     const exprVal = this.expr.getExpression(fs);
+    const evalSpace = exprVal.evalSpace;
     if (exprVal.type !== 'boolean') {
       if (exprVal.type !== 'error') {
         this.expr.logError(
@@ -80,12 +93,15 @@ export class FilterElement extends MalloyElement {
         );
       }
       return {
-        node: 'filterCondition',
-        code: this.exprSrc,
-        e: {node: 'false'},
-        expressionType: 'scalar',
-        refSummary: exprVal.refSummary,
-        isSourceFilter: false,
+        condition: {
+          node: 'filterCondition',
+          code: this.exprSrc,
+          e: {node: 'false'},
+          expressionType: 'scalar',
+          refSummary: exprVal.refSummary,
+          isSourceFilter: false,
+        },
+        evalSpace,
       };
     }
     const stableFilter = this.getStableFilter();
@@ -101,7 +117,7 @@ export class FilterElement extends MalloyElement {
     if (exprVal.ungroupings !== undefined) {
       exprCond.ungroupings = exprVal.ungroupings;
     }
-    return exprCond;
+    return {condition: exprCond, evalSpace};
   }
 
   filterExpressionFilter():
@@ -181,9 +197,10 @@ export class Filter
 
   protected checkedFilterCondition(
     fs: FieldSpace,
-    filter: FilterElement
+    filter: FilterElement,
+    queryType?: QueryBuilder['type']
   ): FilterCondition | undefined {
-    const fExpr = filter.filterCondition(fs);
+    const {condition: fExpr, evalSpace} = filter.conditionOf(fs);
 
     // Aggregates are ALSO checked at SQL generation time, but checking
     // here allows better reflection of errors back to user.
@@ -211,6 +228,23 @@ export class Filter
         );
       }
     } else if (this.clause === 'qualify') {
+      if (
+        queryType === 'project' &&
+        expressionInvolvesAggregate(fExpr.expressionType)
+      ) {
+        filter.logError(
+          'aggregate-in-select-qualify',
+          'Aggregate expressions are not allowed in `qualify:` in a `select:`'
+        );
+        return;
+      }
+      if (queryType === 'grouping' && evalSpace === 'input') {
+        filter.logError(
+          'input-in-grouped-qualify',
+          '`qualify:` in a query with `group_by:` or `aggregate:` can read only output fields, aggregates and calculations; add the field to `group_by:`'
+        );
+        return;
+      }
       fExpr.isQualify = true;
     }
     return fExpr;
@@ -228,7 +262,11 @@ export class Filter
         ? executeFor.resultFS
         : executeFor.inputFS;
     for (const filter of this.list) {
-      const fExpr = this.checkedFilterCondition(filterFS, filter);
+      const fExpr = this.checkedFilterCondition(
+        filterFS,
+        filter,
+        executeFor.type
+      );
       if (fExpr !== undefined) {
         executeFor.filters.push(fExpr);
         executeFor.resultFS.addFieldUserFromFilter(fExpr);

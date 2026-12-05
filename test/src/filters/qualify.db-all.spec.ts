@@ -362,6 +362,21 @@ describe('qualify: in a select:', () => {
   const rowsOf = async (query: string) =>
     (await runQuery(emptyModel.model, query)).data as Row[];
 
+  test.when(testDatabase.dialect.supportsArraysInData)(
+    'keeps the order of an array',
+    async () => {
+      const query = (filter: string) => `run: db.sql("SELECT 0 as z") -> {
+        extend: { dimension: a is [5, 3, 9, 1, 7] }
+        select: v is a.each
+        ${filter}
+        limit: 2
+      }`;
+      const expected = await rowsOf(query('where: a.each > 2'));
+      expect(expected.length).toBe(2);
+      await expect(query('qualify: v > 2')).toEqualResult(emptyModel, expected);
+    }
+  );
+
   it('keeps the highest airport in each state', async () => {
     const select = `
       where: state = 'CA' or state = 'NV' or state = 'OR'

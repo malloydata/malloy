@@ -1883,24 +1883,18 @@ export class QueryQuery extends QueryField {
     // Collect array joins for dialects that need explicit ordering.
     // Only for project queries - reduce queries aggregate rows so individual
     // row order doesn't matter, and we can't ORDER BY columns not in GROUP BY.
-    let arrayJoins: JoinInstance[] = [];
     const orderByClause =
       overColumns && this.parent.dialect.orderByClause === 'expression'
         ? 'output_name'
         : this.parent.dialect.orderByClause;
-    if (
-      !overColumns &&
-      this.parent.dialect.requiresExplicitUnnestOrdering &&
-      this.firstSegment.type === 'project'
-    ) {
-      const [[, rootJoin]] = this.rootResult.joins;
-      arrayJoins = this.collectArrayJoins(rootJoin);
-    }
+    const arrayOrder = this.arrayOrderColumns().map(([rowId, name]) =>
+      overColumns ? this.parent.dialect.sqlQuoteIdentifier(name) : rowId
+    );
 
     if (this.firstSegment.type === 'project' && !queryDef.orderBy) {
       // For project without explicit ordering, we still need array ordinality
       // ordering if the dialect requires it
-      if (arrayJoins.length === 0) {
+      if (arrayOrder.length === 0) {
         return []; // No default ordering for project.
       }
     }
@@ -1969,13 +1963,7 @@ export class QueryQuery extends QueryField {
     }
 
     // Add array ordinality ordering for dialects that require it
-    for (const aj of arrayJoins) {
-      const rowId = this.parent.dialect.sqlFieldReference(
-        aj.alias,
-        'table',
-        '__row_id',
-        'string'
-      );
+    for (const rowId of arrayOrder) {
       o.push(`${rowId} ASC`);
     }
 
@@ -1983,11 +1971,35 @@ export class QueryQuery extends QueryField {
   }
 
   /**
-   * A `qualify:` on a dialect with no QUALIFY. The query, with its columns
+   * On a dialect which needs it, a `select:` over arrays is ordered by each
+   * array's row number: [the row number's SQL, a name for it as a column].
+   */
+  private arrayOrderColumns(): [string, string][] {
+    if (
+      !this.parent.dialect.requiresExplicitUnnestOrdering ||
+      this.firstSegment.type !== 'project'
+    ) {
+      return [];
+    }
+    const [[, rootJoin]] = this.rootResult.joins;
+    return this.collectArrayJoins(rootJoin).map((aj, i) => [
+      this.parent.dialect.sqlFieldReference(
+        aj.alias,
+        'table',
+        '__row_id',
+        'string'
+      ),
+      `__row_id_${i}`,
+    ]);
+  }
+
+  /**
+   * A `qualify:` which is not a QUALIFY clause. The query, with its columns
    * and `from` (FROM through HAVING), is a stage; the stage after it computes
    * the condition over its columns, and the last stage drops the rows which
    * fail it, then orders and limits. Each part of the condition which reads
-   * no window is computed as a column of the query, after its own.
+   * data but no window is computed as a column of the query, after its own,
+   * and so is each array's row number which orders a `select:`.
    */
   private generateSQLQualifyOverColumns(
     stageWriter: StageWriter,
@@ -2023,10 +2035,17 @@ export class QueryQuery extends QueryField {
         );
       }
     }
+    const arrayOrderColumns = this.arrayOrderColumns().map(([rowId, name]) =>
+      aliasedColumn(rowId, dialect.sqlQuoteIdentifier(name), {
+        isDimension: false,
+      })
+    );
     const query =
       'SELECT\n' +
       indent(
-        [...columns, ...conditionColumns].map(c => ` ${c.sql}`).join(',\n')
+        [...columns, ...conditionColumns, ...arrayOrderColumns]
+          .map(c => ` ${c.sql}`)
+          .join(',\n')
       ) +
       '\n' +
       from;
@@ -2104,8 +2123,8 @@ export class QueryQuery extends QueryField {
       );
     }
     if (placement.qualify !== undefined && placement.qualify !== 'qualify') {
-      // Where there is no QUALIFY, the query is a stage and its qualify:
-      // filters that stage's rows
+      // A qualify: which is not a QUALIFY clause (the dialect has none, or the
+      // condition reads no window) filters the query's rows in a later stage
       this.resultStage = this.generateSQLQualifyOverColumns(
         stageWriter,
         columns,
@@ -2163,6 +2182,15 @@ export class QueryQuery extends QueryField {
   canUseSingleGroupSetSQL(): boolean {
     if (this.maxGroupSet !== 0) return false;
     if (this.firstSegment.type !== 'reduce') return false;
+    // A window written in a root `qualify:` is partitioned as a `calculate:`
+    const root = this.rootResult;
+    if (
+      (root.firstSegment.filterList ?? []).some(
+        c => filterKind(c) === 'qualify' && readsWindow(root, c.e)
+      )
+    ) {
+      return false;
+    }
     for (const [, fi] of this.rootResult.allFields) {
       if (fi instanceof FieldInstanceField) {
         // A root-level `calculate:` (window) needs the general path's analytic
@@ -3207,7 +3235,7 @@ export class QueryQuery extends QueryField {
           throw new MalloyCompileError(
             "'qualify:' is not supported in a nested 'select:'; use 'where:', or 'group_by:' in the nest",
             'compiler-qualify-in-nested-select',
-            this.fieldDef.location
+            resultStruct.turtleDef.location
           );
         }
         limit = strategy.limit;

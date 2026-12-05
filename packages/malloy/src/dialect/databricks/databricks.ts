@@ -102,7 +102,7 @@ export class DatabricksDialect extends Dialect {
   supportsCTEinCoorelatedSubQueries = true;
   supportsSafeCast = true;
   dontUnionIndex = false;
-  supportsQualify = false;
+  supportsQualify = true;
   supportsNesting = true;
   supportsNestedProjectionLimit = true;
   hasLateralColumnAliasInSelect = true;

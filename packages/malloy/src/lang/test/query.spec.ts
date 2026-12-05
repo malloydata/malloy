@@ -1458,6 +1458,29 @@ describe('query:', () => {
         }`
       ).toTranslate();
     });
+    test('qualify in a grouped query reads only its output', () => {
+      expect('run:a->{ group_by: astr; qualify: ai > 3 }').toLog(
+        errorMessage(
+          '`qualify:` in a query with `group_by:` or `aggregate:` can read only output fields, aggregates and calculations; add the field to `group_by:`'
+        )
+      );
+    });
+    test('qualify in a select reads no aggregate', () => {
+      expect('run:a->{ select: astr; qualify: all(count()) > 3 }').toLog(
+        errorMessage(
+          'Aggregate expressions are not allowed in `qualify:` in a `select:`'
+        )
+      );
+    });
+    test('qualify is not supported in a nested select', () => {
+      expect(
+        'run:a->{ group_by: astr; nest: n is { select: ai; qualify: ai > 3 } }'
+      ).toLog(
+        errorMessage(
+          "'qualify:' is not supported in a nested 'select:'; use 'where:', or 'group_by:' in the nest"
+        )
+      );
+    });
     test('qualify in select', () => {
       expect(
         'run:a->{ select: astr, ai; calculate: m is max_window(ai); qualify: ai = m }'

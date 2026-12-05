@@ -253,10 +253,10 @@ function expandedPipeline(
  * What the stage needs to compute its own aggregates, over the elements, is
  * not a need of the row's query, so no entry keeps a distinct-key
  * requirement or a window function; left in, they would unnest the array.
- * A later stage reads the stage before it, not the array. A `having:` or
- * `calculate:` names the stage's own output, which is not a read of the
- * elements; those entries are dropped here rather than left to resolve to
- * nothing.
+ * A later stage reads the stage before it, not the array. A `having:`,
+ * `calculate:` or `qualify:` names the stage's own output, which is not a read
+ * of the elements; those entries are dropped here rather than left to resolve
+ * to nothing.
  */
 function readsThroughArray(
   arrayPath: string[],
