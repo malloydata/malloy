@@ -2855,7 +2855,10 @@ export class QueryQuery extends QueryField {
       if (this.parent.dialect.supportUnnestArrayAgg) {
         ret = `(${sql})`;
       } else {
-        outputPipelinedSQL.push({sqlFieldName, pipelineSQL: `(${sql})`});
+        outputPipelinedSQL.push({
+          sqlFieldName,
+          pipelineSQL: `(${sql})`,
+        });
       }
     }
 
