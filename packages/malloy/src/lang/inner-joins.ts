@@ -77,14 +77,11 @@ function findRequiredJoins(
     }
   };
 
-  // `where:`, `having:` and `qualify:` share one filter list. The compiler
-  // writes a scalar `where:` or `having:` in WHERE, and anything else later,
-  // so those scalar ones are the ones which keep rows from the joins. A
-  // `having:` naming an output column reads it as an `outputField`, which
-  // proves nothing here.
+  // Only a `where:` keeps rows from the joins. A `having:` or `qualify:`
+  // reads the grouped rows: its output fields prove nothing here.
   const walker = new NullWalker(lookup);
   for (const f of filters) {
-    if (f.clause !== 'qualify' && expressionIsScalar(f.expressionType)) {
+    if (f.clause === 'where') {
       add(walker.rejects(f.e, []));
     }
   }

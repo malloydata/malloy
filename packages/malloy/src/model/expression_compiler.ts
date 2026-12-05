@@ -616,7 +616,7 @@ function generateAnalyticFragment(
           continue;
         }
       }
-      if (resultStruct.firstSegment.type === 'reduce') {
+      if (resultStruct.firstSegment.type === 'reduce' || state.laterStage) {
         const orderSQL = windowFieldSQL(state, orderingField.fif, false);
         // const orderSQL = this.generateDimFragment(resultSet, context, arg, state)
         obSQL.push(` ${orderSQL} ${ordering.dir || 'ASC'}`);

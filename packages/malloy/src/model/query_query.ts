@@ -61,7 +61,6 @@ import {
   fieldUsageFrom,
   exprHasE,
   exprHasKids,
-  QUALIFY_IN_NESTED_SELECT,
 } from './malloy_types';
 import {
   AndChain,
@@ -213,23 +212,24 @@ interface DroppedRows {
   column: string;
 }
 
-/** Compiles an expression for the stage after the `having:` drops */
-type LaterStageCompiler = (
-  resultSet: FieldInstanceResult,
-  context: QueryStruct,
-  e: Expr
-) => string;
+/** Compiles expressions for the stages after stage 0, over its columns */
+interface LaterStageCompiler {
+  /** A window, in the stage after the `having:` drops */
+  window(resultSet: FieldInstanceResult, context: QueryStruct, e: Expr): string;
+  /** A `qualify:` condition, in the stage after the windows */
+  condition(resultSet: FieldInstanceResult, e: Expr): string;
+}
 
 /**
  * What stage 0 leaves for the stages after it (see planResult): its QUALIFY
- * conditions, the results whose rows it marks to drop, and the columns
- * computed after the `having:` drops.
+ * conditions, the results whose rows it marks to drop, the windows computed
+ * after the `having:` drops, and the `qualify:` conditions after them.
  */
 interface AfterStage0 {
   qualify: AndChain;
   havingDrops: FieldInstanceResult[];
-  laterColumns: StageOutputColumn[];
-  qualifyDrops: FieldInstanceResult[];
+  windows: StageOutputColumn[];
+  qualifies: {result: FieldInstanceResult; condition: string}[];
   later: LaterStageCompiler;
 }
 
@@ -350,13 +350,19 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
 }
 
 /**
- * How the compiler applies a condition. A `having:` on a dimension of the
- * result keeps or drops the result's rows before grouping, as a `where:`
- * does.
+ * How the compiler applies a condition. A `having:` with no aggregate reads
+ * only output dimensions (the translator refuses a source field there), so
+ * it keeps or drops result rows before grouping, as a `where:` does.
  */
 type FilterUse = 'where' | 'dimensionHaving' | 'having' | 'qualify';
 
 function filterUse(cond: FilterCondition): FilterUse {
+  // IR written before conditions carried their clause
+  if (cond.clause === undefined) {
+    throw new Error(
+      'This model was compiled by an older version of Malloy; compile it again'
+    );
+  }
   return cond.clause === 'having' && expressionIsScalar(cond.expressionType)
     ? 'dimensionHaving'
     : cond.clause;
@@ -365,6 +371,20 @@ function filterUse(cond: FilterCondition): FilterUse {
 /** Does this condition read a window: its own, or a `calculate:` field? */
 function readsWindow(cond: FilterCondition): boolean {
   return expressionIsAnalytic(cond.expressionType);
+}
+
+/** Does this condition read a `calculate:` field? */
+function readsCalculation(
+  resultSet: FieldInstanceResult,
+  cond: FilterCondition
+): boolean {
+  for (const e of exprWalk(cond.e)) {
+    if (e.node === 'outputField') {
+      const fi = resultSet.allFields.get(e.name);
+      if (fi instanceof FieldInstanceField && fieldIsAnalytic(fi)) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -378,14 +398,16 @@ function readsWindow(cond: FilterCondition): boolean {
  *   it is QUALIFY if the dialect has one and the result has no window to
  *   see the rows. Otherwise it is the `__delete__N` column, whose rows are
  *   dropped after stage 0 (`drop`).
- * - The windows are computed in stage 0 unless `having:` drops rows after
- *   it; then they are computed in a stage after the drop
+ * - The `calculate:` windows are computed in stage 0 unless `having:` drops
+ *   rows after it; then they are computed in a stage after the drop
  *   (`windowsAfterHaving`).
- * - `qualify:` is QUALIFY in stage 0 when the windows are there, the result
- *   has no nests in it, the dialect has QUALIFY, and the condition has a
+ * - `qualify:` is QUALIFY in stage 0 when no rows are dropped after it, the
+ *   result has no nests in it, the dialect has QUALIFY, the condition has a
  *   window in SQL (`all()` and `exclude()` are windows there), since some
- *   dialects refuse a QUALIFY with none. Otherwise it is the `__qualify__N`
- *   column, computed with the windows, whose rows are dropped after them.
+ *   dialects refuse a QUALIFY with none, and it reads no `calculate:` field.
+ *   Otherwise it is the `__qualify__N` column of a stage after the windows,
+ *   which reads every result field by its column, so a condition sees the
+ *   value the result has; its rows are dropped after that stage.
  */
 interface ResultPlan {
   having?: 'HAVING' | 'QUALIFY' | 'drop';
@@ -398,8 +420,8 @@ function planResult(resultSet: FieldInstanceResult, dialect: Dialect) {
   const havings = filters.filter(c => filterUse(c) === 'having');
   const qualifies = filters.filter(c => filterUse(c) === 'qualify');
   const hasNests = resultSet.childGroups.length > 1;
-  const hasWindows =
-    resultSet.fields(fieldIsAnalytic).length > 0 || qualifies.some(readsWindow);
+  const hasCalculations = resultSet.fields(fieldIsAnalytic).length > 0;
+  const hasWindows = hasCalculations || qualifies.some(readsWindow);
   const plan: ResultPlan = {windowsAfterHaving: false};
   if (havings.length > 0) {
     const readsUngrouped = havings.some(c =>
@@ -411,17 +433,18 @@ function planResult(resultSet: FieldInstanceResult, dialect: Dialect) {
       plan.having = 'QUALIFY';
     } else {
       plan.having = 'drop';
-      plan.windowsAfterHaving = hasWindows;
+      plan.windowsAfterHaving = hasCalculations;
     }
   }
   if (qualifies.length > 0) {
     const qualifyIsClause =
-      !plan.windowsAfterHaving &&
+      plan.having !== 'drop' &&
       !hasNests &&
       dialect.supportsQualify &&
       qualifies.some(
         c => readsWindow(c) || expressionIsUngroupedAggregate(c.expressionType)
-      );
+      ) &&
+      !qualifies.some(c => readsCalculation(resultSet, c));
     plan.qualify = qualifyIsClause ? 'QUALIFY' : 'drop';
   }
   return plan;
@@ -1878,10 +1901,10 @@ export class QueryQuery extends QueryField {
 
   /**
    * A `qualify:` which is not a QUALIFY clause. The query (its columns, and
-   * `from`, which is FROM through HAVING) computes `__qualify__` beside its
-   * columns, and the stage after it drops the rows where that is 1, then
-   * orders and limits. Each array's row number which orders a `select:`
-   * rides along as a column.
+   * `from`, which is FROM through HAVING) is a stage; the stage after it
+   * computes `__qualify__` over its columns (see planResult), and the last
+   * drops the rows where that is 1, then orders and limits. Each array's
+   * row number which orders a `select:` rides along as a column.
    */
   private generateSQLQualifyDrop(
     stageWriter: StageWriter,
@@ -1890,25 +1913,32 @@ export class QueryQuery extends QueryField {
     limit: number | undefined
   ): string {
     const dialect = this.parent.dialect;
-    const qualify = this.generateSQLFilters(this.rootResult, 'qualify');
-    const extraColumns = [
-      aliasedColumn(
-        `CASE WHEN ${qualify.sql()} THEN 0 ELSE 1 END`,
-        '__qualify__',
-        {isDimension: false}
-      ),
-      ...this.arrayOrderColumns().map(([rowId, name]) =>
+    const queryColumns = [...columns];
+    const later = this.laterStageCompiler(queryColumns, fi =>
+      dialect.sqlQuoteIdentifier(fieldOutputName(fi))
+    );
+    const conditions = new AndChain();
+    for (const cond of this.rootResult.firstSegment.filterList ?? []) {
+      if (filterUse(cond) === 'qualify') {
+        conditions.add(later.condition(this.rootResult, cond.e));
+      }
+    }
+    for (const [rowId, name] of this.arrayOrderColumns()) {
+      queryColumns.push(
         aliasedColumn(rowId, dialect.sqlQuoteIdentifier(name), {
           isDimension: false,
         })
-      ),
-    ];
+      );
+    }
     const query =
       'SELECT\n' +
-      indent([...columns, ...extraColumns].map(c => ` ${c.sql}`).join(',\n')) +
+      indent(queryColumns.map(c => ` ${c.sql}`).join(',\n')) +
       '\n' +
       from;
-    const stageName = stageWriter.addStage(query);
+    let stageName = stageWriter.addStage(query);
+    stageName = stageWriter.addStage(
+      `SELECT\n  *,\n  CASE WHEN ${conditions.sql()} THEN 0 ELSE 1 END as __qualify__\nFROM ${stageName}\n`
+    );
     return stageWriter.addStage(
       `SELECT\n${indent(columns.map(c => ` ${c.name}`).join(',\n'))}\nFROM ${stageName}\nWHERE __qualify__ = 0\n` +
         dialect.sqlOrderByLimit(
@@ -2140,9 +2170,9 @@ export class QueryQuery extends QueryField {
                 'Internal Error: a calculation with no expression'
               );
             }
-            after.laterColumns.push(
+            after.windows.push(
               aliasedColumn(
-                after.later(resultSet, fi.f.parent, fi.f.fieldDef.e),
+                after.later.window(resultSet, fi.f.parent, fi.f.fieldDef.e),
                 outputName,
                 {isDimension: false}
               )
@@ -2239,51 +2269,47 @@ export class QueryQuery extends QueryField {
         )
       );
     }
-    const qualify = this.generateSQLFilters(resultSet, 'qualify');
     if (plan.qualify === 'QUALIFY') {
-      after.qualify.add(inGroupSet(qualify));
+      after.qualify.add(
+        inGroupSet(this.generateSQLFilters(resultSet, 'qualify'))
+      );
     } else if (plan.qualify === 'drop') {
-      after.qualifyDrops.push(resultSet);
-      const column = `__qualify__${resultSet.groupSet}`;
-      if (plan.windowsAfterHaving) {
-        const conditions = new AndChain();
-        for (const cond of resultSet.firstSegment.filterList ?? []) {
-          if (filterUse(cond) === 'qualify') {
-            conditions.add(after.later(resultSet, this.parent, cond.e));
-          }
+      const conditions = new AndChain();
+      for (const cond of resultSet.firstSegment.filterList ?? []) {
+        if (filterUse(cond) === 'qualify') {
+          conditions.add(after.later.condition(resultSet, cond.e));
         }
-        after.laterColumns.push(
-          aliasedColumn(dropUnless(resultSet, conditions.sql()), column, {
-            isDimension: false,
-          })
-        );
-      } else {
-        output.columns.push(
-          aliasedColumn(dropUnless(resultSet, qualify.sql()), column, {
-            isDimension: false,
-          })
-        );
       }
+      after.qualifies.push({result: resultSet, condition: conditions.sql()});
     }
   }
 
   /**
-   * Compiles an expression for the stage after the `having:` drops, which
-   * reads stage 0's columns: a result field by its column, and each data
-   * leaf (isDataLeaf) from a `__lifted_N` column this adds to stage 0. A
-   * boolean leaf is a column like any other value: the dialects which reach
-   * this stage, which have nests or `all()`, all have boolean values.
+   * Compiles expressions for the stages after stage 0, which read its
+   * columns: a result field by `column`, and each data leaf (isDataLeaf)
+   * from a `__lifted_N` column this adds to `stage0Columns`, NULL on other
+   * group sets as every column of a result is. A window reads a `calculate:`
+   * field it names by computing it again, as stage 0 does; a `qualify:`
+   * condition, a stage later, reads it by its column. A boolean leaf is a
+   * column like any other value: the dialects which reach these stages all
+   * have boolean values.
    */
   private laterStageCompiler(
-    stage0Columns: StageOutputColumn[]
+    stage0Columns: StageOutputColumn[],
+    column: (fi: FieldInstanceField, forPartition: boolean) => string
   ): LaterStageCompiler {
     const dialect = this.parent.dialect;
+    const root = this.rootResult;
     const lifted = new Map<string, string>();
-    const compile: LaterStageCompiler = (resultSet, context, e) => {
+    const compile = (
+      resultSet: FieldInstanceResult,
+      context: QueryStruct,
+      e: Expr,
+      state: GenerateState
+    ): string => {
       const lift = (leaf: Expr): Expr => {
-        // NULL on other group sets, as every column of a result is
         const value = caseGroup(
-          [resultSet.groupSet],
+          root.emitsGroupSet ? [resultSet.groupSet] : [],
           exprToSQL(resultSet, context, leaf)
         );
         let name = lifted.get(value);
@@ -2296,21 +2322,25 @@ export class QueryQuery extends QueryField {
       };
       return exprToSQL(resultSet, context, liftDataLeaves(e, lift), state);
     };
-    const state = new GenerateState().withLaterStage({
-      column: (fi, forPartition) =>
-        dialect.sqlQuoteIdentifier(
-          `${fieldOutputName(fi)}__${fi.parent.groupSet}${
-            forPartition && fi.partitionSQL ? '_string' : ''
-          }`
-        ),
+    const windowState: GenerateState = new GenerateState().withLaterStage({
+      column,
       calculation: fi => {
         if (!hasExpression(fi.f.fieldDef)) {
           throw new Error('Internal Error: a calculation with no expression');
         }
-        return compile(fi.parent, fi.f.parent, fi.f.fieldDef.e);
+        return compile(fi.parent, fi.f.parent, fi.f.fieldDef.e, windowState);
       },
     });
-    return compile;
+    const conditionState = new GenerateState().withLaterStage({
+      column,
+      calculation: fi => column(fi, false),
+    });
+    return {
+      window: (resultSet, context, e) =>
+        compile(resultSet, context, e, windowState),
+      condition: (resultSet, e) =>
+        compile(resultSet, this.parent, e, conditionState),
+    };
   }
 
   generateSQLWhereChildren(resultStruct: FieldInstanceResult): AndChain {
@@ -2378,9 +2408,9 @@ export class QueryQuery extends QueryField {
 
   /**
    * The stages after stage 0, in the order the query model applies them:
-   * drop the rows `having:` rejects, compute what comes after that (the
-   * windows of a result whose `having:` dropped rows, and its `qualify:`),
-   * drop the rows `qualify:` rejects, then apply `limit:`.
+   * drop the rows `having:` rejects, compute the windows which come after
+   * that, compute the `qualify:` conditions which are not QUALIFY, drop the
+   * rows they reject, then apply `limit:`.
    */
   generateSQLHavingCalculateQualifyLimit(
     stageWriter: StageWriter,
@@ -2392,39 +2422,37 @@ export class QueryQuery extends QueryField {
       (_result: FieldInstanceResult) => true
     );
     const partitions = this.resultPartitions(results);
-    const drops = (chosen: FieldInstanceResult[], prefix: string) =>
-      chosen.map(result => ({result, column: `${prefix}${result.groupSet}`}));
-    const havingDrops = drops(after.havingDrops, '__delete__');
-    const qualifyDrops = drops(after.qualifyDrops, '__qualify__');
-    if (after.laterColumns.length === 0) {
-      lastStageName = this.dropRows(
-        stageWriter,
-        lastStageName,
-        [...havingDrops, ...qualifyDrops],
-        partitions,
-        '__dropped__'
-      );
-    } else {
-      lastStageName = this.dropRows(
-        stageWriter,
-        lastStageName,
-        havingDrops,
-        partitions,
-        '__having_dropped__'
-      );
-      lastStageName = stageWriter.addStage(
-        `SELECT\n  *,\n  ${after.laterColumns
-          .map(c => c.sql)
-          .join(',\n  ')}\nFROM ${lastStageName}\n`
-      );
-      lastStageName = this.dropRows(
-        stageWriter,
-        lastStageName,
-        qualifyDrops,
-        partitions,
-        '__qualify_dropped__'
-      );
-    }
+    const addColumns = (columns: string[]) => {
+      if (columns.length > 0) {
+        lastStageName = stageWriter.addStage(
+          `SELECT\n  *,\n  ${columns.join(',\n  ')}\nFROM ${lastStageName}\n`
+        );
+      }
+    };
+    lastStageName = this.dropRows(
+      stageWriter,
+      lastStageName,
+      after.havingDrops.map(result => ({
+        result,
+        column: `__delete__${result.groupSet}`,
+      })),
+      partitions,
+      '__having_dropped__'
+    );
+    addColumns(after.windows.map(c => c.sql));
+    const qualifyDrops = after.qualifies.map(({result, condition}) => ({
+      result,
+      column: `__qualify__${result.groupSet}`,
+      sql: dropUnless(result, condition),
+    }));
+    addColumns(qualifyDrops.map(q => `${q.sql} as ${q.column}`));
+    lastStageName = this.dropRows(
+      stageWriter,
+      lastStageName,
+      qualifyDrops,
+      partitions,
+      '__qualify_dropped__'
+    );
     return this.generateSQLLimits(
       stageWriter,
       lastStageName,
@@ -2588,12 +2616,19 @@ export class QueryQuery extends QueryField {
       groupsAggregated: [],
       outputPipelinedSQL: [],
     };
+    const dialect = this.parent.dialect;
     const after: AfterStage0 = {
       qualify: new AndChain(),
       havingDrops: [],
-      laterColumns: [],
-      qualifyDrops: [],
-      later: this.laterStageCompiler(f.columns),
+      windows: [],
+      qualifies: [],
+      later: this.laterStageCompiler(f.columns, (fi, forPartition) =>
+        dialect.sqlQuoteIdentifier(
+          `${fieldOutputName(fi)}__${fi.parent.groupSet}${
+            forPartition && fi.partitionSQL ? '_string' : ''
+          }`
+        )
+      ),
     };
     this.generateStage0Fields(this.rootResult, f, after, stageWriter);
 
@@ -3068,9 +3103,10 @@ export class QueryQuery extends QueryField {
       let filterSQL: string | undefined;
       if (strategy.kind === 'project') {
         const filters = resultStruct.firstSegment.filterList ?? [];
+        // A view nested here; the translator refuses one written in the nest
         if (filters.some(c => c.clause === 'qualify')) {
           throw new MalloyCompileError(
-            QUALIFY_IN_NESTED_SELECT,
+            '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest',
             'compiler-qualify-in-nested-select',
             resultStruct.turtleDef.location
           );

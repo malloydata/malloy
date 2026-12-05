@@ -94,6 +94,28 @@ describe('qualify:', () => {
     }
   );
 
+  // `elevation` is also a column of the source
+  it('reads a calculate: field, not a source column of its name', async () => {
+    const expected = await rowsOf(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count()
+      calculate: elevation is rank()
+      order_by: c desc, state
+    } -> {
+      where: elevation <= 3
+      select: state, c, elevation
+      order_by: c desc, state
+    }`);
+    expect(expected.length).toBe(3);
+    await expect(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count()
+      calculate: elevation is rank()
+      qualify: elevation <= 3
+      order_by: c desc, state
+    }`).toEqualResult(emptyModel, expected);
+  });
+
   it('leaves calculate: reading every row', async () => {
     const expected = await rowsOf(`run: ${source} -> {
       group_by: state
@@ -167,6 +189,14 @@ describe('having: reading all()', () => {
       having: count() / all(count()) > 0.03 and count() < 1000
       order_by: c desc
     }`).toEqualResult(emptyModel, expected);
+  });
+
+  // `county` is also a column of the source, which is never 'CA'
+  it('reads an output field, not a source column of its name', async () => {
+    await expect(`run: ${source} -> {
+      group_by: county is state
+      having: county = 'CA'
+    }`).toEqualResult(emptyModel, [{county: 'CA'}]);
   });
 
   it('leaves calculate: reading only the rows it keeps', async () => {

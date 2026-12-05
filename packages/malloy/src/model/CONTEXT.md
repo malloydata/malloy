@@ -433,9 +433,9 @@ takes two rules:
 
 - **A filter reaches them.** A nest's `where:` filters its own group sets
   (`childGroups`) and the compute-only group sets of the nest and of every nest in it
-  (`generateSQLWhereChildren`, `ungroupedGroupSets`). A `having:` on a dimension is a
-  scalar too, but reads output fields (`outputField`) and keeps or drops result rows:
-  it filters `childGroups` only, in a nest and at the top level
+  (`generateSQLWhereChildren`, `ungroupedGroupSets`). A `having:` with no aggregate is
+  a scalar too, but reads only output fields (`outputField`) and keeps or drops
+  result rows: it filters `childGroups` only, in a nest and at the top level
   (`generateSQLWhereTurtled`), so it changes no ungrouped aggregate. `filterUse`
   tells the two apart.
 - **A dimension is gated by the group sets that keep it.** A dimension is `CASE WHEN
@@ -449,7 +449,8 @@ takes two rules:
 **The query model: `where:`, `group_by:`, `having:`, `calculate:`, `qualify:`.**
 Rows flow through those steps in that order. Each `FilterCondition` says which
 clause it was written in (`clause`); code which copies or reads a query's filters
-(drill, `to_stable`, inner joins) reads that, not the expression type. A `having:`
+(drill, `to_stable`, inner joins) reads that, not the expression type. The compiler
+throws on a condition with no `clause`, from IR written before it existed. A `having:`
 may read `all()` and `exclude()`, which are windows in SQL but aggregates to the
 person writing the query; inside them, a name in the result reads its field's
 aggregate over the wider group. Every window of a result, in a `calculate:` or
@@ -457,7 +458,9 @@ written in its `qualify:`, sees only the rows `having:` keeps, and `qualify:` ke
 or drops rows after them, in a top-level `select:` too. The translator refuses a
 calculation in `having:`, a dimension of the result inside `all()`/`exclude()`, a
 `qualify:` in a nested `select:` (the compiler refuses a view nested as one), an
-aggregate in a `select:`'s `qualify:`, and an input field in a grouped query's.
+aggregate in a `select:`'s `qualify:`, and, as SQL does, a source field outside an
+aggregate in a grouped query's `having:` or `qualify:`. A name there reads the
+output first, so `group_by: astr` makes `astr` an output field.
 
 The SQL keeps that order with a fixed plan for each result: stage 0 groups (and
 computes `all()`/`exclude()`), then `having:` drops rows, then the windows are
@@ -472,20 +475,24 @@ into stage 0 when it can (`planResult`):
 - **The windows** stay in stage 0 unless `having:` drops rows after it. Then they
   are computed in a stage after the drop (`laterStageCompiler`), which reads stage
   0's columns: a result field by its column (`GenerateState.laterStage`), and each
-  *data leaf* (a field, an aggregate, `all()` or `exclude()`, `isDataLeaf`) from a
-  `__lifted_N` column stage 0 adds. Everything else in the expression is computed in
-  the later stage.
-- **`qualify:`** is `QUALIFY` when the windows stayed in stage 0, the result has no
-  nests, the dialect has `supportsQualify`, and the condition has a window in its
-  SQL, since some dialects refuse a `QUALIFY` with none. Otherwise it is the
-  `__qualify__N` column, computed with the windows, whose rows are dropped before a
-  `limit:` counts them.
+  *data leaf* (`isDataLeaf`: a field, composite field or source reference, an
+  aggregate, filtered or not, an aggregate function call, `all()` or `exclude()`)
+  from a `__lifted_N` column stage 0 adds, NULL on other group sets as every column
+  of a result is. Everything else in the expression is computed in the later stage.
+- **`qualify:`** is `QUALIFY` when `having:` drops no rows after stage 0, the result
+  has no nests, the dialect has `supportsQualify`, the condition has a window in its SQL,
+  since some dialects refuse a `QUALIFY` with none, and it reads no `calculate:`
+  field. Otherwise it is the `__qualify__N` column of a stage after the windows,
+  compiled as they are but reading a `calculate:` field by its column; its rows are
+  dropped before a `limit:` counts them. A `calculate:` field is never read by its
+  alias in `QUALIFY`: DuckDB, for one, reads a source column of the same name first.
 
 `generateSQLHavingCalculateQualifyLimit` writes the stages after stage 0. A query on
 the single-scan path (`generateSimpleSQL`) has no group sets, so its `having:` is
 always `HAVING` and its windows are inline; a `qualify:` which is not `QUALIFY` is a
-`__qualify__` column, dropped by one more stage which then orders and limits by name
-(`generateSQLQualifyDrop`); each array's row number which orders a `select:` rides
+`__qualify__` column of the stage after the query, over its columns, and the stage
+after that drops rows, then orders and limits by name (`generateSQLQualifyDrop`);
+each array's row number which orders a `select:` rides
 along as a column (`arrayOrderColumns`). A window in a root `qualify:` keeps a query
 off that path where a `calculate:` would (`canUseSingleGroupSetSQL`). A `QUALIFY` on
 a `SELECT` with no `WHERE`, `GROUP BY` or `HAVING` gets `WHERE TRUE` before it, which

@@ -6,9 +6,11 @@
 import type * as Malloy from '@malloydata/malloy-interfaces';
 import type {
   EvalSpace,
+  Expr,
   FilterClause,
   FilterCondition,
 } from '../../../model/malloy_types';
+import {exprKids} from '../../../model/utils';
 import {
   expressionInvolvesAggregate,
   expressionIsAggregate,
@@ -181,11 +183,23 @@ export class FilterElement extends MalloyElement {
   }
 }
 
-/**
- * `where:` filters rows before they are grouped, `having:` filters grouped
- * rows before window functions run, and `qualify:` filters after them.
- */
-export type {FilterClause};
+/** A source field this condition reads outside any aggregate */
+function bareSourceField(e: Expr): string | undefined {
+  if (e.node === 'field') return e.path.join('.');
+  const isAggregate =
+    e.node === 'aggregate' ||
+    e.node === 'filteredExpr' ||
+    e.node === 'all' ||
+    e.node === 'exclude' ||
+    (e.node === 'function_call' &&
+      expressionIsAggregate(e.overload.returnType.expressionType));
+  if (isAggregate) return undefined;
+  for (const kid of exprKids(e)) {
+    const field = bareSourceField(kid);
+    if (field !== undefined) return field;
+  }
+  return undefined;
+}
 
 export class Filter
   extends ListOf<FilterElement>
@@ -251,13 +265,25 @@ export class Filter
         );
         return;
       }
-      if (queryType === 'grouping' && evalSpace === 'input') {
-        filter.logError(
-          'input-in-grouped-qualify',
-          '`qualify:` in a query with `group_by:` or `aggregate:` can read only output fields, aggregates and calculations; add the field to `group_by:`'
-        );
-        return;
-      }
+    }
+    // As in SQL, a condition on the grouped rows can't read a source field
+    // outside an aggregate, which has many values in one row
+    if (
+      (this.clause === 'having' || this.clause === 'qualify') &&
+      queryType === 'grouping' &&
+      evalSpace === 'input'
+    ) {
+      const reads =
+        this.clause === 'having'
+          ? 'output fields and aggregates'
+          : 'output fields, aggregates and calculations';
+      const field = bareSourceField(fExpr.e);
+      const notInOutput = field ? `; '${field}' is not in the output` : '';
+      filter.logError(
+        'source-field-in-grouped-filter',
+        `\`${this.clause}:\` can read only ${reads}${notInOutput}. Use \`where:\` to filter source rows, or add the field to \`group_by:\``
+      );
+      return;
     }
     return fExpr;
   }

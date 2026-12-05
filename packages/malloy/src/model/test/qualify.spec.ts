@@ -43,11 +43,42 @@ describe('qualify:', () => {
       '_db_',
       `group_by: astr
       aggregate: c is count()
-      calculate: r is rank()
-      qualify: r <= 3`
+      qualify: rank() <= 3`
     );
     expect(sql).not.toMatch(/WITH/);
     expect(qualifyClause(sql)).toMatch(/RANK\(\) OVER/);
+  });
+
+  // In QUALIFY, some dialects read a name as a source column before an alias
+  test('which reads a calculate: field reads its column, in the next CTE', () => {
+    const sql = sqlFor(
+      '_db_',
+      `group_by: astr
+      aggregate: c is count()
+      calculate: r is rank()
+      qualify: r <= 3`
+    );
+    expect(sql).not.toMatch(/QUALIFY/);
+    expect(sql).toMatch(
+      /CASE WHEN \("r"\)<=3 THEN 0 ELSE 1 END as __qualify__/
+    );
+    expect(sql).toMatch(/WHERE __qualify__ = 0/);
+  });
+
+  test('with a nest, reads a calculate: field and computes its own window, after the windows', () => {
+    const sql = sqlFor(
+      '_db_',
+      `group_by: astr
+      aggregate: c is count()
+      calculate: r is rank()
+      qualify: r <= 3 and rank() { order_by: c } < 5
+      nest: n is { group_by: ai }`
+    );
+    expect(sql).toMatch(/\("r__0"\)<=3/);
+    expect(sql).toMatch(
+      /RANK\(\) OVER\(PARTITION BY group_set ORDER BY \("c__0"\)/
+    );
+    expect(sql).toMatch(/__qualify_dropped__0 > 0/);
   });
 
   test('is applied in a later CTE on Presto, which has no QUALIFY', () => {
@@ -71,8 +102,7 @@ describe('qualify:', () => {
     const sql = sqlFor(
       '_bq_',
       `select: astr, ai
-      calculate: m is max_window(ai)
-      qualify: ai = m`
+      qualify: ai = max_window(ai)`
     );
     expect(sql).not.toMatch(/WITH/);
     expect(sql).toMatch(/WHERE TRUE\s+QUALIFY/);
@@ -86,7 +116,7 @@ describe('qualify:', () => {
       qualify: ai = m`
     );
     expect(sql).not.toMatch(/QUALIFY/);
-    expect(sql).toMatch(/OVER\([^)]*\)\) THEN 0 ELSE 1 END as "?__qualify__/);
+    expect(sql).toMatch(/\("ai"\)=\("m"\) THEN 0 ELSE 1 END as __qualify__/);
     expect(sql).toMatch(/WHERE __qualify__ = 0/);
   });
 
@@ -153,6 +183,20 @@ describe('having: reading all()', () => {
       expect(sql.search(/as __qualify__1/)).toBeGreaterThan(dropped);
       expect(sql).toMatch(/__qualify__1 = 1/);
     });
+  });
+
+  test('computes a window written in qualify: after the rows are dropped', () => {
+    const sql = sqlFor(
+      '_db_',
+      `group_by: astr
+      aggregate: c is count()
+      having: count() / all(count()) < 0.03
+      qualify: rank() <= 3`
+    );
+    expect(sql).not.toMatch(/QUALIFY/);
+    const dropped = sql.search(/__delete__\d+ = 1/);
+    expect(dropped).toBeGreaterThan(0);
+    expect(sql.search(/RANK\(\) OVER/)).toBeGreaterThan(dropped);
   });
 
   test('reads an output field in a window from its column', () => {

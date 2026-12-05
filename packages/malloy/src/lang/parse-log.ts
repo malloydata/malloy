@@ -244,7 +244,7 @@ type MessageParameterTypes = {
   'non-boolean-filter': string;
   'analytic-in-having': string;
   'aggregate-in-select-qualify': string;
-  'input-in-grouped-qualify': string;
+  'source-field-in-grouped-filter': string;
   'qualify-in-nested-select': string;
   'analytic-in-where': string;
   'aggregate-in-where': string;

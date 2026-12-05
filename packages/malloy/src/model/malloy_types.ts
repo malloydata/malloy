@@ -168,10 +168,6 @@ export interface OutputFieldNode extends ExprLeaf {
  */
 export type FilterClause = 'where' | 'having' | 'qualify';
 
-/** The error for a `qualify:` in a nested `select:`, from the translator or the compiler */
-export const QUALIFY_IN_NESTED_SELECT =
-  '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest';
-
 export interface FilterCondition extends ExprE {
   node: 'filterCondition';
   clause: FilterClause;

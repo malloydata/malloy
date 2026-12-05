@@ -1470,9 +1470,37 @@ describe('query:', () => {
     test('qualify in a grouped query reads only its output', () => {
       expect('run:a->{ group_by: astr; qualify: ai > 3 }').toLog(
         errorMessage(
-          '`qualify:` in a query with `group_by:` or `aggregate:` can read only output fields, aggregates and calculations; add the field to `group_by:`'
+          "`qualify:` can read only output fields, aggregates and calculations; 'ai' is not in the output. Use `where:` to filter source rows, or add the field to `group_by:`"
         )
       );
+    });
+    test('having reads no source field outside an aggregate', () => {
+      expect('run:a->{ group_by: astr; having: ai > 3 }').toLog(
+        errorMessage(
+          "`having:` can read only output fields and aggregates; 'ai' is not in the output. Use `where:` to filter source rows, or add the field to `group_by:`"
+        )
+      );
+      expect('run:a->{ group_by: astr; having: count() > 3 and ai > 3 }').toLog(
+        errorMessage(/^`having:` can read only .* 'ai' is not in the output/)
+      );
+      // A renamed dimension is in the output by its new name
+      expect('run:a->{ group_by: s is astr; having: astr = "x" }').toLog(
+        errorMessage(/'astr' is not in the output/)
+      );
+    });
+    test('having reads an output dimension by its name', () => {
+      expect('run:a->{ group_by: astr; having: astr = "x" }').toTranslate();
+      expect(
+        'run:a->{ group_by: ai is length(astr); having: ai > 3 }'
+      ).toTranslate();
+    });
+    test('having reads source fields inside an aggregate', () => {
+      expect(
+        `run:a->{
+          group_by: astr
+          having: sum(ai) > 3, count() { where: ai > 3 } > 1, astr = 'x'
+        }`
+      ).toTranslate();
     });
     test('qualify in a select reads no aggregate', () => {
       expect('run:a->{ select: astr; qualify: all(count()) > 3 }').toLog(
