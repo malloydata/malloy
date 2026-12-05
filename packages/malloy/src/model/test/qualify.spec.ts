@@ -145,7 +145,7 @@ describe('having: reading all()', () => {
       expect(dropped).toBeGreaterThan(0);
       expect(sql.search(/RANK\(\) OVER/)).toBeGreaterThan(dropped);
       // An aggregate in a window is a column of stage 0
-      expect(sql).toMatch(/COUNT\(1\)\s+END as "__lifted_0"/);
+      expect(sql).toMatch(/COUNT\(1\)(\s+END)+ as "__lifted_0"/);
       expect(sql).toMatch(/LAG\(\(?"__lifted_0"/);
     });
 

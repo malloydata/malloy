@@ -2281,7 +2281,11 @@ export class QueryQuery extends QueryField {
     const lifted = new Map<string, string>();
     const compile: LaterStageCompiler = (resultSet, context, e) => {
       const lift = (leaf: Expr): Expr => {
-        const value = exprToSQL(resultSet, context, leaf);
+        // NULL on other group sets, as every column of a result is
+        const value = caseGroup(
+          [resultSet.groupSet],
+          exprToSQL(resultSet, context, leaf)
+        );
         let name = lifted.get(value);
         if (name === undefined) {
           name = dialect.sqlQuoteIdentifier(`__lifted_${lifted.size}`);
