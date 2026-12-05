@@ -30,7 +30,6 @@ import {
   mkRefSummary,
 } from '../../../model/malloy_types';
 import {isNotUndefined} from '../../utils';
-import {filterKind} from '../../../model/filter_kind';
 import {ExprCompare} from '../expressions/expr-compare';
 import {PermissiveSpace} from '../field-space/permissive-space';
 import {ViewField} from '../field-space/view-field';
@@ -194,7 +193,7 @@ export class Drill extends Filter implements QueryPropertyInterface {
         const wheres = segment.filterList ?? [];
         for (const filter of wheres) {
           // The drilled row already passed the view's having: and qualify:
-          if (filterKind(filter) !== 'where') continue;
+          if (filter.clause !== 'where') continue;
           if (collectedWheres === undefined) {
             collectedWheres = filter.e;
             collectedWhereFieldUsage = fieldUsageFrom(filter.refSummary);
@@ -374,6 +373,7 @@ export class Drill extends Filter implements QueryPropertyInterface {
 
     const exprCond: FilterCondition = {
       node: 'filterCondition',
+      clause: 'where',
       code: filter.exprSrc,
       isSourceFilter: false,
       e:

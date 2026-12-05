@@ -9,7 +9,7 @@ import type {
   ProjectSegment,
 } from '../../../model/malloy_types';
 import {isPartialSegment, isProjectSegment} from '../../../model/malloy_types';
-import {QUALIFY_IN_NESTED_SELECT} from '../../../model/filter_kind';
+import {QUALIFY_IN_NESTED_SELECT} from '../../../model/malloy_types';
 
 import {ErrorFactory} from '../error-factory';
 import type {SourceFieldSpace} from '../types/field-space';

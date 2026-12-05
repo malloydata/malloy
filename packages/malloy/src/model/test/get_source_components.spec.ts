@@ -140,6 +140,7 @@ describe('Explore.getSourceComponents', () => {
           fields: [],
           onExpression: {
             node: 'filterCondition',
+            clause: 'where',
             code: 'main_table.id = joined_table.main_id',
             expressionType: 'scalar',
             e: {node: 'true'},
@@ -197,6 +198,7 @@ describe('Explore.getSourceComponents', () => {
               fields: [],
               onExpression: {
                 node: 'filterCondition',
+                clause: 'where',
                 code: 'joined_table1.id = nested_joined_table.joined_id',
                 expressionType: 'scalar',
                 e: {node: 'true'},
@@ -208,6 +210,7 @@ describe('Explore.getSourceComponents', () => {
           ],
           onExpression: {
             node: 'filterCondition',
+            clause: 'where',
             code: 'main_table.id = joined_table1.main_id',
             expressionType: 'scalar',
             e: {node: 'true'},
@@ -223,6 +226,7 @@ describe('Explore.getSourceComponents', () => {
           fields: [],
           onExpression: {
             node: 'filterCondition',
+            clause: 'where',
             code: 'main_table.id = another_table.main_id',
             expressionType: 'scalar',
             e: {node: 'true'},

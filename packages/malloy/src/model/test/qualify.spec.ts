@@ -78,7 +78,7 @@ describe('qualify:', () => {
     expect(sql).toMatch(/WHERE TRUE\s+QUALIFY/);
   });
 
-  test('in a select: on Postgres, is applied to the columns of a CTE', () => {
+  test('in a select: on Postgres, is a column dropped by the next CTE', () => {
     const sql = sqlFor(
       '_pg_',
       `select: astr, ai
@@ -86,7 +86,7 @@ describe('qualify:', () => {
       qualify: ai = m`
     );
     expect(sql).not.toMatch(/QUALIFY/);
-    expect(sql).toMatch(/\("ai"\)=\("m"\)/);
+    expect(sql).toMatch(/OVER\([^)]*\)\) THEN 0 ELSE 1 END as "?__qualify__/);
     expect(sql).toMatch(/WHERE __qualify__ = 0/);
   });
 
@@ -115,17 +115,6 @@ describe('qualify:', () => {
       /PARTITION BY group_set, \(__lateral_join_bag/
     );
   });
-
-  test('on SQL Server, tests a boolean column as a number', () => {
-    const sql = sqlFor(
-      '_mssql_',
-      `select: astr, ai
-      calculate: m is max_window(ai)
-      qualify: ai = m, starts_with(astr, 'x')`
-    );
-    expect(sql).toMatch(/THEN 1 ELSE 0 END as "__window_arg_0"/);
-    expect(sql).toMatch(/\("__window_arg_0" = 1\)/);
-  });
 });
 
 describe('having: reading all()', () => {
@@ -150,24 +139,23 @@ describe('having: reading all()', () => {
       having: count() / all(count()) > 0.05
       qualify: r <= 3`
     );
-    // Each part of a window which reads no window is a column of stage 0
-    const windowArg = /COUNT\(1\)(\s+END)+ as "__window_arg_\d+"/;
+    const dropped = sql.search(/__delete__\d+ = 1/);
 
     test('computes the windows after the rows are dropped', () => {
-      const dropped = sql.search(/__delete__\d+ = 1/);
       expect(dropped).toBeGreaterThan(0);
       expect(sql.search(/RANK\(\) OVER/)).toBeGreaterThan(dropped);
-      expect(sql).toMatch(windowArg);
-      expect(sql).toMatch(/LAG\(\(?"__window_arg_\d+"/);
+      // An aggregate in a window is a column of stage 0
+      expect(sql).toMatch(/COUNT\(1\)\s+END as "__lifted_0"/);
+      expect(sql).toMatch(/LAG\(\(?"__lifted_0"/);
     });
 
-    test('applies qualify: to the window columns', () => {
-      expect(sql).toMatch(/\("r__1"\)<=3/);
-      expect(sql.match(/RANK\(\) OVER/g)).toHaveLength(1);
+    test('computes qualify: with the windows, after the rows are dropped', () => {
+      expect(sql.search(/as __qualify__1/)).toBeGreaterThan(dropped);
+      expect(sql).toMatch(/__qualify__1 = 1/);
     });
   });
 
-  test('moves a value, not a condition, into a column', () => {
+  test('reads an output field in a window from its column', () => {
     const sql = sqlFor(
       '_db_',
       `group_by: astr
@@ -175,7 +163,7 @@ describe('having: reading all()', () => {
       calculate: s is sum_window(pick 1 when c > 3 else 0)
       having: count() / all(count()) > 0.05`
     );
-    expect(sql).toMatch(/END\s+as "__window_arg_0"/);
-    expect(sql).not.toMatch(/>3 as "__window_arg/);
+    expect(sql).toMatch(/SUM\(\(CASE WHEN \(\("c__1"\)>3/);
+    expect(sql).not.toMatch(/__lifted/);
   });
 });

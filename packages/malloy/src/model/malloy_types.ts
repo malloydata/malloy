@@ -161,15 +161,25 @@ export interface OutputFieldNode extends ExprLeaf {
   name: string;
 }
 
+/**
+ * The clause a condition was written in. A query applies `where:` before it
+ * groups, `having:` to the grouped rows, and `qualify:` after `calculate:`.
+ * A source's own filters, a drill and a partition filter are `where`.
+ */
+export type FilterClause = 'where' | 'having' | 'qualify';
+
+/** The error for a `qualify:` in a nested `select:`, from the translator or the compiler */
+export const QUALIFY_IN_NESTED_SELECT =
+  '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest';
+
 export interface FilterCondition extends ExprE {
   node: 'filterCondition';
+  clause: FilterClause;
   code: string;
   expressionType: ExpressionType;
   refSummary?: RefSummary;
   // The all() and exclude() this condition reads (a `having:` or `qualify:`)
   ungroupings?: AggregateUngrouping[];
-  // From `qualify:`: applied after `calculate:`
-  isQualify?: boolean;
   // Attached to filters which come from a view rather than direct in the query
   // allows the renderer to know which filters should NOT be included in drill queries
   filterView?: string;
@@ -511,11 +521,14 @@ export function arrayQueryOnlyAggregates(segment: QuerySegment): boolean {
 export function arrayValueNotOneAggregate(
   segment: QuerySegment
 ): string | undefined {
-  if ((segment.filterList ?? []).some(f => f.isQualify)) {
+  if ((segment.filterList ?? []).some(f => f.clause === 'qualify')) {
     return 'it has a `qualify:`';
   }
+  // A `having:` on a dimension filters the elements, as a `where:` does
   if (
-    (segment.filterList ?? []).some(f => !expressionIsScalar(f.expressionType))
+    (segment.filterList ?? []).some(
+      f => f.clause === 'having' && !expressionIsScalar(f.expressionType)
+    )
   ) {
     return 'it has a `having:`';
   }

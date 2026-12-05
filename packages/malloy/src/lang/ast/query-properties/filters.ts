@@ -4,7 +4,11 @@
  */
 
 import type * as Malloy from '@malloydata/malloy-interfaces';
-import type {EvalSpace, FilterCondition} from '../../../model/malloy_types';
+import type {
+  EvalSpace,
+  FilterClause,
+  FilterCondition,
+} from '../../../model/malloy_types';
 import {
   expressionInvolvesAggregate,
   expressionIsAggregate,
@@ -71,15 +75,19 @@ export class FilterElement extends MalloyElement {
     return undefined;
   }
 
+  /** The condition as a `where:`, such as a source's own filter */
   filterCondition(fs: FieldSpace): FilterCondition {
-    return this.conditionOf(fs).condition;
+    return this.conditionOf(fs, 'where').condition;
   }
 
   /**
    * The condition, and its `evalSpace`: whether it reads the query's input,
    * or only its output and constants
    */
-  conditionOf(fs: FieldSpace): {
+  conditionOf(
+    fs: FieldSpace,
+    clause: FilterClause
+  ): {
     condition: FilterCondition;
     evalSpace: EvalSpace;
   } {
@@ -95,6 +103,7 @@ export class FilterElement extends MalloyElement {
       return {
         condition: {
           node: 'filterCondition',
+          clause,
           code: this.exprSrc,
           e: {node: 'false'},
           expressionType: 'scalar',
@@ -107,6 +116,7 @@ export class FilterElement extends MalloyElement {
     const stableFilter = this.getStableFilter();
     const exprCond: FilterCondition = {
       node: 'filterCondition',
+      clause,
       code: this.exprSrc,
       e: exprVal.value,
       expressionType: exprVal.expressionType,
@@ -175,7 +185,7 @@ export class FilterElement extends MalloyElement {
  * `where:` filters rows before they are grouped, `having:` filters grouped
  * rows before window functions run, and `qualify:` filters after them.
  */
-export type FilterClause = 'where' | 'having' | 'qualify';
+export type {FilterClause};
 
 export class Filter
   extends ListOf<FilterElement>
@@ -200,7 +210,10 @@ export class Filter
     filter: FilterElement,
     queryType?: QueryBuilder['type']
   ): FilterCondition | undefined {
-    const {condition: fExpr, evalSpace} = filter.conditionOf(fs);
+    const {condition: fExpr, evalSpace} = filter.conditionOf(
+      fs,
+      this.clause ?? 'where'
+    );
 
     // Aggregates are ALSO checked at SQL generation time, but checking
     // here allows better reflection of errors back to user.
@@ -245,7 +258,6 @@ export class Filter
         );
         return;
       }
-      fExpr.isQualify = true;
     }
     return fExpr;
   }

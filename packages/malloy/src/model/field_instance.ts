@@ -168,16 +168,6 @@ export class FieldInstanceResult implements FieldInstance {
   depth = 0;
   childGroups: number[] = [];
   firstSegment: PipeSegment;
-  // Its having: is the __delete__N column, applied after stage 0
-  hasDeleteColumn = false;
-  // Its qualify: is the __qualify__N column, from stage 0 or from the stage
-  // after laterWindows
-  qualifyColumn: 'stage0' | 'later' | undefined;
-  // The SQL for __qualify__N when it comes from the later stage
-  laterQualify: string | undefined;
-  // Its calculate: fields, when they are computed in a stage after its
-  // having: has dropped rows: [SQL, column name]
-  laterWindows: [string, string][] = [];
   ungroupedSets = new Map<string, UngroupSet>();
   // query: QueryQuery;
 
@@ -589,8 +579,6 @@ export interface FieldInstance {
 export class FieldInstanceResultRoot extends FieldInstanceResult {
   joins = new Map<string, JoinInstance>();
   havings = new AndChain();
-  // The `qualify:`s of results with no children, on a dialect with QUALIFY
-  qualifyConditions = new AndChain();
   isComplexQuery = false;
   // True when the query emits a `group_set` column to demux fanned-out rows
   // (the general path). The single-group-set fast path (generateSingleGroupSetSQL)

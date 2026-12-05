@@ -766,6 +766,7 @@ function getPartitionCompositeFilter(
   if (issues !== undefined) return {issues, partitionFilter: undefined};
   const partitionFilter: FilterCondition = {
     node: 'filterCondition',
+    clause: 'where',
     code: '',
     expressionType: 'scalar',
     e: {

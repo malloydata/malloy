@@ -616,11 +616,8 @@ function generateAnalyticFragment(
           continue;
         }
       }
-      if (state.laterStage) {
-        const orderSQL = state.laterStage.column(orderingField.fif, false);
-        obSQL.push(` ${orderSQL} ${ordering.dir || 'ASC'}`);
-      } else if (resultStruct.firstSegment.type === 'reduce') {
-        const orderSQL = orderingField.fif.getAnalyticalSQL(false);
+      if (resultStruct.firstSegment.type === 'reduce') {
+        const orderSQL = windowFieldSQL(state, orderingField.fif, false);
         // const orderSQL = this.generateDimFragment(resultSet, context, arg, state)
         obSQL.push(` ${orderSQL} ${ordering.dir || 'ASC'}`);
       } else if (resultStruct.firstSegment.type === 'project') {
@@ -809,12 +806,7 @@ export function generateFunctionCallExpression(
 
     if (expressionIsAnalytic(overload.returnType.expressionType)) {
       const extraPartitions = (frag.partitionBy ?? []).map(outputName => {
-        const fi = resultSet.getField(outputName);
-        return `(${
-          state.laterStage
-            ? state.laterStage.column(fi, false)
-            : fi.getAnalyticalSQL(false)
-        })`;
+        return `(${windowFieldSQL(state, resultSet.getField(outputName), false)})`;
       });
       return generateAnalyticFragment(
         context.dialect.name,
@@ -872,6 +864,20 @@ export function generateFieldFragment(
         : undefined
     );
   }
+}
+
+/**
+ * A result field's SQL in a window: its own SQL, or, compiling for a stage
+ * after stage 0, its column there
+ */
+function windowFieldSQL(
+  state: GenerateState,
+  fi: FieldInstanceField,
+  forPartition: boolean
+): string {
+  return state.laterStage
+    ? state.laterStage.column(fi, forPartition)
+    : fi.getAnalyticalSQL(forPartition);
 }
 
 export function generateOutputFieldFragment(
@@ -1213,8 +1219,8 @@ export function getFunctionOrderBy(
 
 export function getAnalyticPartitions(
   resultStruct: FieldInstanceResult,
-  extraPartitionFields?: string[],
-  state?: GenerateState
+  extraPartitionFields: string[] | undefined,
+  state: GenerateState
 ): string[] {
   const ret: string[] = [];
   let p = resultStruct.parent;
@@ -1222,10 +1228,7 @@ export function getAnalyticPartitions(
     const scalars = p.fields(
       fi => isBasicScalar(fi.f) && fi.fieldUsage.type === 'result'
     );
-    const laterStage = state?.laterStage;
-    const partitionSQLs = scalars.map(fi =>
-      laterStage ? laterStage.column(fi, true) : fi.getAnalyticalSQL(true)
-    );
+    const partitionSQLs = scalars.map(fi => windowFieldSQL(state, fi, true));
     ret.push(...partitionSQLs);
     p = p.parent;
   }

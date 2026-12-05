@@ -436,7 +436,7 @@ takes two rules:
   (`generateSQLWhereChildren`, `ungroupedGroupSets`). A `having:` on a dimension is a
   scalar too, but reads output fields (`outputField`) and keeps or drops result rows:
   it filters `childGroups` only, in a nest and at the top level
-  (`generateSQLWhereTurtled`), so it changes no ungrouped aggregate. `filterKind`
+  (`generateSQLWhereTurtled`), so it changes no ungrouped aggregate. `filterUse`
   tells the two apart.
 - **A dimension is gated by the group sets that keep it.** A dimension is `CASE WHEN
   group_set IN (childGroups, additionalGroupSets) …`; `additionalGroupSets` are the
@@ -447,52 +447,51 @@ takes two rules:
   ungrouped aggregate of its own: its group set 0 keeps no dimension.
 
 **The query model: `where:`, `group_by:`, `having:`, `calculate:`, `qualify:`.**
-Rows flow through those steps in that order, at every level of nesting. A `having:`
-keeps or drops grouped rows and may read `all()` and `exclude()`, which are window
-functions in the SQL but aggregates to the person writing the query; the translator
-refuses a calculation there and says to use `qualify:`. Every window of a result, in
-a `calculate:` or written in its `qualify:`, sees only the rows `having:` keeps. A
-`qualify:` keeps or drops rows after every calculation, in a top-level `select:` too;
-the translator refuses it in a nested `select:` (and the compiler, in a view nested
-as one), an aggregate in a `select:`'s, and a field not in the output in a grouped
-query's. Its conditions are marked `isQualify`. `filterKind` (`filter_kind.ts`)
-says which clause a condition in a `filterList` came from; code outside the compiler
-which copies or reads a query's filters (drill, `to_stable`, inner joins) asks it
-rather than testing the expression type. Inside `all()` or `exclude()`, a name in
-the result reads its field's aggregate over the wider group, not the row's value;
-the translator refuses a name there which is a dimension of the result. The SQL
-keeps that order by moving work to later stages; `filterPlacement` decides where
-each filter of a result goes:
+Rows flow through those steps in that order. Each `FilterCondition` says which
+clause it was written in (`clause`); code which copies or reads a query's filters
+(drill, `to_stable`, inner joins) reads that, not the expression type. A `having:`
+may read `all()` and `exclude()`, which are windows in SQL but aggregates to the
+person writing the query; inside them, a name in the result reads its field's
+aggregate over the wider group. Every window of a result, in a `calculate:` or
+written in its `qualify:`, sees only the rows `having:` keeps, and `qualify:` keeps
+or drops rows after them, in a top-level `select:` too. The translator refuses a
+calculation in `having:`, a dimension of the result inside `all()`/`exclude()`, a
+`qualify:` in a nested `select:` (the compiler refuses a view nested as one), an
+aggregate in a `select:`'s `qualify:`, and an input field in a grouped query's.
 
-- **`having:`** is a `HAVING` on a result with no `group_by:`/`aggregate:` nest below
-  it (`childGroups` of one) when it reads no `all()`/`exclude()`; on such a result, a
-  `QUALIFY` when it does, the dialect has `supportsQualify` and the result has no
-  other window; otherwise the `__delete__N` column, whose rows
-  `generateSQLHavingCalculateQualifyLimit` drops after stage 0 (shaving a result
-  with nests by a window over its partition, `dropRows`).
-- **Later windows.** When a `having:` is that column and the result has a window,
-  the windows must run on the kept rows, so they are computed in a stage after the
-  drop (`laterWindows`, `laterStageCompiler`). That stage reads stage 0's columns: a
-  result field by its column (`GenerateState.laterStage`), and each part of a
-  window's expression which reads data but no window from a `__window_arg_N` column
-  stage 0 adds (`hoistOutOfWindows`, `windowArgColumns`). A comparison or logical
-  operator stays in the later stage and its operands become columns; on a dialect
-  with no boolean value, a boolean function call or source field becomes a 0/1
-  column, read back as a condition (`isBoolean`).
-- **`qualify:`** is a `QUALIFY` on a result with no nest below it when the dialect has
-  one, the condition reads a window (`qualifyIsClause`, so every `QUALIFY` holds a
-  window) and no window moved to a later stage; otherwise a `__qualify__N` column, in
-  stage 0 or in the stage after the later windows, dropped before a `limit:` counts
-  the rows. A query on the single-scan path (`generateSimpleSQL`) applies such a
-  `qualify:` over its own columns instead (`generateSQLQualifyOverColumns`): the
-  `SELECT` becomes a CTE, and the next stage filters on the conditions written over
-  its output columns; each array's row number which orders a `select:` rides along
-  as a column (`arrayOrderColumns`). A window in a root `qualify:` keeps a query
-  off that path where a `calculate:` would (`canUseSingleGroupSetSQL`). A `QUALIFY`
-  on a `SELECT` with no `WHERE`, `GROUP BY` or `HAVING` gets `WHERE TRUE` before it,
-  which BigQuery needs. A query with no `group_by:` makes one row; when a `having:`
-  or `qualify:` drops it, the combine stage's `HAVING COUNT(*) > 0` keeps it from
-  coming back as a row of NULLs.
+The SQL keeps that order with a fixed plan for each result: stage 0 groups (and
+computes `all()`/`exclude()`), then `having:` drops rows, then the windows are
+computed, then `qualify:` drops rows, then `limit:`. Each step after stage 0 folds
+into stage 0 when it can (`planResult`):
+
+- **`having:`** is `HAVING` when the result has no nests and the condition reads no
+  `all()`/`exclude()`; when it reads them, `QUALIFY` if the dialect has one and the
+  result has no window; otherwise the `__delete__N` column, whose rows are dropped
+  after stage 0 (`dropRows`, which shaves a result with nests by a window over its
+  partition).
+- **The windows** stay in stage 0 unless `having:` drops rows after it. Then they
+  are computed in a stage after the drop (`laterStageCompiler`), which reads stage
+  0's columns: a result field by its column (`GenerateState.laterStage`), and each
+  *data leaf* (a field, an aggregate, `all()` or `exclude()`, `isDataLeaf`) from a
+  `__lifted_N` column stage 0 adds. Everything else in the expression is computed in
+  the later stage.
+- **`qualify:`** is `QUALIFY` when the windows stayed in stage 0, the result has no
+  nests, the dialect has `supportsQualify`, and the condition has a window in its
+  SQL, since some dialects refuse a `QUALIFY` with none. Otherwise it is the
+  `__qualify__N` column, computed with the windows, whose rows are dropped before a
+  `limit:` counts them.
+
+`generateSQLHavingCalculateQualifyLimit` writes the stages after stage 0. A query on
+the single-scan path (`generateSimpleSQL`) has no group sets, so its `having:` is
+always `HAVING` and its windows are inline; a `qualify:` which is not `QUALIFY` is a
+`__qualify__` column, dropped by one more stage which then orders and limits by name
+(`generateSQLQualifyDrop`); each array's row number which orders a `select:` rides
+along as a column (`arrayOrderColumns`). A window in a root `qualify:` keeps a query
+off that path where a `calculate:` would (`canUseSingleGroupSetSQL`). A `QUALIFY` on
+a `SELECT` with no `WHERE`, `GROUP BY` or `HAVING` gets `WHERE TRUE` before it, which
+BigQuery needs. A query with no `group_by:` makes one row; when `having:` or
+`qualify:` drops it, the combine stage's `HAVING COUNT(*) > 0` keeps it from coming
+back as a row of NULLs.
 
 A `FilterCondition` carries its `ungroupings` as a field does; `getExpandedSegment`
 and `extractNestLevels` collect them from both.

@@ -35,7 +35,6 @@ import {
   getResultStructDefForView,
 } from './model';
 import {Annotations} from './api/foundation/annotation';
-import {filterKind} from './model/filter_kind';
 import {Tag} from '@malloydata/malloy-tag';
 
 export function sourceDefToSourceInfo(sourceDef: SourceDef): Malloy.SourceInfo {
@@ -309,7 +308,7 @@ function addDrillFiltersTag(tag: Tag, drillFilters: FilterCondition[]) {
     if (
       filter.expressionType !== 'scalar' ||
       filter.isSourceFilter ||
-      filterKind(filter) === 'qualify'
+      filter.clause === 'qualify'
     ) {
       continue;
     }
