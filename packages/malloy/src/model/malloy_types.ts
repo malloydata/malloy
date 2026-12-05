@@ -508,40 +508,6 @@ export function arrayQueryOnlyAggregates(segment: QuerySegment): boolean {
   );
 }
 
-/**
- * Why a query on an array which returns one value cannot be computed with
- * a dialect's array functions (`ArrayQuerySupport.value` 'lambdas'), which
- * take one aggregate, filtered or not; undefined if it can be. What an
- * expression in it reads is checked only when the SQL is written.
- */
-export function arrayValueNotOneAggregate(
-  segment: QuerySegment
-): string | undefined {
-  if ((segment.filterList ?? []).some(f => f.clause === 'qualify')) {
-    return 'it has a `qualify:`';
-  }
-  // A `having:` on a dimension filters the elements, as a `where:` does
-  if (
-    (segment.filterList ?? []).some(
-      f => f.clause === 'having' && !expressionIsScalar(f.expressionType)
-    )
-  ) {
-    return 'it has a `having:`';
-  }
-  const [field] = segment.queryFields;
-  if (
-    field !== undefined &&
-    field.type !== 'fieldref' &&
-    hasExpression(field)
-  ) {
-    const e = field.e.node === 'filteredExpr' ? field.e.kids.e : field.e;
-    if (e.node !== 'aggregate') {
-      return `\`${field.name}\` is not one aggregate`;
-    }
-  }
-  return undefined;
-}
-
 export interface InCompareExpr extends ExprWithKids {
   node: 'in';
   not: boolean;

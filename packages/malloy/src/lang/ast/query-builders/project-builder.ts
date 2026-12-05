@@ -14,6 +14,7 @@ import {ErrorFactory} from '../error-factory';
 import type {SourceFieldSpace} from '../types/field-space';
 import {ProjectFieldSpace} from '../field-space/project-field-space';
 import type {QueryProperty} from '../types/query-property';
+import {Filter} from '../query-properties/filters';
 import {QuerySegmentBuilder} from './reduce-builder';
 import type {QueryOperationSpace} from '../field-space/query-spaces';
 import type {MalloyElement} from '../types/malloy-element';
@@ -40,12 +41,16 @@ export class ProjectBuilder
   }
 
   execute(qp: QueryProperty): void {
-    if (qp.elementType === 'having') {
+    if (qp instanceof Filter && qp.clause === 'having') {
       qp.logError(
         'illegal-operation-in-select-segment',
         'Illegal statement in a select query operation'
       );
-    } else if (qp.elementType === 'qualify' && this.isNestIn) {
+    } else if (
+      qp instanceof Filter &&
+      qp.clause === 'qualify' &&
+      this.isNestIn
+    ) {
       // The compiler refuses a view with a `qualify:` nested as a `select:`
       qp.logError(
         'qualify-in-nested-select',

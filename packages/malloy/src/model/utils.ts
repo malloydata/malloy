@@ -11,17 +11,21 @@ import type {
   Expr,
   ExprWithKids,
   FieldDef,
+  FilterCondition,
   GenericSQLExpr,
   GivenTypeDef,
   ModelDef,
   ModelID,
+  QuerySegment,
   StructDef,
 } from './malloy_types';
 import {
   exprHasE,
   exprHasKids,
   expressionIsAggregate,
+  expressionIsScalar,
   fieldIsIntrinsic,
+  hasExpression,
   activeName,
   mkSafeRecord,
 } from './malloy_types';
@@ -247,11 +251,24 @@ export function exprMap(eNode: Expr, mapFunc: (e: Expr) => Expr): Expr {
 }
 
 /**
+ * A key for an expression which is the same for two translations of the same
+ * source, wherever each is written
+ */
+export function exprKey(e: Expr): string {
+  return JSON.stringify(e, function (this: {node?: string}, key, value) {
+    if (key === 'at' || (key === 'typeDef' && this.node === 'field')) {
+      return undefined;
+    }
+    return value;
+  });
+}
+
+/**
  * Is this node an aggregate: `count()`, `sum()` and the like (filtered or
  * not), `all()`, `exclude()`, or an aggregate function call? It has one value
  * for many rows of the query's input.
  */
-export function exprIsAggregate(e: Expr): boolean {
+export function isAggregateNode(e: Expr): boolean {
   switch (e.node) {
     case 'aggregate':
     case 'filteredExpr':
@@ -345,10 +362,10 @@ export function caseGroup(groupSets: number[], s: string): string {
 }
 
 /**
- * Compiling a window function in a stage after the one that grouped its rows.
- * Its result fields are columns of the earlier stage.
+ * How an expression compiled in a stage after stage 0 reads a result field:
+ * from stage 0's column for it
  */
-export interface LaterStage {
+export interface Stage0Reader {
   /** The column which holds this field's value */
   column(fi: FieldInstanceField, forPartition: boolean): string;
   /** The SQL, in the later stage, for a `calculate:` field */
@@ -359,14 +376,14 @@ export class GenerateState {
   whereSQL?: string;
   applyValue?: string;
   totalGroupSet = -1;
-  laterStage?: LaterStage;
+  stage0Reader?: Stage0Reader;
 
   private copy(): GenerateState {
     const newState = new GenerateState();
     newState.whereSQL = this.whereSQL;
     newState.applyValue = this.applyValue;
     newState.totalGroupSet = this.totalGroupSet;
-    newState.laterStage = this.laterStage;
+    newState.stage0Reader = this.stage0Reader;
     return newState;
   }
 
@@ -388,9 +405,9 @@ export class GenerateState {
     return newState;
   }
 
-  withLaterStage(laterStage: LaterStage): GenerateState {
+  withStage0Reader(stage0Reader: Stage0Reader): GenerateState {
     const newState = this.copy();
-    newState.laterStage = laterStage;
+    newState.stage0Reader = stage0Reader;
     return newState;
   }
 }
@@ -423,4 +440,52 @@ export function mkModelDef(
     queryList: [],
     dependencies: {},
   };
+}
+
+/**
+ * Is this a `having:` which keeps or drops result rows by their dimensions:
+ * it has no aggregate, and reads an output field. It filters the rows before
+ * they are grouped, as a `where:` does. Any other `having:`, a constant one
+ * included, filters the grouped rows.
+ */
+export function isDimensionHaving(f: FilterCondition): boolean {
+  return (
+    f.clause === 'having' &&
+    expressionIsScalar(f.expressionType) &&
+    [...exprWalk(f.e)].some(e => e.node === 'outputField')
+  );
+}
+
+/**
+ * Why a query on an array which returns one value cannot be computed with
+ * a dialect's array functions (`ArrayQuerySupport.value` 'lambdas'), which
+ * take one aggregate, filtered or not; undefined if it can be. What an
+ * expression in it reads is checked only when the SQL is written.
+ */
+export function arrayValueNotOneAggregate(
+  segment: QuerySegment
+): string | undefined {
+  if ((segment.filterList ?? []).some(f => f.clause === 'qualify')) {
+    return 'it has a `qualify:`';
+  }
+  // A `having:` on a dimension filters the elements, as a `where:` does
+  if (
+    (segment.filterList ?? []).some(
+      f => f.clause === 'having' && !isDimensionHaving(f)
+    )
+  ) {
+    return 'it has a `having:`';
+  }
+  const [field] = segment.queryFields;
+  if (
+    field !== undefined &&
+    field.type !== 'fieldref' &&
+    hasExpression(field)
+  ) {
+    const e = field.e.node === 'filteredExpr' ? field.e.kids.e : field.e;
+    if (e.node !== 'aggregate') {
+      return `\`${field.name}\` is not one aggregate`;
+    }
+  }
+  return undefined;
 }

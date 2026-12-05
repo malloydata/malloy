@@ -135,30 +135,27 @@ export abstract class QueryOperationSpace
   }
 
   /**
-   * The name of the output field which is exactly the input dimension at
-   * `path`, as both `group_by: b.astr` and `group_by: s is b.astr` are
+   * The output dimensions of this query which are input expressions, by name:
+   * `group_by: b.x` is the field `b.x`, and `group_by: m is t.month` is the
+   * expression `t.month`
    */
-  outputNameOfDimension(path: string[]): string | undefined {
-    const samePath = (p: string[]) =>
-      p.length === path.length && p.every((name, i) => name === path[i]);
+  groupedExpressions(): {name: string; e: model.Expr}[] {
+    const grouped: {name: string; e: model.Expr}[] = [];
     for (const [name, entry] of this.entries()) {
-      if (!(entry instanceof SpaceField)) continue;
-      const def = entry.getQueryFieldDef(this.exprSpace);
-      const defPath =
-        def?.type === 'fieldref'
-          ? def.path
-          : def && model.hasExpression(def) && def.e.node === 'field'
-            ? def.e.path
-            : undefined;
       if (
-        defPath &&
-        samePath(defPath) &&
-        model.expressionIsScalar(entry.typeDesc().expressionType)
+        !(entry instanceof SpaceField) ||
+        !model.expressionIsScalar(entry.typeDesc().expressionType)
       ) {
-        return name;
+        continue;
+      }
+      const def = entry.getQueryFieldDef(this.exprSpace);
+      if (def?.type === 'fieldref') {
+        grouped.push({name, e: {node: 'field', path: def.path}});
+      } else if (def && model.hasExpression(def)) {
+        grouped.push({name, e: def.e});
       }
     }
-    return undefined;
+    return grouped;
   }
 
   /** Is the input field at `path` a dimension? */

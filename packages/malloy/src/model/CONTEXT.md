@@ -459,9 +459,11 @@ or drops rows after them, in a top-level `select:` too. The translator refuses a
 calculation in `having:`, a dimension of the result inside `all()`/`exclude()`, a
 `qualify:` in a nested `select:` (the compiler refuses a view nested as one), an
 aggregate in a `select:`'s `qualify:`, and, as SQL does, a source dimension outside
-an aggregate in a grouped query's `having:` or `qualify:`, unless the query groups
-by exactly that field; the translator then rewrites it to the output field (see
-`lang/CONTEXT.md`).
+an aggregate in a grouped query's `having:` or `qualify:`, unless it is a field or
+expression the query groups by; the translator then rewrites it to the output
+field (see `lang/CONTEXT.md`). A `having:` with no aggregate which reads an output
+field filters rows as they are grouped (`isDimensionHaving`); any other `having:`,
+a constant one included, filters the grouped rows.
 
 The SQL keeps that order with a fixed plan for each result: stage 0 groups (and
 computes `all()`/`exclude()`), then `having:` drops rows, then the windows are
@@ -476,7 +478,7 @@ into stage 0 when it can (`planResult`):
   since a nested `select:` shares its parent's group set).
 - **The windows** stay in stage 0 unless `having:` drops rows after it. Then they
   are computed in a stage after the drop (`laterStageCompiler`), which reads stage
-  0's columns: a result field by its column (`GenerateState.laterStage`), and each
+  0's columns: a result field by its column (`GenerateState.stage0Reader`), and each
   *data leaf* (`isDataLeaf`: a field, composite field or source reference, an
   aggregate, filtered or not, an aggregate function call, `all()` or `exclude()`)
   from a `__lifted_N` column stage 0 adds, NULL on other group sets as every column

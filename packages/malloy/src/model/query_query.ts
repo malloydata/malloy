@@ -46,7 +46,6 @@ import {
   hasExpression,
   isAtomic,
   TD,
-  expressionIsScalar,
   activeName,
   fieldIsIntrinsic,
   isJoinedSource,
@@ -68,8 +67,9 @@ import {
   groupingKey,
   caseGroup,
   composeSQLExpr,
-  exprIsAggregate,
+  isAggregateNode,
   exprMapKids,
+  isDimensionHaving,
   exprWalk,
 } from './utils';
 import type {JoinInstance} from './join_instance';
@@ -105,7 +105,7 @@ function pathToCol(path: string[]): string {
 
 /**
  * Is this result's row limit applied by the ROW_NUMBER "shave" in
- * generateSQLHavingCalculateQualifyLimit? A nested projection's is not: its
+ * generateSQLLimits? A nested projection's is not: its
  * limit slices its array-agg (see sqlAggregateTurtle), because a projection
  * has no group-by columns for the shave to partition and order on.
  */
@@ -229,7 +229,7 @@ interface AfterStage0 {
   havingDrops: FieldInstanceResult[];
   windows: StageOutputColumn[];
   laterQualifies: {result: FieldInstanceResult; condition: string}[];
-  later: LaterStageCompiler;
+  laterCompiler: LaterStageCompiler;
 }
 
 interface DialectFieldArg {
@@ -348,11 +348,7 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
   return found;
 }
 
-/**
- * How the compiler applies a condition. A `having:` with no aggregate reads
- * only output dimensions (the translator refuses a source field there), so
- * it keeps or drops result rows before grouping, as a `where:` does.
- */
+/** How the compiler applies a condition; see isDimensionHaving */
 type FilterUse = 'where' | 'dimensionHaving' | 'having' | 'qualify';
 
 function filterUse(cond: FilterCondition): FilterUse {
@@ -362,9 +358,7 @@ function filterUse(cond: FilterCondition): FilterUse {
       'This model was translated by an older version of Malloy; translate it again'
     );
   }
-  return cond.clause === 'having' && expressionIsScalar(cond.expressionType)
-    ? 'dimensionHaving'
-    : cond.clause;
+  return isDimensionHaving(cond) ? 'dimensionHaving' : cond.clause;
 }
 
 /** Does this condition read a window: its own, or a `calculate:` field? */
@@ -387,26 +381,9 @@ function readsCalculation(
 }
 
 /**
- * A result's rows go through `having:`, then its windows (its `calculate:`
- * fields, and any window written in its `qualify:`), then `qualify:`. Each
- * step folds into stage 0 when it can; otherwise it is applied in a stage
- * after it.
- *
- * - `having:` is HAVING in stage 0 when the result has no nests in it and
- *   the condition reads no `all()` or `exclude()`. When it does read them,
- *   it is QUALIFY if the dialect has one and the result has no window to
- *   see the rows. Otherwise it is the `__delete__N` column, whose rows are
- *   dropped after stage 0 (`drop`).
- * - The `calculate:` windows are computed in stage 0 unless `having:` drops
- *   rows after it; then they are computed in a stage after the drop
- *   (`windowsAfterHaving`).
- * - `qualify:` is QUALIFY in stage 0 when no rows are dropped after it, the
- *   result has no nests in it, the dialect has QUALIFY, the condition has a
- *   window in SQL (`all()` and `exclude()` are windows there), since some
- *   dialects refuse a QUALIFY with none, and it reads no `calculate:` field.
- *   Otherwise it is the `__qualify__N` column of a stage after the windows,
- *   which reads every result field by its column, so a condition sees the
- *   value the result has; its rows are dropped after that stage.
+ * Where each step after stage 0 runs for one result: folded into stage 0 (a
+ * HAVING or QUALIFY clause), or in a stage after it (`drop`, and
+ * `windowsAfterHaving`). model/CONTEXT.md, "The query model", gives the rules.
  */
 interface ResultPlan {
   having?: 'HAVING' | 'QUALIFY' | 'drop';
@@ -449,7 +426,7 @@ function planResult(resultSet: FieldInstanceResult, dialect: Dialect) {
   return plan;
 }
 
-/** A column which is 1 on this result's rows which fail `condition` */
+/** An expression which is 1 on this result's rows which fail `condition` */
 function dropUnless(resultSet: FieldInstanceResult, condition: string): string {
   return `CASE WHEN group_set=${resultSet.groupSet} THEN CASE WHEN ${condition} THEN 0 ELSE 1 END END`;
 }
@@ -464,7 +441,7 @@ function isDataLeaf(e: Expr): boolean {
     e.node === 'field' ||
     e.node === 'compositeField' ||
     e.node === 'source-reference' ||
-    exprIsAggregate(e)
+    isAggregateNode(e)
   );
 }
 
@@ -1891,13 +1868,13 @@ export class QueryQuery extends QueryField {
   ): string {
     const dialect = this.parent.dialect;
     const queryColumns = [...columns];
-    const later = this.laterStageCompiler(queryColumns, fi =>
+    const laterCompiler = this.laterStageCompiler(queryColumns, fi =>
       dialect.sqlQuoteIdentifier(fieldOutputName(fi))
     );
     const conditions = new AndChain();
     for (const cond of this.rootResult.firstSegment.filterList ?? []) {
       if (filterUse(cond) === 'qualify') {
-        conditions.add(later.condition(this.rootResult, cond.e));
+        conditions.add(laterCompiler.condition(this.rootResult, cond.e));
       }
     }
     for (const [rowId, name] of this.arrayOrderColumns()) {
@@ -1985,17 +1962,30 @@ export class QueryQuery extends QueryField {
         'Internal Error: a having: which reads all() or exclude() needs group sets'
       );
     }
-    if (plan.qualify === 'drop') {
-      this.resultStage = this.generateSQLQualifyDrop(
+    // Consumes any pipelined turtle output. The nests that reach here are
+    // single-stage (canUseSingleGroupSetSQL), so outputPipelinedSQL is empty and
+    // this is a no-op; kept so the function stays correct if that guard widens.
+    const pipelined = (lastStage: string) => {
+      this.resultStage = this.generatePipelinedStages(
+        outputPipelinedSQL,
+        lastStage,
         stageWriter,
-        columns,
-        this.generateSQLJoins(stageWriter) +
-          where.sql('where') +
-          groupBy +
-          having.sql('having'),
-        limit
+        []
       );
       return this.resultStage;
+    };
+    if (plan.qualify === 'drop') {
+      return pipelined(
+        this.generateSQLQualifyDrop(
+          stageWriter,
+          columns,
+          this.generateSQLJoins(stageWriter) +
+            where.sql('where') +
+            groupBy +
+            having.sql('having'),
+          limit
+        )
+      );
     }
 
     s += indent(columns.map(c => ` ${c.sql}`).join(',\n')) + '\n';
@@ -2019,17 +2009,7 @@ export class QueryQuery extends QueryField {
       ),
       limit
     );
-    this.resultStage = stageWriter.addStage(s);
-    // Consumes any pipelined turtle output. The nests that reach here are
-    // single-stage (canUseSingleGroupSetSQL), so outputPipelinedSQL is empty and
-    // this is a no-op; kept so the function stays correct if that guard widens.
-    this.resultStage = this.generatePipelinedStages(
-      outputPipelinedSQL,
-      this.resultStage,
-      stageWriter,
-      []
-    );
-    return this.resultStage;
+    return pipelined(stageWriter.addStage(s));
   }
 
   /**
@@ -2149,7 +2129,11 @@ export class QueryQuery extends QueryField {
             }
             after.windows.push(
               aliasedColumn(
-                after.later.window(resultSet, fi.f.parent, fi.f.fieldDef.e),
+                after.laterCompiler.window(
+                  resultSet,
+                  fi.f.parent,
+                  fi.f.fieldDef.e
+                ),
                 outputName,
                 {isDimension: false}
               )
@@ -2254,7 +2238,7 @@ export class QueryQuery extends QueryField {
       const conditions = new AndChain();
       for (const cond of resultSet.firstSegment.filterList ?? []) {
         if (filterUse(cond) === 'qualify') {
-          conditions.add(after.later.condition(resultSet, cond.e));
+          conditions.add(after.laterCompiler.condition(resultSet, cond.e));
         }
       }
       after.laterQualifies.push({
@@ -2310,7 +2294,7 @@ export class QueryQuery extends QueryField {
       };
       return exprToSQL(resultSet, context, liftDataLeaves(e, lift), state);
     };
-    const windowState: GenerateState = new GenerateState().withLaterStage({
+    const windowState: GenerateState = new GenerateState().withStage0Reader({
       column,
       calculation: fi => {
         if (!hasExpression(fi.f.fieldDef)) {
@@ -2319,7 +2303,7 @@ export class QueryQuery extends QueryField {
         return compile(fi.parent, fi.f.parent, fi.f.fieldDef.e, windowState);
       },
     });
-    const conditionState = new GenerateState().withLaterStage({
+    const conditionState = new GenerateState().withStage0Reader({
       column,
       calculation: fi => column(fi, false),
     });
@@ -2606,7 +2590,7 @@ export class QueryQuery extends QueryField {
       havingDrops: [],
       windows: [],
       laterQualifies: [],
-      later: this.laterStageCompiler(f.columns, (fi, forPartition) =>
+      laterCompiler: this.laterStageCompiler(f.columns, (fi, forPartition) =>
         dialect.sqlQuoteIdentifier(
           `${fieldOutputName(fi)}__${fi.parent.groupSet}${
             forPartition && fi.partitionSQL ? '_string' : ''

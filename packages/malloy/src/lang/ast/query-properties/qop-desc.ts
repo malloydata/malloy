@@ -14,6 +14,7 @@ import {ListOf} from '../types/malloy-element';
 import type {OpDesc} from '../types/op-desc';
 import type {QueryProperty} from '../types/query-property';
 import {QueryClass} from '../types/query-property-interface';
+import {Filter} from './filters';
 import {PartialBuilder} from '../query-builders/partial-builder';
 import type {QueryOperationSpace} from '../field-space/query-spaces';
 import {modernizeTermsForUserText} from '../../utils';
@@ -96,7 +97,7 @@ export class QOpDesc extends ListOf<QueryProperty> {
     // `having:` and `qualify:` read the output, so they run once every
     // output field is defined, wherever they are written
     const readsOutput = (qp: QueryProperty) =>
-      qp.elementType === 'having' || qp.elementType === 'qualify';
+      qp instanceof Filter && qp.clause !== 'where';
     const ordered = [
       ...this.list.filter(qp => !readsOutput(qp)),
       ...this.list.filter(readsOutput),

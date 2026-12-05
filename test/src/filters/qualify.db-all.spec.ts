@@ -192,19 +192,6 @@ describe('having: reading all()', () => {
     }`).toEqualResult(emptyModel, expected);
   });
 
-  // `county` is also a column of the source, which is never 'CA'
-  it('reads an output field first, then a grouped source field', async () => {
-    await expect(`run: ${source} -> {
-      group_by: county is state
-      having: county = 'CA'
-    }`).toEqualResult(emptyModel, [{county: 'CA'}]);
-    // A source field the query groups by reads its output field
-    await expect(`run: ${source} -> {
-      group_by: s is state
-      having: state = 'CA'
-    }`).toEqualResult(emptyModel, [{s: 'CA'}]);
-  });
-
   it('leaves calculate: reading only the rows it keeps', async () => {
     const expected = await rowsOf(`run: ${source} -> {
       group_by: state
@@ -308,6 +295,11 @@ describe('having: reading all()', () => {
       aggregate: c is count()
       qualify: c < 5
       nest: by_state is { group_by: state; limit: 2 }
+    }`);
+    // A having: which reads no output field filters the grouped rows too
+    await dropped(`run: ${source} -> {
+      aggregate: c is count()
+      having: 1 = 0
     }`);
   });
 
@@ -428,6 +420,44 @@ describe('having: reading all()', () => {
       ]);
     }
   );
+});
+
+// Names in a grouped query's having:, and all() of an output field
+describe('names in the result', () => {
+  const source = "db.table('malloytest.airports')";
+  type Row = Record<string, unknown>;
+  const rowsOf = async (query: string) =>
+    (await runQuery(emptyModel.model, query)).data as Row[];
+
+  // `county` is also a column of the source, which is never 'CA'
+  it('reads an output field first, then a grouped source field', async () => {
+    await expect(`run: ${source} -> {
+      group_by: county is state
+      having: county = 'CA'
+    }`).toEqualResult(emptyModel, [{county: 'CA'}]);
+    // A source field the query groups by reads its output field
+    await expect(`run: ${source} -> {
+      group_by: s is state
+      having: state = 'CA'
+    }`).toEqualResult(emptyModel, [{s: 'CA'}]);
+  });
+
+  it('all() of an output field in calculate: reads the grand total', async () => {
+    const rows = await rowsOf(`run: ${source} -> {
+      where: state = 'AK' or state = 'CA' or state = 'RI' or state = 'TX'
+      group_by: state
+      aggregate: c is count()
+      calculate: p is lag(c) / all(c)
+      order_by: state
+    }`);
+    const counts = rows.map(r => r['c'] as number);
+    const total = counts.reduce((a, b) => a + b, 0);
+    expect(rows[0]['p']).toBeNull();
+    for (let i = 1; i < rows.length; i++) {
+      // Snowflake rounds a quotient to six places
+      expect(rows[i]['p']).toBeCloseTo(counts[i - 1] / total, 5);
+    }
+  });
 });
 
 describe('qualify: in a select:', () => {

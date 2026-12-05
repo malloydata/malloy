@@ -1485,7 +1485,9 @@ describe('query:', () => {
       );
       // Grouped only inside an expression, astr has many values in a row
       expect('run:a->{ group_by: s is upper(astr); having: astr = "x" }').toLog(
-        errorMessage(/'astr' is not in the output/)
+        errorMessage(
+          "`having:` can read only output fields and aggregates; 'astr' is not in the output. Use 's', or `where:` to filter source rows"
+        )
       );
       // A dimension of the parent is not grouped in the nest
       expect(
@@ -1502,6 +1504,7 @@ describe('query:', () => {
       for (const q of [
         'group_by: s is astr; having: astr = "x"',
         'group_by: b.astr; having: b.astr = "x"',
+        'group_by: m is ats.month; having: ats.month = @2003-01',
       ]) {
         expect(`run: ab -> { ${q} }`).toTranslate();
       }
@@ -1539,11 +1542,6 @@ describe('query:', () => {
           '`qualify:` is not supported in a nested `select:`; use `where:`, or `group_by:` in the nest'
         )
       );
-    });
-    test('qualify in select', () => {
-      expect(
-        'run:a->{ select: astr, ai; calculate: m is max_window(ai); qualify: ai = m }'
-      ).toTranslate();
     });
     test('having is not allowed in select', () => {
       expect('run:a->{ select: astr; having: astr = "x" }').toLog(

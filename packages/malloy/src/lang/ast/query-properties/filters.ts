@@ -5,12 +5,17 @@
 
 import type * as Malloy from '@malloydata/malloy-interfaces';
 import type {
-  EvalSpace,
   Expr,
   FilterClause,
   FilterCondition,
 } from '../../../model/malloy_types';
-import {exprIsAggregate, exprKids, exprMapKids} from '../../../model/utils';
+import {
+  isAggregateNode,
+  exprKey,
+  exprKids,
+  exprMapKids,
+  exprWalk,
+} from '../../../model/utils';
 import {
   expressionInvolvesAggregate,
   expressionIsAggregate,
@@ -78,24 +83,12 @@ export class FilterElement extends MalloyElement {
     return undefined;
   }
 
-  /** The condition as a `where:`, such as a source's own filter */
-  filterCondition(fs: FieldSpace): FilterCondition {
-    return this.conditionOf(fs, 'where').condition;
-  }
-
-  /**
-   * The condition, and its `evalSpace`: whether it reads the query's input,
-   * or only its output and constants
-   */
-  conditionOf(
+  /** The condition, as written in `clause`; a source's own filter is a `where:` */
+  filterCondition(
     fs: FieldSpace,
-    clause: FilterClause
-  ): {
-    condition: FilterCondition;
-    evalSpace: EvalSpace;
-  } {
+    clause: FilterClause = 'where'
+  ): FilterCondition {
     const exprVal = this.expr.getExpression(fs);
-    const evalSpace = exprVal.evalSpace;
     if (exprVal.type !== 'boolean') {
       if (exprVal.type !== 'error') {
         this.expr.logError(
@@ -104,16 +97,13 @@ export class FilterElement extends MalloyElement {
         );
       }
       return {
-        condition: {
-          node: 'filterCondition',
-          clause,
-          code: this.exprSrc,
-          e: {node: 'false'},
-          expressionType: 'scalar',
-          refSummary: exprVal.refSummary,
-          isSourceFilter: false,
-        },
-        evalSpace,
+        node: 'filterCondition',
+        clause,
+        code: this.exprSrc,
+        e: {node: 'false'},
+        expressionType: 'scalar',
+        refSummary: exprVal.refSummary,
+        isSourceFilter: false,
       };
     }
     const stableFilter = this.getStableFilter();
@@ -130,7 +120,7 @@ export class FilterElement extends MalloyElement {
     if (exprVal.ungroupings !== undefined) {
       exprCond.ungroupings = exprVal.ungroupings;
     }
-    return {condition: exprCond, evalSpace};
+    return exprCond;
   }
 
   filterExpressionFilter():
@@ -185,17 +175,15 @@ export class FilterElement extends MalloyElement {
 }
 
 /**
- * The expression with each input field it reads outside an aggregate
- * replaced by the output field which `group_by:` makes of it, if there is
- * one. In a grouped query, such a field has one value in each row.
+ * The expression with each part it reads outside an aggregate which the
+ * query groups by, a field or an expression, replaced by that output field.
+ * In a grouped query, such a part has one value in each row.
  */
-function readGroupedFields(e: Expr, output: QueryOperationSpace): Expr {
-  if (exprIsAggregate(e)) return e;
-  if (e.node === 'field') {
-    const name = output.outputNameOfDimension(e.path);
-    return name === undefined ? e : {node: 'outputField', name};
-  }
-  return exprMapKids(e, kid => readGroupedFields(kid, output));
+function readGroupedExpressions(e: Expr, grouped: Map<string, string>): Expr {
+  if (isAggregateNode(e)) return e;
+  const name = grouped.get(exprKey(e));
+  if (name !== undefined) return {node: 'outputField', name};
+  return exprMapKids(e, kid => readGroupedExpressions(kid, grouped));
 }
 
 /** An input dimension the expression reads outside an aggregate */
@@ -203,7 +191,7 @@ function ungroupedDimension(
   e: Expr,
   output: QueryOperationSpace
 ): string | undefined {
-  if (exprIsAggregate(e)) return undefined;
+  if (isAggregateNode(e)) return undefined;
   if (e.node === 'field' && output.inputFieldIsDimension(e.path)) {
     return e.path.join('.');
   }
@@ -237,7 +225,7 @@ export class Filter
     filter: FilterElement,
     queryType?: QueryBuilder['type']
   ): FilterCondition | undefined {
-    const {condition: fExpr} = filter.conditionOf(fs, this.clause);
+    const fExpr = filter.filterCondition(fs, this.clause);
 
     // Aggregates are ALSO checked at SQL generation time, but checking
     // here allows better reflection of errors back to user.
@@ -299,16 +287,29 @@ export class Filter
       if (executeFor.type === 'grouping' && this.clause !== 'where') {
         // As in SQL, a condition on the grouped rows reads an input dimension
         // only inside an aggregate, or where the query groups by it
-        const e = readGroupedFields(fExpr.e, output);
+        const grouped = output.groupedExpressions();
+        const e = readGroupedExpressions(
+          fExpr.e,
+          new Map(grouped.map(g => [exprKey(g.e), g.name]))
+        );
         const field = ungroupedDimension(e, output);
         if (field !== undefined) {
           const reads =
             this.clause === 'having'
               ? 'output fields and aggregates'
               : 'output fields, aggregates and calculations';
+          // An output field computed from it is likely what was meant
+          const from = grouped.find(g =>
+            [...exprWalk(g.e)].some(
+              n => n.node === 'field' && n.path.join('.') === field
+            )
+          );
+          const fix = from
+            ? `Use '${from.name}', or \`where:\` to filter source rows`
+            : 'Use `where:` to filter source rows, or add the field to `group_by:`';
           filter.logError(
             'source-field-in-grouped-filter',
-            `\`${this.clause}:\` can read only ${reads}; '${field}' is not in the output. Use \`where:\` to filter source rows, or add the field to \`group_by:\``
+            `\`${this.clause}:\` can read only ${reads}; '${field}' is not in the output. ${fix}`
           );
           continue;
         }

@@ -16,7 +16,6 @@ import {
   arrayQueryOnlyAggregates,
   arrayQueryReturnsValue,
   activeName,
-  arrayValueNotOneAggregate,
   fieldUsageFrom,
   isQuerySegment,
   mapFieldUsage,
@@ -27,6 +26,7 @@ import {
   getExpandedSegment,
   mergeRefSummaries,
 } from '../../composite-source-utils';
+import {arrayValueNotOneAggregate} from '../../../model/utils';
 import {ErrorFactory} from '../error-factory';
 import {StaticSourceSpace} from '../field-space/static-space';
 import {StructSpaceFieldBase} from '../field-space/struct-space-field-base';

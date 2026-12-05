@@ -616,7 +616,7 @@ function generateAnalyticFragment(
           continue;
         }
       }
-      if (resultStruct.firstSegment.type === 'reduce' || state.laterStage) {
+      if (resultStruct.firstSegment.type === 'reduce' || state.stage0Reader) {
         const orderSQL = windowFieldSQL(state, orderingField.fif, false);
         // const orderSQL = this.generateDimFragment(resultSet, context, arg, state)
         obSQL.push(` ${orderSQL} ${ordering.dir || 'ASC'}`);
@@ -875,8 +875,8 @@ function windowFieldSQL(
   fi: FieldInstanceField,
   forPartition: boolean
 ): string {
-  return state.laterStage
-    ? state.laterStage.column(fi, forPartition)
+  return state.stage0Reader
+    ? state.stage0Reader.column(fi, forPartition)
     : fi.getAnalyticalSQL(forPartition);
 }
 
@@ -896,11 +896,11 @@ export function generateOutputFieldFragment(
     }
     return `(${exprToSQL(resultSet, fi.f.parent, fi.f.fieldDef.e, state)})`;
   }
-  if (state.laterStage) {
+  if (state.stage0Reader) {
     return `(${
       fieldIsAnalytic(fi)
-        ? state.laterStage.calculation(fi)
-        : state.laterStage.column(fi, false)
+        ? state.stage0Reader.calculation(fi)
+        : state.stage0Reader.column(fi, false)
     })`;
   }
   return `(${fi.getAnalyticalSQL(false)})`;
