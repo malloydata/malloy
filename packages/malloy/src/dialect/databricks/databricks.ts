@@ -102,7 +102,8 @@ export class DatabricksDialect extends Dialect {
   supportsCTEinCoorelatedSubQueries = true;
   supportsSafeCast = true;
   dontUnionIndex = false;
-  supportsQualify = true;
+  // Databricks has QUALIFY, but refuses an aggregate function in it
+  supportsQualify = false;
   supportsNesting = true;
   supportsNestedProjectionLimit = true;
   hasLateralColumnAliasInSelect = true;
