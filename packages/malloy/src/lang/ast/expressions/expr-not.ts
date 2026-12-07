@@ -11,7 +11,7 @@ import {Unary} from './unary';
 
 export class ExprNot extends Unary {
   elementType = 'not';
-  legalChildTypes = [TDU.boolT, TDU.nullT];
+  legalChildTypes = [...TDU.anyBoolT, TDU.nullT];
   constructor(expr: ExpressionDef) {
     super(expr);
   }

@@ -118,6 +118,24 @@ describe('having:', () => {
     }
   );
 
+  it('combines all() with and, or and not', async () => {
+    const expected = await rowsOf(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count(), a is all(count())
+    } -> {
+      where: (c < 2 or c / a > 0.05) and not (state = 'TX' and c < 0)
+      select: state, c
+      order_by: state
+    }`);
+    expect(expected.length).toBeGreaterThan(1);
+    await expect(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count()
+      having: (c < 2 or count() / all(count()) > 0.05) and not (c < 0)
+      order_by: state
+    }`).toEqualResult(emptyModel, expected);
+  });
+
   it('reads an output field defined below it', async () => {
     await expect(`run: ${source} -> {
       having: s = 'RI'

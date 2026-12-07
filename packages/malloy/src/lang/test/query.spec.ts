@@ -1524,6 +1524,17 @@ describe('query:', () => {
           run: p(threshold is 3) -> v
         `).toTranslate();
       });
+      test('and, or and not take all() and aggregates', () => {
+        const [cond] = havingList(
+          'run: a -> { group_by: astr; aggregate: c is count(); having: c > 1 and not (count() / all(count()) > 0.5 or c < 0) }'
+        );
+        expect(cond.expressionType).toBe('ungrouped_aggregate');
+      });
+      test('and with all() in aggregate:, and not of an aggregate', () => {
+        expect(
+          'run: a -> { group_by: astr; aggregate: big is count() / all(count()) > 0.5 and count() > 3, small is not (count() > 3) }'
+        ).toTranslate();
+      });
       test("an aggregate's where: reads the source", () => {
         // The output `astr` is a number; the source `astr` is a string
         expect(
