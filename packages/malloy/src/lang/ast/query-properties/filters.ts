@@ -8,7 +8,9 @@ import type {FilterCondition} from '../../../model/malloy_types';
 import {
   expressionIsAggregate,
   expressionIsAnalytic,
+  expressionIsScalar,
 } from '../../../model/malloy_types';
+import {exprWalk} from '../../../model/utils';
 import {isNotUndefined} from '../../utils';
 import {ExprCompare, ExprEquality} from '../expressions/expr-compare';
 import {ExprIdReference} from '../expressions/expr-id-reference';
@@ -20,6 +22,7 @@ import type {FieldSpace} from '../types/field-space';
 import {isLiteral, type Literal} from '../types/literal';
 import {ListOf, MalloyElement} from '../types/malloy-element';
 import type {QueryBuilder} from '../types/query-builder';
+import {HavingSpace} from '../field-space/having-space';
 import type {QueryPropertyInterface} from '../types/query-property-interface';
 import {LegalRefinementStage} from '../types/query-property-interface';
 import {ExprFilterExpression} from '../expressions/expr-filter-expr';
@@ -98,6 +101,9 @@ export class FilterElement extends MalloyElement {
       stableFilter,
       isSourceFilter: false,
     };
+    if (exprVal.ungroupings !== undefined) {
+      exprCond.ungroupings = exprVal.ungroupings;
+    }
     return exprCond;
   }
 
@@ -214,10 +220,20 @@ export class Filter
 
   queryExecute(executeFor: QueryBuilder) {
     const filterFS = this.havingClause
-      ? executeFor.resultFS
+      ? new HavingSpace(executeFor.resultFS)
       : executeFor.inputFS;
     for (const filter of this.list) {
-      const fExpr = this.checkedFilterCondition(filterFS, filter);
+      let fExpr = this.checkedFilterCondition(filterFS, filter);
+      if (
+        fExpr !== undefined &&
+        this.havingClause &&
+        expressionIsScalar(fExpr.expressionType) &&
+        ![...exprWalk(fExpr.e)].some(e => e.node === 'outputField')
+      ) {
+        // Reading no output field and no aggregate, the condition keeps or
+        // drops the whole result, as SQL's HAVING does
+        fExpr = {...fExpr, expressionType: 'aggregate'};
+      }
       if (fExpr !== undefined) {
         executeFor.filters.push(fExpr);
         executeFor.resultFS.addFieldUserFromFilter(fExpr);

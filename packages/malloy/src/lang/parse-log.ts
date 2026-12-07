@@ -243,6 +243,9 @@ type MessageParameterTypes = {
   'group-by-aggregate': string;
   'non-boolean-filter': string;
   'analytic-in-having': string;
+  'source-field-in-having': string;
+  'output-field-in-aggregate': string;
+  'calculate-with-late-having': string;
   'analytic-in-where': string;
   'aggregate-in-where': string;
   'order-by-not-found-in-output': string;

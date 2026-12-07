@@ -56,6 +56,7 @@ import {
   isIndexSegment,
   isBaseTable,
   expressionIsAnalytic,
+  expressionIsUngroupedAggregate,
   isTemporalType,
   fieldUsageFrom,
 } from './malloy_types';
@@ -340,6 +341,13 @@ function filterKind(cond: FilterCondition): FilterKind | undefined {
     if (e.node === 'outputField') return 'dimensionHaving';
   }
   return 'where';
+}
+
+/** Does this result's having: read all() or exclude(), which HAVING can't hold? */
+function havingReadsUngrouped(resultSet: FieldInstanceResult): boolean {
+  return (resultSet.firstSegment.filterList ?? []).some(c =>
+    expressionIsUngroupedAggregate(c.expressionType)
+  );
 }
 
 /** Query builder object. */
@@ -1969,7 +1977,10 @@ export class QueryQuery extends QueryField {
     const having = this.generateSQLFilters(resultSet, 'having');
     if (!having.empty()) {
       // if we have no children, the having can run at the root level
-      if (resultSet.childGroups.length === 1) {
+      if (
+        resultSet.childGroups.length === 1 &&
+        !havingReadsUngrouped(resultSet)
+      ) {
         resultSet
           .root()
           .havings.add(
@@ -2124,6 +2135,12 @@ export class QueryQuery extends QueryField {
       }
 
       for (const result of resultsWithHavingOrLimit) {
+        // A result with no nests drops its own rows
+        if (result.hasHaving && result.childGroups.length === 1) {
+          limitSimpleFilters.push(
+            `(GROUP_SET = ${result.groupSet} AND __delete__${result.groupSet} = 1)`
+          );
+        }
         const limit = result.getLimit();
         // if we have a limit
         if (limit) {
@@ -2206,7 +2223,7 @@ export class QueryQuery extends QueryField {
       if (limitSimpleFilters.length > 0) {
         simpleLimits = ` NOT (${limitSimpleFilters.join('\n OR ')})`;
       }
-      if (hasAnyLimits && !hasResultsWithChildren) {
+      if (limitSimpleFilters.length > 0 && !hasResultsWithChildren) {
         lastStageName = stageWriter.addStage(
           `SELECT * FROM ${lastStageName}\n WHERE ${simpleLimits}\n`
         );
@@ -3273,7 +3290,10 @@ export class QueryQuery extends QueryField {
     // A complex query needs the group-set fan-out unless it has just one group
     // set (only single-stage projection nests), in which case generateSimpleSQL
     // emits the same no-fan-out form a non-nested query gets.
-    if (this.rootResult.isComplexQuery && !this.canUseSingleGroupSetSQL()) {
+    if (
+      (this.rootResult.isComplexQuery && !this.canUseSingleGroupSetSQL()) ||
+      havingReadsUngrouped(this.rootResult)
+    ) {
       return this.generateComplexSQL(stageWriter);
     }
     return this.generateSimpleSQL(stageWriter);

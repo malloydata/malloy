@@ -171,6 +171,7 @@ export interface FilterCondition extends ExprE {
   filterView?: string;
   stableFilter?: Malloy.Filter;
   isSourceFilter?: boolean;
+  ungroupings?: AggregateUngrouping[];
 }
 
 export interface FilteredExpr extends ExprWithKids {

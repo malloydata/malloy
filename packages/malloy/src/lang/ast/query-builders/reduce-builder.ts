@@ -16,6 +16,8 @@ import {
   canOrderBy,
   expressionIsAggregate,
   expressionIsAnalytic,
+  expressionIsScalar,
+  expressionIsUngroupedAggregate,
   hasExpression,
   isPartialSegment,
   isQuerySegment,
@@ -156,6 +158,7 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
     }
     const reduceSegment = this.resultFS.getQuerySegment(from);
     this.refineFrom(from, reduceSegment);
+    this.checkCalculateWithHaving(reduceSegment);
 
     if (reduceSegment.orderBy) {
       // In the modern world, we will ONLY allow names and not numbers in order by lists
@@ -214,5 +217,36 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
       }
     }
     return reduceSegment;
+  }
+
+  /**
+   * A `having:` in a result with a nest, or one that reads `all()` or
+   * `exclude()`, drops rows after the windows of `calculate:` have run, so
+   * they would count the dropped rows
+   */
+  private checkCalculateWithHaving(segment: QuerySegment): void {
+    const hasNest = segment.queryFields.some(f => {
+      if (f.type === 'turtle') return true;
+      if (f.type !== 'fieldref') return false;
+      const found = this.inputFS.lookup(f.path.map(n => new FieldName(n)));
+      return found.found?.typeDesc().type === 'turtle';
+    });
+    const lateHaving = (segment.filterList ?? []).some(
+      f =>
+        !expressionIsScalar(f.expressionType) &&
+        (hasNest || expressionIsUngroupedAggregate(f.expressionType))
+    );
+    const hasCalculate = segment.queryFields.some(
+      f =>
+        f.type !== 'fieldref' &&
+        hasExpression(f) &&
+        expressionIsAnalytic(f.expressionType)
+    );
+    if (lateHaving && hasCalculate) {
+      this.resultFS.logError(
+        'calculate-with-late-having',
+        "`calculate:` can't be used here with `having:`: its windows would count the rows `having:` drops. Move the `calculate:` to the next stage: `-> { ... calculate: ... }`"
+      );
+    }
   }
 }

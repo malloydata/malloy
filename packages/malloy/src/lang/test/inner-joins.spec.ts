@@ -128,11 +128,6 @@ describe('joins a where: requires are inner', () => {
       `)
     ).toEqual([]);
   });
-  test('a having: with no aggregate is written in WHERE, and counts', () => {
-    expect(innerJoins('run: s -> { group_by: ai; having: o.ai > 1 }')).toEqual([
-      'o',
-    ]);
-  });
   test('a having: on an output column does not', () => {
     expect(
       innerJoins('run: s -> { group_by: x is o.ai; having: x > 1 }')

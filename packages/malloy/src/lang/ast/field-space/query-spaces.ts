@@ -138,6 +138,12 @@ export abstract class QueryOperationSpace
     return this;
   }
 
+  /** Look up `path` among this query's output fields only */
+  lookupOutput(path: FieldName[]): LookupResult {
+    const result = super.lookup(path);
+    return result.found ? {...result, isOutputField: true} : result;
+  }
+
   isQueryOutputSpace() {
     return true;
   }

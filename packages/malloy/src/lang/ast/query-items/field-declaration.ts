@@ -270,6 +270,15 @@ export class FieldDefinitionValue extends SpaceField {
     // the field is defined in a group_by expression (ex: `group_by: a.day`).
     // In this case, this.exprDef.fieldDef() only ever returns an
     // AtomicFieldDef anyways, so it is safe in this particular implementation.
+    // A query's output field reads the query's input, so its own name in its
+    // definition is the input field (ex: `group_by: a.day` read by `having:`)
+    if (
+      this.defInSource === undefined &&
+      this.exprDef.outputsValue() &&
+      this.space.isQueryFieldSpace()
+    ) {
+      return this.getQueryFieldDef(this.space.inputSpace());
+    }
     const def =
       this.defInSource ??
       this.defInQuery ??
