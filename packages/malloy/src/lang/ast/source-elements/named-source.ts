@@ -32,6 +32,7 @@ import {ExprIdReference} from '../expressions/expr-id-reference';
 import {ParameterSpace} from '../field-space/parameter-space';
 import type {HasParameter} from '../parameters/has-parameter';
 import {checkFilterExpression} from '../types/expression-def';
+import {exprMap} from '../../../model/utils';
 
 export class NamedSource extends Source {
   elementType = 'namedSource';
@@ -297,6 +298,31 @@ export class NamedSource extends Source {
           ...safeRecordGet(base.parameters, paramName)!,
         };
       }
+    }
+
+    // Keep the arguments the base itself bound. A value that reads one of
+    // the base's parameters now reads the argument passed for it here.
+    const baseParamValues = {...outArguments};
+    for (const argName in base.arguments) {
+      if (argName in outArguments) {
+        continue;
+      }
+      const argument = safeRecordGet(base.arguments, argName)!;
+      outArguments[argName] = {
+        ...argument,
+        value:
+          argument.value === null
+            ? null
+            : exprMap(argument.value, frag => {
+                if (frag.node === 'parameter') {
+                  const bound = safeRecordGet(baseParamValues, frag.path[0]);
+                  if (bound?.value) {
+                    return bound.value;
+                  }
+                }
+                return frag;
+              }),
+      };
     }
 
     const ret = {...base, parameters: outParameters, arguments: outArguments};
