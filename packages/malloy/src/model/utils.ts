@@ -12,6 +12,7 @@ import type {
   Expr,
   ExprWithKids,
   FieldDef,
+  FilterCondition,
   GenericSQLExpr,
   GivenTypeDef,
   ModelDef,
@@ -21,6 +22,9 @@ import type {
 import {
   exprHasE,
   exprHasKids,
+  expressionIsCalculation,
+  expressionIsScalar,
+  expressionIsUngroupedAggregate,
   fieldIsIntrinsic,
   activeName,
   mkSafeRecord,
@@ -394,4 +398,38 @@ export function mkModelDef(
     queryList: [],
     dependencies: {},
   };
+}
+
+/**
+ * What a condition in a query's `filterList` filters. A `where:` reads the
+ * source and filters the rows every aggregate reads, ungrouped ones included.
+ * A `having:` on a dimension is a scalar too, but reads output fields: it keeps
+ * or drops result rows and changes no aggregate. Any other `having:`, one that
+ * reads an aggregate or one that reads nothing but constants, keeps or drops
+ * result rows after grouping, as SQL's HAVING does.
+ */
+export type FilterKind = 'where' | 'dimensionHaving' | 'having';
+
+export function filterKind(cond: FilterCondition): FilterKind | undefined {
+  if (expressionIsCalculation(cond.expressionType)) return 'having';
+  if (!expressionIsScalar(cond.expressionType)) return undefined;
+  for (const e of exprWalk(cond.e)) {
+    if (e.node === 'outputField') return 'dimensionHaving';
+  }
+  return cond.clause === 'having' ? 'having' : 'where';
+}
+
+/**
+ * Does a query stage's `having:` read all() or exclude()? SQL's HAVING can't
+ * hold the window they compile to, so such a `having:` drops rows in a stage
+ * after the grouping, as one in a result with nests does. A `calculate:`
+ * beside a `having:` that drops rows that late would count the dropped rows,
+ * so the translator refuses it, and the compiler checks.
+ */
+export function havingReadsUngrouped(
+  filterList: FilterCondition[] | undefined
+): boolean {
+  return (filterList ?? []).some(c =>
+    expressionIsUngroupedAggregate(c.expressionType)
+  );
 }

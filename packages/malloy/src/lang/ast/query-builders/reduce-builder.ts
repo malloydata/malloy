@@ -16,8 +16,6 @@ import {
   canOrderBy,
   expressionIsAggregate,
   expressionIsAnalytic,
-  expressionIsScalar,
-  expressionIsUngroupedAggregate,
   hasExpression,
   isPartialSegment,
   isQuerySegment,
@@ -25,9 +23,11 @@ import {
   isTemporalType,
 } from '../../../model/malloy_types';
 
+import {filterKind, havingReadsUngrouped} from '../../../model/utils';
 import {ErrorFactory} from '../error-factory';
 import type {SourceFieldSpace} from '../types/field-space';
 import {FieldName} from '../types/field-space';
+import {Filter} from '../query-properties/filters';
 import {Limit} from '../query-properties/limit';
 import {Ordering} from '../query-properties/ordering';
 import type {QueryProperty} from '../types/query-property';
@@ -55,8 +55,15 @@ export abstract class QuerySegmentBuilder implements QueryBuilder {
   abstract resultFS: QueryOperationSpace;
   abstract readonly type: 'grouping' | 'project';
   filters: FilterCondition[] = [];
+  // `having:` reads the output, so it runs in `finalize`, once every output
+  // field is defined, wherever it is written
+  private havings: Filter[] = [];
 
   execute(qp: QueryProperty): void {
+    if (qp instanceof Filter && qp.havingClause) {
+      this.havings.push(qp);
+      return;
+    }
     if (qp.queryExecute) {
       qp.queryExecute(this);
       return;
@@ -85,6 +92,12 @@ export abstract class QuerySegmentBuilder implements QueryBuilder {
   }
 
   abstract finalize(fromSeg: PipeSegment | undefined): PipeSegment;
+
+  protected executeHavings(): void {
+    for (const having of this.havings) {
+      having.queryExecute(this);
+    }
+  }
 
   get refSummary(): RefSummary | undefined {
     return this.resultFS.refSummary;
@@ -144,6 +157,7 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
   }
 
   finalize(fromSeg: PipeSegment | undefined): PipeSegment {
+    this.executeHavings();
     let from: ReduceSegment | PartialSegment | undefined;
     if (fromSeg) {
       if (isReduceSegment(fromSeg) || isPartialSegment(fromSeg)) {
@@ -221,31 +235,28 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
 
   /**
    * A `having:` in a result with a nest, or one that reads `all()` or
-   * `exclude()`, drops rows after the windows of `calculate:` have run, so
-   * they would count the dropped rows
+   * `exclude()`, drops rows after the windows of `calculate:` have run
+   * (see `havingReadsUngrouped`), so they would count the dropped rows
    */
   private checkCalculateWithHaving(segment: QuerySegment): void {
+    const filters = segment.filterList ?? [];
+    if (!filters.some(f => filterKind(f) === 'having')) return;
     const hasNest = segment.queryFields.some(f => {
       if (f.type === 'turtle') return true;
       if (f.type !== 'fieldref') return false;
       const found = this.inputFS.lookup(f.path.map(n => new FieldName(n)));
       return found.found?.typeDesc().type === 'turtle';
     });
-    const lateHaving = (segment.filterList ?? []).some(
-      f =>
-        !expressionIsScalar(f.expressionType) &&
-        (hasNest || expressionIsUngroupedAggregate(f.expressionType))
-    );
     const hasCalculate = segment.queryFields.some(
       f =>
         f.type !== 'fieldref' &&
         hasExpression(f) &&
         expressionIsAnalytic(f.expressionType)
     );
-    if (lateHaving && hasCalculate) {
+    if (hasCalculate && (hasNest || havingReadsUngrouped(filters))) {
       this.resultFS.logError(
-        'calculate-with-late-having',
-        "`calculate:` can't be used here with `having:`: its windows would count the rows `having:` drops. Move the `calculate:` to the next stage: `-> { ... calculate: ... }`"
+        'calculate-with-having',
+        "`calculate:` can't be used with this `having:`. Move the `calculate:` to the next stage: `-> { calculate: ... }`"
       );
     }
   }

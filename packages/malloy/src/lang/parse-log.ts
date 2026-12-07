@@ -245,7 +245,7 @@ type MessageParameterTypes = {
   'analytic-in-having': string;
   'source-field-in-having': string;
   'output-field-in-aggregate': string;
-  'calculate-with-late-having': string;
+  'calculate-with-having': string;
   'analytic-in-where': string;
   'aggregate-in-where': string;
   'order-by-not-found-in-output': string;

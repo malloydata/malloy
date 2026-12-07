@@ -14,7 +14,6 @@ import {ListOf} from '../types/malloy-element';
 import type {OpDesc} from '../types/op-desc';
 import type {QueryProperty} from '../types/query-property';
 import {QueryClass} from '../types/query-property-interface';
-import {Filter} from './filters';
 import {PartialBuilder} from '../query-builders/partial-builder';
 import type {QueryOperationSpace} from '../field-space/query-spaces';
 import {modernizeTermsForUserText} from '../../utils';
@@ -94,15 +93,7 @@ export class QOpDesc extends ListOf<QueryProperty> {
     isNestIn: QueryOperationSpace | undefined
   ): OpDesc {
     const build = this.getBuilder(inputFS, isNestIn, this);
-    // `having:` reads the output, so it runs once every output field is
-    // defined, wherever it is written
-    const isHaving = (qp: QueryProperty) =>
-      qp instanceof Filter && qp.havingClause === true;
-    const ordered = [
-      ...this.list.filter(qp => !isHaving(qp)),
-      ...this.list.filter(isHaving),
-    ];
-    for (const qp of ordered) {
+    for (const qp of this.list) {
       if (
         this.opClass &&
         qp.forceQueryClass &&

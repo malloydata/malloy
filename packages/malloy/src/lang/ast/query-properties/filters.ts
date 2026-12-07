@@ -8,9 +8,7 @@ import type {FilterCondition} from '../../../model/malloy_types';
 import {
   expressionIsAggregate,
   expressionIsAnalytic,
-  expressionIsScalar,
 } from '../../../model/malloy_types';
-import {exprWalk} from '../../../model/utils';
 import {isNotUndefined} from '../../utils';
 import {ExprCompare, ExprEquality} from '../expressions/expr-compare';
 import {ExprIdReference} from '../expressions/expr-id-reference';
@@ -224,15 +222,8 @@ export class Filter
       : executeFor.inputFS;
     for (const filter of this.list) {
       let fExpr = this.checkedFilterCondition(filterFS, filter);
-      if (
-        fExpr !== undefined &&
-        this.havingClause &&
-        expressionIsScalar(fExpr.expressionType) &&
-        ![...exprWalk(fExpr.e)].some(e => e.node === 'outputField')
-      ) {
-        // Reading no output field and no aggregate, the condition keeps or
-        // drops the whole result, as SQL's HAVING does
-        fExpr = {...fExpr, expressionType: 'aggregate'};
+      if (fExpr !== undefined && this.havingClause) {
+        fExpr = {...fExpr, clause: 'having'};
       }
       if (fExpr !== undefined) {
         executeFor.filters.push(fExpr);

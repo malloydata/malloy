@@ -46,7 +46,6 @@ import {
   hasExpression,
   isAtomic,
   TD,
-  expressionIsCalculation,
   expressionIsScalar,
   activeName,
   fieldIsIntrinsic,
@@ -56,7 +55,6 @@ import {
   isIndexSegment,
   isBaseTable,
   expressionIsAnalytic,
-  expressionIsUngroupedAggregate,
   isTemporalType,
   fieldUsageFrom,
 } from './malloy_types';
@@ -68,7 +66,10 @@ import {
   groupingKey,
   caseGroup,
   exprWalk,
+  filterKind,
+  havingReadsUngrouped,
 } from './utils';
+import type {FilterKind} from './utils';
 import type {JoinInstance} from './join_instance';
 import {
   QueryStruct,
@@ -323,31 +324,6 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
   };
   visit(ji, true);
   return found;
-}
-
-/**
- * What a condition in a query's `filterList` filters. A `where:` reads the
- * source and filters the rows every aggregate reads, ungrouped ones included.
- * A `having:` on a dimension is a scalar too, but reads output fields: it keeps
- * or drops result rows and changes no aggregate. Any other `having:` reads an
- * aggregate.
- */
-type FilterKind = 'where' | 'dimensionHaving' | 'having';
-
-function filterKind(cond: FilterCondition): FilterKind | undefined {
-  if (expressionIsCalculation(cond.expressionType)) return 'having';
-  if (!expressionIsScalar(cond.expressionType)) return undefined;
-  for (const e of exprWalk(cond.e)) {
-    if (e.node === 'outputField') return 'dimensionHaving';
-  }
-  return 'where';
-}
-
-/** Does this result's having: read all() or exclude(), which HAVING can't hold? */
-function havingReadsUngrouped(resultSet: FieldInstanceResult): boolean {
-  return (resultSet.firstSegment.filterList ?? []).some(c =>
-    expressionIsUngroupedAggregate(c.expressionType)
-  );
 }
 
 /** Query builder object. */
@@ -1979,7 +1955,7 @@ export class QueryQuery extends QueryField {
       // if we have no children, the having can run at the root level
       if (
         resultSet.childGroups.length === 1 &&
-        !havingReadsUngrouped(resultSet)
+        !havingReadsUngrouped(resultSet.firstSegment.filterList)
       ) {
         resultSet
           .root()
@@ -1989,6 +1965,13 @@ export class QueryQuery extends QueryField {
             } AND (${having.sql()})))`
           );
       } else {
+        for (const fi of resultSet.fields()) {
+          if (fi instanceof FieldInstanceField && fieldIsAnalytic(fi)) {
+            throw new Error(
+              'Internal error: a calculate: beside a having: that drops rows after grouping'
+            );
+          }
+        }
         resultSet.hasHaving = true;
         output.columns.push(
           aliasedColumn(
@@ -2878,7 +2861,11 @@ export class QueryQuery extends QueryField {
         nested?: NestedArrayAggregate;
       }
     | {why: string} {
-    if (!filters.every(f => expressionIsScalar(f.expressionType))) {
+    if (
+      !filters.every(
+        f => f.clause !== 'having' && expressionIsScalar(f.expressionType)
+      )
+    ) {
       return {why: 'it has a `having:`'};
     }
     // Each condition joined by a top-level `and` is placed on its own, so
@@ -3292,7 +3279,7 @@ export class QueryQuery extends QueryField {
     // emits the same no-fan-out form a non-nested query gets.
     if (
       (this.rootResult.isComplexQuery && !this.canUseSingleGroupSetSQL()) ||
-      havingReadsUngrouped(this.rootResult)
+      havingReadsUngrouped(this.rootResult.firstSegment.filterList)
     ) {
       return this.generateComplexSQL(stageWriter);
     }

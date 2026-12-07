@@ -132,6 +132,15 @@ The translator defines the interface for transforming AST into IR.
 - A nest's view (`NestFieldDeclaration`) is built against the query's input
   space whichever space asks for it, the output space included (a `having:`
   which names the nest), and the definition is built once and kept.
+- A `having:` reads names through `HavingSpace`, as in SQL: outside an
+  aggregate, the query's output fields, then the source's measures and
+  parameters; a source dimension is an error. Every aggregate reads its
+  operands through `aggregateOperandSpace(fs)`, the query's input, so inside
+  an aggregate a `having:` reads the source. The query builder runs `having:`
+  in `finalize`, after every output field is defined.
+- A query's output field (`group_by: t.month`) reads the query's input, so its
+  own name in its definition is the input field, even when the output field is
+  read before the query is finished (`FieldDefinitionValue.fieldDef`).
 
 #### Steps
 

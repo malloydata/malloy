@@ -17,15 +17,15 @@ import {SpaceField} from '../types/space-field';
 
 /**
  * The names a `having:` reads, as in SQL: outside an aggregate, the query's
- * output fields; inside one, the source's fields. An aggregate reads the
- * source through `inputSpace()`.
+ * output fields and the source's measures; inside one, the source's fields,
+ * which an aggregate reads through `inputSpace()` (`aggregateOperandSpace`).
  */
 export class HavingSpace extends PassthroughSpace implements QueryFieldSpace {
-  private readonly aggregateInput: AggregateInputSpace;
+  private readonly aggregateInput: HavingInputSpace;
 
   constructor(readonly output: QueryOperationSpace) {
     super(output);
-    this.aggregateInput = new AggregateInputSpace(output);
+    this.aggregateInput = new HavingInputSpace(output);
   }
 
   structDef(): SourceDef {
@@ -58,7 +58,12 @@ export class HavingSpace extends PassthroughSpace implements QueryFieldSpace {
     const name = path.map(n => n.refString).join('.');
     // The query may group by this field under another name
     const groupedAs = this.output.entries().find(([, entry]) => {
-      if (!(entry instanceof SpaceField)) return false;
+      if (
+        !(entry instanceof SpaceField) ||
+        !expressionIsScalar(entry.typeDesc().expressionType)
+      ) {
+        return false;
+      }
       const def = entry.getQueryFieldDef(this.output.inputSpace());
       const e =
         def?.type === 'fieldref'
@@ -95,10 +100,10 @@ export class HavingSpace extends PassthroughSpace implements QueryFieldSpace {
 }
 
 /**
- * The source, as an aggregate in a `having:` reads it. An output field is
- * not there, which the error says.
+ * The query's input space, as an aggregate in a `having:` reads it: the same
+ * fields, and an error that says so when a name is an output field
  */
-class AggregateInputSpace extends PassthroughSpace implements QueryFieldSpace {
+class HavingInputSpace extends PassthroughSpace {
   constructor(readonly output: QueryOperationSpace) {
     super(output.inputSpace());
   }
@@ -118,7 +123,7 @@ class AggregateInputSpace extends PassthroughSpace implements QueryFieldSpace {
       return {
         error: {
           code: 'output-field-in-aggregate',
-          message: `aggregate functions can read only fields declared in the source; '${name}' is not defined in the source`,
+          message: `'${name}' is an output field; inside an aggregate, use source fields, as in \`all(count())\``,
           at: path[0],
         },
         found: undefined,

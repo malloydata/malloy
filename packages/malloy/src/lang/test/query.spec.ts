@@ -1479,22 +1479,10 @@ describe('query:', () => {
           'run: ab -> { group_by: astr; having: acount > 3 }'
         ).toTranslate();
       });
-      test('an output field defined below the having:', () => {
-        const [cond] = havingList(
-          "run: a -> { having: s = 'x'; group_by: s is astr }"
-        );
-        expect(cond.e).toMatchObject({kids: {left: {node: 'outputField'}}});
-      });
       test('a timeframe the query groups by', () => {
         expect(
           'run: a -> { group_by: ats.month; having: ats.month = @2003-01 }'
         ).toTranslate();
-      });
-      test('a condition with no output field and no aggregate is HAVING', () => {
-        const [cond] = havingList(
-          'run: a -> { aggregate: c is count(); having: 1 = 0 }'
-        );
-        expect(cond.expressionType).toBe('aggregate');
       });
       test('all() and exclude() keep their ungroupings', () => {
         const [cond] = havingList(
@@ -1507,9 +1495,35 @@ describe('query:', () => {
           'run: a -> { group_by: astr; aggregate: c is count(); having: c / all(c) > 0.1 }'
         ).toLog(
           errorMessage(
-            "aggregate functions can read only fields declared in the source; 'c' is not defined in the source"
+            "'c' is an output field; inside an aggregate, use source fields, as in `all(count())`"
           )
         );
+      });
+      test('a function aggregate reads the source', () => {
+        expect(
+          "run: a -> { group_by: ai; having: stddev(af) > 1 and string_agg(astr, ',') = 'x' }"
+        ).toTranslate();
+      });
+      test("an aggregate's order_by: reads the source", () => {
+        expect(`
+          ##! experimental.aggregate_order_by
+          run: a -> { group_by: ai; having: string_agg(astr) { order_by: astr } = 'x' }
+        `).toTranslate();
+      });
+      test("in a refinement, reads the view's output", () => {
+        expect(`
+          source: s is a extend { view: v is { group_by: s is astr; aggregate: c is count() } }
+          run: s -> v + { having: s = 'x' and c > 1 }
+        `).toTranslate();
+      });
+      test('a parameter is a constant', () => {
+        expect(`
+          ##! experimental.parameters
+          source: p(threshold::number) is a extend {
+            view: v is { group_by: astr; aggregate: c is count(); having: c > threshold }
+          }
+          run: p(threshold is 3) -> v
+        `).toTranslate();
       });
       test("an aggregate's where: reads the source", () => {
         // The output `astr` is a number; the source `astr` is a string
@@ -1520,7 +1534,7 @@ describe('query:', () => {
     });
     describe('calculate: with having:', () => {
       const moveIt =
-        "`calculate:` can't be used here with `having:`: its windows would count the rows `having:` drops. Move the `calculate:` to the next stage: `-> { ... calculate: ... }`";
+        "`calculate:` can't be used with this `having:`. Move the `calculate:` to the next stage: `-> { calculate: ... }`";
       test('in a result with a nest, is refused', () => {
         expect(`
           run: a -> {

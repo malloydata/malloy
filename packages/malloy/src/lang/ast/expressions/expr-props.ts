@@ -20,9 +20,9 @@ import {mergeGroupedBys, type ExprValue} from '../types/expr-value';
 import {ExpressionDef} from '../types/expression-def';
 import type {FieldPropStatement} from '../types/field-prop-statement';
 import type {FieldSpace} from '../types/field-space';
+import {aggregateOperandSpace} from '../types/field-space';
 import {ExprFunc} from './expr-func';
 import {GroupedBy} from './grouped_by';
-import {HavingSpace} from '../field-space/having-space';
 
 export class ExprProps extends ExpressionDef {
   elementType = 'expression with props';
@@ -47,8 +47,7 @@ export class ExprProps extends ExpressionDef {
         );
         return expr;
       }
-      // Inside an aggregate in a `having:`, names read the source
-      const filterFS = fs instanceof HavingSpace ? fs.inputSpace() : fs;
+      const filterFS = aggregateOperandSpace(fs);
       const filterList: FilterCondition[] = [];
       for (const where of wheres) {
         const testList = where.getFilterList(filterFS);

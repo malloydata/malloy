@@ -11,12 +11,12 @@ import {
 } from '../../../model/malloy_types';
 
 import {QuerySpace} from '../field-space/query-spaces';
-import {HavingSpace} from '../field-space/having-space';
 import {ReferenceField} from '../field-space/reference-field';
 import * as TDU from '../typedesc-utils';
 import type {ExprValue} from '../types/expr-value';
 import {ExpressionDef} from '../types/expression-def';
 import type {FieldName, FieldSpace} from '../types/field-space';
+import {aggregateOperandSpace} from '../types/field-space';
 
 export class ExprUngroup extends ExpressionDef {
   legalChildTypes = TDU.anyAtomicT;
@@ -30,10 +30,7 @@ export class ExprUngroup extends ExpressionDef {
   }
 
   protected computeExpression(fs: FieldSpace): ExprValue {
-    // Inside an aggregate in a `having:`, names read the source
-    const exprVal = this.expr.getExpression(
-      fs instanceof HavingSpace ? fs.inputSpace() : fs
-    );
+    const exprVal = this.expr.getExpression(aggregateOperandSpace(fs));
     if (exprVal.type === 'error') {
       return exprVal;
     }

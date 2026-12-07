@@ -133,6 +133,73 @@ describe('having:', () => {
     }`).toMatchResult(emptyModel, {s: 'RI'});
   });
 
+  it('reads a function aggregate', async () => {
+    const expected = await rowsOf(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count(), sd is stddev(elevation)
+    } -> {
+      where: sd > 1400
+      select: state, c
+      order_by: state
+    }`);
+    expect(expected.length).toBeGreaterThan(0);
+    await expect(`run: ${source} -> {
+      group_by: state
+      aggregate: c is count()
+      having: stddev(elevation) > 1400
+      order_by: state
+    }`).toEqualResult(emptyModel, expected);
+  });
+
+  it('in a refinement, reads the view', async () => {
+    await expect(`
+      source: s is ${source} extend {
+        view: by_state is { group_by: st is state; aggregate: c is count() }
+      }
+      run: s -> by_state + { having: st = 'RI' }
+    `).toMatchResult(emptyModel, {st: 'RI'});
+  });
+
+  it('with no group_by: and a false aggregate, returns no rows', async () => {
+    await expect(`run: ${source} -> {
+      aggregate: c is count()
+      having: c < 0
+    }`).toEqualResult(emptyModel, []);
+  });
+
+  test.when(testDatabase.dialect.supportsNesting)(
+    'reads all() beside a sibling nest with limit:',
+    async () => {
+      const kept = await rowsOf(`run: ${source} -> {
+        where: fac_type = 'SEAPLANE BASE'
+        group_by: state
+        aggregate: c is count(), a is all(count())
+      } -> {
+        where: c / a > 0.1
+        select: state
+        order_by: state
+      }`);
+      expect(kept.length).toBeGreaterThan(0);
+      await expect(`run: ${source} -> {
+        where: fac_type = 'SEAPLANE BASE'
+        group_by: fac_type
+        nest: by_state is {
+          group_by: state
+          having: count() / all(count()) > 0.1
+          order_by: state
+        }
+        nest: top_city is {
+          group_by: city
+          aggregate: c is count()
+          order_by: c desc, city
+          limit: 1
+        }
+      } -> {
+        select: by_state
+      }`).toEqualResult(emptyModel, [{by_state: kept}]);
+    }
+  );
+
   it("reads the source inside an aggregate's where:", async () => {
     const expected = await rowsOf(`run: ${source} -> {
       where: state = 'RI'
