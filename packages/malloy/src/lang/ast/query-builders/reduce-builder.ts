@@ -16,6 +16,7 @@ import {
   canOrderBy,
   expressionIsAggregate,
   expressionIsAnalytic,
+  expressionIsScalar,
   hasExpression,
   isPartialSegment,
   isQuerySegment,
@@ -57,7 +58,7 @@ export abstract class QuerySegmentBuilder implements QueryBuilder {
   filters: FilterCondition[] = [];
   // `having:` reads the output, so it runs in `finalize`, once every output
   // field is defined, wherever it is written
-  private havings: Filter[] = [];
+  protected havings: Filter[] = [];
 
   execute(qp: QueryProperty): void {
     if (qp instanceof Filter && qp.havingClause) {
@@ -93,10 +94,13 @@ export abstract class QuerySegmentBuilder implements QueryBuilder {
 
   abstract finalize(fromSeg: PipeSegment | undefined): PipeSegment;
 
-  protected executeHavings(): void {
+  /** Runs the `having:`s, and returns the conditions they added */
+  protected executeHavings(): Set<FilterCondition> {
+    const before = this.filters.length;
     for (const having of this.havings) {
       having.queryExecute(this);
     }
+    return new Set(this.filters.slice(before));
   }
 
   get refSummary(): RefSummary | undefined {
@@ -157,7 +161,7 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
   }
 
   finalize(fromSeg: PipeSegment | undefined): PipeSegment {
-    this.executeHavings();
+    const havingConditions = this.executeHavings();
     let from: ReduceSegment | PartialSegment | undefined;
     if (fromSeg) {
       if (isReduceSegment(fromSeg) || isPartialSegment(fromSeg)) {
@@ -172,6 +176,9 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
     }
     const reduceSegment = this.resultFS.getQuerySegment(from);
     this.refineFrom(from, reduceSegment);
+    if (!this.isPartial()) {
+      this.checkHavingHasGroupBy(reduceSegment, havingConditions);
+    }
     this.checkCalculateWithHaving(reduceSegment);
 
     if (reduceSegment.orderBy) {
@@ -231,6 +238,44 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
       }
     }
     return reduceSegment;
+  }
+
+  /** A view with no query type yet, which a refinement completes */
+  protected isPartial(): boolean {
+    return false;
+  }
+
+  /**
+   * A `having:` filters grouped rows. With no `group_by:`, there is one row,
+   * which it could only keep or drop whole.
+   */
+  private checkHavingHasGroupBy(
+    segment: QuerySegment,
+    havingConditions: Set<FilterCondition>
+  ): void {
+    if (havingConditions.size === 0) return;
+    const hasDimension = segment.queryFields.some(f => {
+      if (f.type === 'turtle') return false;
+      if (f.type === 'fieldref') {
+        const found = this.inputFS.lookup(f.path.map(n => new FieldName(n)));
+        const type = found.found?.typeDesc();
+        return (
+          type !== undefined &&
+          type.type !== 'turtle' &&
+          expressionIsScalar(type.expressionType)
+        );
+      }
+      return hasExpression(f) && expressionIsScalar(f.expressionType);
+    });
+    if (!hasDimension) {
+      (this.havings[0] ?? this.resultFS).logError(
+        'having-without-group-by',
+        '`having:` filters grouped rows, and this query has no `group_by:`. Add a `group_by:`, or put the `having:` in the nest it should filter'
+      );
+      segment.filterList = segment.filterList?.filter(
+        f => !havingConditions.has(f)
+      );
+    }
   }
 
   /**

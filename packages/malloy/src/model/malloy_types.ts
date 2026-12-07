@@ -172,8 +172,6 @@ export interface FilterCondition extends ExprE {
   stableFilter?: Malloy.Filter;
   isSourceFilter?: boolean;
   ungroupings?: AggregateUngrouping[];
-  /** The query clause it was written in; absent is a `where:` */
-  clause?: 'having';
 }
 
 export interface FilteredExpr extends ExprWithKids {
@@ -511,9 +509,7 @@ export function arrayValueNotOneAggregate(
   segment: QuerySegment
 ): string | undefined {
   if (
-    (segment.filterList ?? []).some(
-      f => f.clause === 'having' || !expressionIsScalar(f.expressionType)
-    )
+    (segment.filterList ?? []).some(f => !expressionIsScalar(f.expressionType))
   ) {
     return 'it has a `having:`';
   }

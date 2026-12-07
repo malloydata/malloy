@@ -51,7 +51,12 @@ export class IndexBuilder implements QueryBuilder {
   }
 
   execute(qp: QueryProperty): void {
-    if (qp instanceof Filter) {
+    if (qp instanceof Filter && qp.havingClause) {
+      qp.logError(
+        'illegal-operation-in-index-segment',
+        '`having:` is not allowed in an index query; use `where:`'
+      );
+    } else if (qp instanceof Filter) {
       qp.queryExecute(this);
     } else if (qp instanceof Limit) {
       if (this.limit) {

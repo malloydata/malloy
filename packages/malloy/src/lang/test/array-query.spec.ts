@@ -145,17 +145,18 @@ describe('array queries', () => {
     `;
     const having = 'astruct -> { aggregate: n is count(); having: n > 1 }';
     const notOne = 'astruct -> { aggregate: n is column.sum() / count() }';
+    // A `having:` needs a `group_by:`, here as in any query
+    expect(`
+      ##! experimental.array_queries
+      run: a -> { group_by: t is ${having} }
+    `).toLog(errorMessage(/this query has no `group_by:`/));
     // Presto has only its array functions
-    expect(onPresto(having)).toLog(
-      errorMessage(/cannot query this array: it has a `having:`/)
-    );
     expect(onPresto(notOne)).toLog(
       errorMessage(/cannot query this array: `n` is not one aggregate/)
     );
     // Postgres computes one value as a correlated subquery, and DuckDB
     // falls back on one, so neither is limited to one aggregate
     for (const on of [onPostgres, onDuckDB]) {
-      expect(on(having)).toTranslate();
       expect(on(notOne)).toTranslate();
     }
     expect(onPostgres('astruct -> { select: column }')).toLog(

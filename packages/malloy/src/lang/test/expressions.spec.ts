@@ -1424,7 +1424,11 @@ describe('expressions', () => {
       run: a -> {
         group_by: output is 1
         calculate: bar is lag(sum(output))
-      }`).toLog(errorMessage("'output' is not defined"));
+      }`).toLog(
+        errorMessage(
+          "'output' is an output field; inside an aggregate, use the source field it is built from"
+        )
+      );
     });
   });
 

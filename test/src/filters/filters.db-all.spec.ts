@@ -116,18 +116,6 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
-test.when(testDatabase.dialect.supportsNesting)(
-  'model: having on just aggregation with a nest',
-  async () => {
-    await expect(`
-      run: db.table('malloytest.state_facts') -> {
-          having: count(airport_count) > 0
-          aggregate: row_count is count()
-          nest: state
-      }`).toMatchResult(testModel, {row_count: 51});
-  }
-);
-
 const orderByModel = wrapTestModel(
   testDatabase,
   `

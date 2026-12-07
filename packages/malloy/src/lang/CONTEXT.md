@@ -134,10 +134,15 @@ The translator defines the interface for transforming AST into IR.
   which names the nest), and the definition is built once and kept.
 - A `having:` reads names through `HavingSpace`, as in SQL: outside an
   aggregate, the query's output fields, then the source's measures and
-  parameters; a source dimension is an error. Every aggregate reads its
-  operands through `aggregateOperandSpace(fs)`, the query's input, so inside
-  an aggregate a `having:` reads the source. The query builder runs `having:`
-  in `finalize`, after every output field is defined.
+  parameters; a source dimension is an error. An aggregate (built-in,
+  function, `all()`/`exclude()`, and an aggregate's `where:` and `order_by:`)
+  reads its operands through `aggregateOperandSpace(fs)`, the query's input,
+  in every clause, so inside an aggregate a `having:` reads the source; a name
+  that is only an output field there is an error that says so. Raw SQL
+  (`name!type()`, `sql_*` interpolation) reads what the clause reads. The
+  query builder runs `having:` in `finalize`, after every output field is
+  defined. A `having:` in a query with no `group_by:` is an error, and so is
+  one in an `index:` query.
 - A query's output field (`group_by: t.month`) reads the query's input, so its
   own name in its definition is the input field, even when the output field is
   read before the query is finished (`FieldDefinitionValue.fieldDef`).

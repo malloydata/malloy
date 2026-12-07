@@ -83,7 +83,7 @@ export interface FieldSpace {
  * in SQL, whatever the expression around the aggregate reads
  */
 export function aggregateOperandSpace(fs: FieldSpace): FieldSpace {
-  return fs.isQueryFieldSpace() ? fs.inputSpace() : fs;
+  return fs.isQueryFieldSpace() ? fs.outputSpace().operandSpace() : fs;
 }
 
 export interface SourceFieldSpace extends FieldSpace {

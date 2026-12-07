@@ -5,11 +5,7 @@
 
 import type {SourceDef} from '../../../model/malloy_types';
 import {expressionIsScalar, hasExpression} from '../../../model/malloy_types';
-import type {
-  FieldName,
-  QueryFieldSpace,
-  SourceFieldSpace,
-} from '../types/field-space';
+import type {FieldName, QueryFieldSpace} from '../types/field-space';
 import type {LookupResult} from '../types/lookup-result';
 import {PassthroughSpace} from './passthrough-space';
 import type {QueryOperationSpace} from './query-spaces';
@@ -18,14 +14,11 @@ import {SpaceField} from '../types/space-field';
 /**
  * The names a `having:` reads, as in SQL: outside an aggregate, the query's
  * output fields and the source's measures; inside one, the source's fields,
- * which an aggregate reads through `inputSpace()` (`aggregateOperandSpace`).
+ * which every aggregate reads through `aggregateOperandSpace`.
  */
 export class HavingSpace extends PassthroughSpace implements QueryFieldSpace {
-  private readonly aggregateInput: HavingInputSpace;
-
   constructor(readonly output: QueryOperationSpace) {
     super(output);
-    this.aggregateInput = new HavingInputSpace(output);
   }
 
   structDef(): SourceDef {
@@ -79,7 +72,7 @@ export class HavingSpace extends PassthroughSpace implements QueryFieldSpace {
     return {
       error: {
         code: 'source-field-in-having',
-        message: `\`having:\` can read only output fields and aggregates; '${name}' is not in the output. ${fix}`,
+        message: `'${name}' is not in the output. ${fix}`,
         at: path[0],
       },
       found: undefined,
@@ -92,55 +85,5 @@ export class HavingSpace extends PassthroughSpace implements QueryFieldSpace {
 
   outputSpace(): QueryOperationSpace {
     return this.output;
-  }
-
-  inputSpace(): SourceFieldSpace {
-    return this.aggregateInput;
-  }
-}
-
-/**
- * The query's input space, as an aggregate in a `having:` reads it: the same
- * fields, and an error that says so when a name is an output field
- */
-class HavingInputSpace extends PassthroughSpace {
-  constructor(readonly output: QueryOperationSpace) {
-    super(output.inputSpace());
-  }
-
-  structDef(): SourceDef {
-    return this.output.inputSpace().structDef();
-  }
-
-  emptyStructDef(): SourceDef {
-    return this.output.inputSpace().emptyStructDef();
-  }
-
-  lookup(path: FieldName[]): LookupResult {
-    const result = this.output.inputSpace().lookup(path);
-    if (result.found === undefined && this.output.lookupOutput(path).found) {
-      const name = path.map(n => n.refString).join('.');
-      return {
-        error: {
-          code: 'output-field-in-aggregate',
-          message: `'${name}' is an output field; inside an aggregate, use source fields, as in \`all(count())\``,
-          at: path[0],
-        },
-        found: undefined,
-      };
-    }
-    return result;
-  }
-
-  isQueryOutputSpace(): boolean {
-    return false;
-  }
-
-  outputSpace(): QueryOperationSpace {
-    return this.output;
-  }
-
-  inputSpace(): SourceFieldSpace {
-    return this;
   }
 }

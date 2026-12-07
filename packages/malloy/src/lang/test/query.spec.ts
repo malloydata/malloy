@@ -535,6 +535,7 @@ describe('query:', () => {
       test('use a having on a self-named aggregate', () => {
         expect(`
         run: a -> {
+          group_by: astr
           aggregate: ai is round(ai.sum())
           having: ai > 0
         }
@@ -1442,7 +1443,7 @@ describe('query:', () => {
     });
     test('compound having still works', () => {
       expect(
-        'run:ab->{ aggregate: acount; having: acount > 10 and acount < 100 }'
+        'run:ab->{ group_by: astr; aggregate: acount; having: acount > 10 and acount < 100 }'
       ).toTranslate();
     });
     describe('names in having:', () => {
@@ -1456,22 +1457,20 @@ describe('query:', () => {
           'run: a -> { group_by: astr; aggregate: c is count(); having: ai > 3 }'
         ).toLog(
           errorMessage(
-            "`having:` can read only output fields and aggregates; 'ai' is not in the output. Use `where:` to filter source rows"
+            "'ai' is not in the output. Use `where:` to filter source rows"
           )
         );
       });
       test('a joined dimension is refused', () => {
         expect('run: ab -> { group_by: astr; having: b.ai > 3 }').toLog(
           errorMessage(
-            "`having:` can read only output fields and aggregates; 'b.ai' is not in the output. Use `where:` to filter source rows"
+            "'b.ai' is not in the output. Use `where:` to filter source rows"
           )
         );
       });
       test('a dimension grouped under another name names it', () => {
         expect("run: a -> { group_by: s is astr; having: astr = 'x' }").toLog(
-          errorMessage(
-            "`having:` can read only output fields and aggregates; 'astr' is not in the output. Use 's'"
-          )
+          errorMessage("'astr' is not in the output. Use 's'")
         );
       });
       test('a source measure is an aggregate', () => {
@@ -1495,7 +1494,7 @@ describe('query:', () => {
           'run: a -> { group_by: astr; aggregate: c is count(); having: c / all(c) > 0.1 }'
         ).toLog(
           errorMessage(
-            "'c' is an output field; inside an aggregate, use source fields, as in `all(count())`"
+            "'c' is an output field; inside an aggregate, use the source field it is built from"
           )
         );
       });
@@ -1531,6 +1530,55 @@ describe('query:', () => {
           "run: a -> { group_by: astr is ai; having: count() { where: astr = 'x' } > 0 }"
         ).toTranslate();
       });
+    });
+    describe('having: needs a group_by:', () => {
+      const noGroupBy =
+        '`having:` filters grouped rows, and this query has no `group_by:`. Add a `group_by:`, or put the `having:` in the nest it should filter';
+      test('at the top level', () => {
+        expect('run: a -> { aggregate: c is count(); having: c > 1 }').toLog(
+          errorMessage(noGroupBy)
+        );
+      });
+      test('in a nest', () => {
+        expect(`
+          run: a -> {
+            group_by: astr
+            nest: n is { aggregate: c is count(); having: c > 1 }
+          }
+        `).toLog(errorMessage(noGroupBy));
+      });
+      test('beside a nest that groups', () => {
+        expect(`
+          run: a -> {
+            aggregate: c is count()
+            having: c > 1
+            nest: n is { group_by: astr }
+          }
+        `).toLog(errorMessage(noGroupBy));
+      });
+      test('in a refinement of a view that groups, works', () => {
+        expect(`
+          source: s is a extend { view: v is { group_by: astr; aggregate: c is count() } }
+          run: s -> v + { having: c > 1 }
+        `).toTranslate();
+      });
+    });
+    test('having: in an index query is refused', () => {
+      expect('run: a -> { index: astr; having: count() > 1 }').toLog(
+        errorMessage('`having:` is not allowed in an index query; use `where:`')
+      );
+    });
+    test('an aggregate in calculate: reads the source too', () => {
+      expect(`
+        run: a -> {
+          group_by: s is astr
+          calculate: p is lag(count() { where: s = 'x' })
+        }
+      `).toLog(
+        errorMessage(
+          "'s' is an output field; inside an aggregate, use the source field it is built from"
+        )
+      );
     });
     describe('calculate: with having:', () => {
       const moveIt =

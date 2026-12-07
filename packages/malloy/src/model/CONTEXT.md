@@ -449,10 +449,9 @@ takes two rules:
 
 **Where a `having:` runs.** `filterKind` (`utils.ts`) sorts each condition in a
 `filterList`. A `where:` goes in WHERE. A `having:` on a dimension reads output fields
-(`outputField`), and goes in WHERE too, for `childGroups` only (above). Any other
-`having:` (one that reads an aggregate, or one marked `clause: 'having'` that reads
-only constants, which keeps or drops the whole result as SQL's HAVING does) goes in
-HAVING when its result has no nests, guarded by `group_set`. In a result with nests,
+(`outputField`), and goes in WHERE too, for `childGroups` only (above). A `having:`
+that reads an aggregate goes in HAVING when its result has no nests, guarded by
+`group_set`. In a result with nests,
 or when it reads `all()` or `exclude()` (`havingReadsUngrouped`), whose windows HAVING
 can't hold, it is written as a `__delete__N` column instead, and a stage after the
 grouping drops the rows (`generateSQLHavingLimit`), in a result with no nests as well.

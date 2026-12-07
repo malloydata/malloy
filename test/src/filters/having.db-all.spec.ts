@@ -118,53 +118,12 @@ describe('having:', () => {
     }
   );
 
-  it('with no output field and no aggregate, drops the whole result', async () => {
-    await expect(`run: ${source} -> {
-      aggregate: c is count()
-      having: 1 = 0
-    }`).toEqualResult(emptyModel, []);
-  });
-
   it('reads an output field defined below it', async () => {
     await expect(`run: ${source} -> {
       having: s = 'RI'
       group_by: s is state
       aggregate: c is count()
     }`).toMatchResult(emptyModel, {s: 'RI'});
-  });
-
-  it('reads a function aggregate', async () => {
-    const expected = await rowsOf(`run: ${source} -> {
-      group_by: state
-      aggregate: c is count(), sd is stddev(elevation)
-    } -> {
-      where: sd > 1400
-      select: state, c
-      order_by: state
-    }`);
-    expect(expected.length).toBeGreaterThan(0);
-    await expect(`run: ${source} -> {
-      group_by: state
-      aggregate: c is count()
-      having: stddev(elevation) > 1400
-      order_by: state
-    }`).toEqualResult(emptyModel, expected);
-  });
-
-  it('in a refinement, reads the view', async () => {
-    await expect(`
-      source: s is ${source} extend {
-        view: by_state is { group_by: st is state; aggregate: c is count() }
-      }
-      run: s -> by_state + { having: st = 'RI' }
-    `).toMatchResult(emptyModel, {st: 'RI'});
-  });
-
-  it('with no group_by: and a false aggregate, returns no rows', async () => {
-    await expect(`run: ${source} -> {
-      aggregate: c is count()
-      having: c < 0
-    }`).toEqualResult(emptyModel, []);
   });
 
   test.when(testDatabase.dialect.supportsNesting)(

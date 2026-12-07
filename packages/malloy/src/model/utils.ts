@@ -404,9 +404,8 @@ export function mkModelDef(
  * What a condition in a query's `filterList` filters. A `where:` reads the
  * source and filters the rows every aggregate reads, ungrouped ones included.
  * A `having:` on a dimension is a scalar too, but reads output fields: it keeps
- * or drops result rows and changes no aggregate. Any other `having:`, one that
- * reads an aggregate or one that reads nothing but constants, keeps or drops
- * result rows after grouping, as SQL's HAVING does.
+ * or drops result rows and changes no aggregate. Any other `having:` reads an
+ * aggregate.
  */
 export type FilterKind = 'where' | 'dimensionHaving' | 'having';
 
@@ -416,7 +415,7 @@ export function filterKind(cond: FilterCondition): FilterKind | undefined {
   for (const e of exprWalk(cond.e)) {
     if (e.node === 'outputField') return 'dimensionHaving';
   }
-  return cond.clause === 'having' ? 'having' : 'where';
+  return 'where';
 }
 
 /**

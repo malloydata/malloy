@@ -221,10 +221,7 @@ export class Filter
       ? new HavingSpace(executeFor.resultFS)
       : executeFor.inputFS;
     for (const filter of this.list) {
-      let fExpr = this.checkedFilterCondition(filterFS, filter);
-      if (fExpr !== undefined && this.havingClause) {
-        fExpr = {...fExpr, clause: 'having'};
-      }
+      const fExpr = this.checkedFilterCondition(filterFS, filter);
       if (fExpr !== undefined) {
         executeFor.filters.push(fExpr);
         executeFor.resultFS.addFieldUserFromFilter(fExpr);

@@ -2861,11 +2861,7 @@ export class QueryQuery extends QueryField {
         nested?: NestedArrayAggregate;
       }
     | {why: string} {
-    if (
-      !filters.every(
-        f => f.clause !== 'having' && expressionIsScalar(f.expressionType)
-      )
-    ) {
+    if (!filters.every(f => expressionIsScalar(f.expressionType))) {
       return {why: 'it has a `having:`'};
     }
     // Each condition joined by a top-level `and` is placed on its own, so

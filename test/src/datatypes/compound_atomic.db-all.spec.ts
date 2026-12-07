@@ -26,8 +26,8 @@ describe('array queries', () => {
   const supported = support !== undefined;
   // A query on an array with rows of its own returns them as an array.
   const arrays = support?.arrays === true;
-  // A value which array functions cannot compute, such as one with a
-  // `having:`, is a correlated subquery where the dialect has one: it
+  // A value which array functions cannot compute, such as one which is not
+  // one aggregate, is a correlated subquery where the dialect has one: it
   // computes values that way, or it returns arrays.
   const anyValue = testDatabase.dialect.arrayQueryHasSubquery();
   // In place, one condition on both an element and an array inside it
@@ -232,19 +232,8 @@ describe('array queries', () => {
     await expect(query).toEqualResult(tm, [{d: 578}]);
   });
 
-  test.when(anyValue)("the array query's own having:", async () => {
-    // Alaska has three facility types; a having: which no row passes leaves
-    // no row, so no value
-    await expect(
-      alaska('by_fac_type -> { aggregate: n is count(); having: n > 3 }')
-    ).toEqualResult(tm, [{d: null}]);
-    await expect(
-      alaska('by_fac_type -> { aggregate: n is count(); having: n > 2 }')
-    ).toEqualResult(tm, [{d: 3}]);
-  });
-
-  test.when(supported && !anyValue)(
-    'with only array functions, a having: is an error',
+  test.when(supported)(
+    'a having: is an error, as in any query with no group_by:',
     async () => {
       await expect(
         testDatabase.runtime
@@ -253,7 +242,7 @@ describe('array queries', () => {
             alaska('by_fac_type -> { aggregate: n is count(); having: n > 3 }')
           )
           .getSQL()
-      ).rejects.toThrow(/cannot query this array: it has a `having:`/);
+      ).rejects.toThrow(/this query has no `group_by:`/);
     }
   );
 
