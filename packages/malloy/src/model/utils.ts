@@ -419,11 +419,10 @@ export function filterKind(cond: FilterCondition): FilterKind | undefined {
 }
 
 /**
- * Does a query stage's `having:` read all() or exclude()? SQL's HAVING can't
- * hold the window they compile to, so such a `having:` drops rows in a stage
- * after the grouping, as one in a result with nests does. A `calculate:`
- * beside a `having:` that drops rows that late would count the dropped rows,
- * so the translator refuses it, and the compiler checks.
+ * Does a query stage's `having:` read all() or exclude()? If so, its rows are
+ * dropped in a stage after the grouping, as in a result with nests, because
+ * SQL's HAVING can't hold the window they compile to; and so after the
+ * windows of `calculate:` have run.
  */
 export function havingReadsUngrouped(
   filterList: FilterCondition[] | undefined

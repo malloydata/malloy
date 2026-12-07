@@ -190,7 +190,9 @@ export class ExprFunc extends ExpressionDef {
   ): Forms {
     const dialect = fs.dialectObj()?.name;
     const funcLookup = this.isRaw ? undefined : this.findFunctionDef(dialect);
-    // An aggregate function's arguments read the source, as in SQL
+    // An aggregate function's arguments read the source, as in SQL. This is
+    // decided by name, before an overload is chosen, so it holds only for a
+    // function whose every overload is an aggregate.
     const argFS =
       funcLookup?.found !== undefined &&
       funcLookup.found.overloads.every(o =>

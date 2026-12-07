@@ -2073,7 +2073,8 @@ export class QueryQuery extends QueryField {
     const limitExpressions: string[] = [];
     const limitValues: number[] = [];
     const limitComplexClauses: string[] = [];
-    const limitSimpleFilters: string[] = [];
+    // Rows of results with no nests that a `limit:` or a `having:` drops
+    const leafRowsDropped: string[] = [];
     const partitionSQL: string[] = [];
     let hasAnyLimits = false;
     let hasResultsWithChildren = false;
@@ -2120,7 +2121,7 @@ export class QueryQuery extends QueryField {
       for (const result of resultsWithHavingOrLimit) {
         // A result with no nests drops its own rows
         if (result.hasHaving && result.childGroups.length === 1) {
-          limitSimpleFilters.push(
+          leafRowsDropped.push(
             `(GROUP_SET = ${result.groupSet} AND __delete__${result.groupSet} = 1)`
           );
         }
@@ -2182,7 +2183,7 @@ export class QueryQuery extends QueryField {
             limitValues[result.groupSet]
           })`;
           if (result.childGroups.length === 1) {
-            limitSimpleFilters.push(filterClause);
+            leafRowsDropped.push(filterClause);
           } else {
             // its a complex
             limitComplexClauses[result.groupSet] =
@@ -2202,13 +2203,13 @@ export class QueryQuery extends QueryField {
           );
         }
       }
-      let simpleLimits = '1=1';
-      if (limitSimpleFilters.length > 0) {
-        simpleLimits = ` NOT (${limitSimpleFilters.join('\n OR ')})`;
+      let keepLeafRows = '1=1';
+      if (leafRowsDropped.length > 0) {
+        keepLeafRows = ` NOT (${leafRowsDropped.join('\n OR ')})`;
       }
-      if (limitSimpleFilters.length > 0 && !hasResultsWithChildren) {
+      if (leafRowsDropped.length > 0 && !hasResultsWithChildren) {
         lastStageName = stageWriter.addStage(
-          `SELECT * FROM ${lastStageName}\n WHERE ${simpleLimits}\n`
+          `SELECT * FROM ${lastStageName}\n WHERE ${keepLeafRows}\n`
         );
       } else if (hasResultsWithChildren) {
         // we may or my not have any limits
@@ -2243,7 +2244,7 @@ export class QueryQuery extends QueryField {
         lastStageName = stageWriter.addStage(
           `SELECT\n  *,\n  ${havingFields.join(
             ',\n  '
-          )} \nFROM ${lastStageName} WHERE ${simpleLimits}\n`
+          )} \nFROM ${lastStageName} WHERE ${keepLeafRows}\n`
         );
         lastStageName = stageWriter.addStage(
           `SELECT *\nFROM ${lastStageName}\nWHERE NOT (${havings.sqlOr()})\n`

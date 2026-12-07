@@ -8,6 +8,7 @@ import type {
   PartialSegment,
   PipeSegment,
   QueryFieldDef,
+  ExpressionType,
   QuerySegment,
   ReduceSegment,
   RefSummary,
@@ -26,6 +27,7 @@ import {
 
 import {filterKind, havingReadsUngrouped} from '../../../model/utils';
 import {ErrorFactory} from '../error-factory';
+import {FieldDefinitionValue} from '../query-items/field-declaration';
 import type {SourceFieldSpace} from '../types/field-space';
 import {FieldName} from '../types/field-space';
 import {Filter} from '../query-properties/filters';
@@ -245,32 +247,40 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
     return false;
   }
 
+  /** What an output field of this query is */
+  private fieldKind(
+    f: QueryFieldDef
+  ): 'dimension' | 'aggregate' | 'calculation' | 'nest' {
+    let type: string | undefined;
+    let expressionType: ExpressionType | undefined;
+    if (f.type === 'fieldref') {
+      const found = this.inputFS.lookup(f.path.map(n => new FieldName(n)));
+      const typeDesc = found.found?.typeDesc();
+      type = typeDesc?.type;
+      expressionType = typeDesc?.expressionType;
+    } else {
+      type = f.type;
+      expressionType = hasExpression(f) ? f.expressionType : 'scalar';
+    }
+    if (type === 'turtle') return 'nest';
+    if (expressionIsAnalytic(expressionType)) return 'calculation';
+    if (expressionIsScalar(expressionType)) return 'dimension';
+    return 'aggregate';
+  }
+
   /**
-   * A `having:` filters grouped rows. With no `group_by:`, there is one row,
-   * which it could only keep or drop whole.
+   * A `having:` needs a `group_by:`. A view must be a whole query, so a view
+   * which a refinement would give a `group_by:` is refused too.
    */
   private checkHavingHasGroupBy(
     segment: QuerySegment,
     havingConditions: Set<FilterCondition>
   ): void {
     if (havingConditions.size === 0) return;
-    const hasDimension = segment.queryFields.some(f => {
-      if (f.type === 'turtle') return false;
-      if (f.type === 'fieldref') {
-        const found = this.inputFS.lookup(f.path.map(n => new FieldName(n)));
-        const type = found.found?.typeDesc();
-        return (
-          type !== undefined &&
-          type.type !== 'turtle' &&
-          expressionIsScalar(type.expressionType)
-        );
-      }
-      return hasExpression(f) && expressionIsScalar(f.expressionType);
-    });
-    if (!hasDimension) {
+    if (!segment.queryFields.some(f => this.fieldKind(f) === 'dimension')) {
       (this.havings[0] ?? this.resultFS).logError(
         'having-without-group-by',
-        '`having:` filters grouped rows, and this query has no `group_by:`. Add a `group_by:`, or put the `having:` in the nest it should filter'
+        '`having:` needs a `group_by:` in the same query. Add one, or move the `having:` into the nest it should filter'
       );
       segment.filterList = segment.filterList?.filter(
         f => !havingConditions.has(f)
@@ -286,22 +296,18 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
   private checkCalculateWithHaving(segment: QuerySegment): void {
     const filters = segment.filterList ?? [];
     if (!filters.some(f => filterKind(f) === 'having')) return;
-    const hasNest = segment.queryFields.some(f => {
-      if (f.type === 'turtle') return true;
-      if (f.type !== 'fieldref') return false;
-      const found = this.inputFS.lookup(f.path.map(n => new FieldName(n)));
-      return found.found?.typeDesc().type === 'turtle';
-    });
-    const hasCalculate = segment.queryFields.some(
-      f =>
-        f.type !== 'fieldref' &&
-        hasExpression(f) &&
-        expressionIsAnalytic(f.expressionType)
-    );
-    if (hasCalculate && (hasNest || havingReadsUngrouped(filters))) {
-      this.resultFS.logError(
+    const kinds = segment.queryFields.map(f => this.fieldKind(f));
+    const calculation = segment.queryFields[kinds.indexOf('calculation')];
+    if (
+      calculation !== undefined &&
+      (kinds.includes('nest') || havingReadsUngrouped(filters))
+    ) {
+      const entry = this.resultFS.entry(queryFieldName(calculation));
+      const at =
+        entry instanceof FieldDefinitionValue ? entry.exprDef : this.resultFS;
+      at.logError(
         'calculate-with-having',
-        "`calculate:` can't be used with this `having:`. Move the `calculate:` to the next stage: `-> { calculate: ... }`"
+        "`calculate:` can't be used with a `having:` here. Move the `calculate:` to the next stage: `-> { calculate: ... }`"
       );
     }
   }

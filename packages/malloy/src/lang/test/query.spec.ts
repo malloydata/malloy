@@ -1535,6 +1535,23 @@ describe('query:', () => {
           'run: a -> { group_by: astr; aggregate: big is count() / all(count()) > 0.5 and count() > 3, small is not (count() > 3) }'
         ).toTranslate();
       });
+      test('a path into a grouped record reads the record', () => {
+        expect(
+          'run: a -> { group_by: aninline; aggregate: c is count(); having: aninline.column > 1 }'
+        ).toTranslate();
+      });
+      test("a measure's required group_by: is checked inside all() and exclude()", () => {
+        expect(`
+          ##! experimental.grouped_by
+          source: s is a extend { measure: m is count() { grouped_by: astr } }
+          run: s -> { group_by: ai; having: m / all(m) > 0.5 }
+        `).toLog(errorMessage(/astr/));
+        expect(`
+          ##! experimental.grouped_by
+          source: s is a extend { measure: m is count() { grouped_by: astr } }
+          run: s -> { group_by: astr, ai; having: m / exclude(m, ai) > 0.5 }
+        `).toTranslate();
+      });
       test("an aggregate's where: reads the source", () => {
         // The output `astr` is a number; the source `astr` is a string
         expect(
@@ -1544,7 +1561,7 @@ describe('query:', () => {
     });
     describe('having: needs a group_by:', () => {
       const noGroupBy =
-        '`having:` filters grouped rows, and this query has no `group_by:`. Add a `group_by:`, or put the `having:` in the nest it should filter';
+        '`having:` needs a `group_by:` in the same query. Add one, or move the `having:` into the nest it should filter';
       test('at the top level', () => {
         expect('run: a -> { aggregate: c is count(); having: c > 1 }').toLog(
           errorMessage(noGroupBy)
@@ -1593,7 +1610,7 @@ describe('query:', () => {
     });
     describe('calculate: with having:', () => {
       const moveIt =
-        "`calculate:` can't be used with this `having:`. Move the `calculate:` to the next stage: `-> { calculate: ... }`";
+        "`calculate:` can't be used with a `having:` here. Move the `calculate:` to the next stage: `-> { calculate: ... }`";
       test('in a result with a nest, is refused', () => {
         expect(`
           run: a -> {

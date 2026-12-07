@@ -5,11 +5,13 @@
 
 import type {SourceDef} from '../../../model/malloy_types';
 import {expressionIsScalar, hasExpression} from '../../../model/malloy_types';
-import type {FieldName, QueryFieldSpace} from '../types/field-space';
+import type {QueryFieldSpace} from '../types/field-space';
+import {FieldName} from '../types/field-space';
 import type {LookupResult} from '../types/lookup-result';
 import {PassthroughSpace} from './passthrough-space';
 import type {QueryOperationSpace} from './query-spaces';
 import {SpaceField} from '../types/space-field';
+import type {SpaceEntry} from '../types/space-entry';
 
 /**
  * The names a `having:` reads, as in SQL: outside an aggregate, the query's
@@ -34,6 +36,18 @@ export class HavingSpace extends PassthroughSpace implements QueryFieldSpace {
     if (inOutput.found) {
       return inOutput;
     }
+    // A path into an output record the query groups from a source field
+    // reads that source field (`group_by: rec; having: rec.a = 2`)
+    const head = this.output.entry(path[0].refString);
+    const headPath = head && this.groupedSourcePath(head);
+    if (path.length > 1 && headPath) {
+      const inRecord = this.output
+        .inputSpace()
+        .lookup([...headPath.map(n => new FieldName(n)), ...path.slice(1)]);
+      if (inRecord.found) {
+        return inRecord;
+      }
+    }
     const inInput = this.output.inputSpace().lookup(path);
     if (inInput.found === undefined) {
       return inInput;
@@ -50,24 +64,11 @@ export class HavingSpace extends PassthroughSpace implements QueryFieldSpace {
     }
     const name = path.map(n => n.refString).join('.');
     // The query may group by this field under another name
-    const groupedAs = this.output.entries().find(([, entry]) => {
-      if (
-        !(entry instanceof SpaceField) ||
-        !expressionIsScalar(entry.typeDesc().expressionType)
-      ) {
-        return false;
-      }
-      const def = entry.getQueryFieldDef(this.output.inputSpace());
-      const e =
-        def?.type === 'fieldref'
-          ? {node: 'field', path: def.path}
-          : def && hasExpression(def)
-            ? def.e
-            : undefined;
-      return e?.node === 'field' && e.path.join('.') === name;
-    })?.[0];
+    const groupedAs = this.output
+      .entries()
+      .find(([, entry]) => this.groupedSourcePath(entry)?.join('.') === name);
     const fix = groupedAs
-      ? `Use '${groupedAs}'`
+      ? `Use '${groupedAs[0]}'`
       : 'Use `where:` to filter source rows';
     return {
       error: {
@@ -77,6 +78,23 @@ export class HavingSpace extends PassthroughSpace implements QueryFieldSpace {
       },
       found: undefined,
     };
+  }
+
+  /** The source field an output dimension is, if it is one */
+  private groupedSourcePath(entry: SpaceEntry): string[] | undefined {
+    if (
+      !(entry instanceof SpaceField) ||
+      !expressionIsScalar(entry.typeDesc().expressionType)
+    ) {
+      return undefined;
+    }
+    const def = entry.getQueryFieldDef(this.output.inputSpace());
+    if (def?.type === 'fieldref') {
+      return def.path;
+    }
+    return def && hasExpression(def) && def.e.node === 'field'
+      ? def.e.path
+      : undefined;
   }
 
   isQueryOutputSpace(): boolean {

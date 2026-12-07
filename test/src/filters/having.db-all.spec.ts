@@ -123,7 +123,7 @@ describe('having:', () => {
       group_by: state
       aggregate: c is count(), a is all(count())
     } -> {
-      where: (c < 2 or c / a > 0.05) and not (state = 'TX' and c < 0)
+      where: (c < 2 or c / a > 0.05) and not (c / a > 0.08)
       select: state, c
       order_by: state
     }`);
@@ -131,7 +131,7 @@ describe('having:', () => {
     await expect(`run: ${source} -> {
       group_by: state
       aggregate: c is count()
-      having: (c < 2 or count() / all(count()) > 0.05) and not (c < 0)
+      having: (c < 2 or count() / all(count()) > 0.05) and not (count() / all(count()) > 0.08)
       order_by: state
     }`).toEqualResult(emptyModel, expected);
   });
