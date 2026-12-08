@@ -1501,6 +1501,8 @@ function getSplitFunction(db: string) {
       `string_to_array(${column}, '${splitChar}')`,
     'mssql_via_duckdb': (column: string, splitChar: string) =>
       `string_to_array(${column}, '${splitChar}')`,
+    'athena': (column: string, splitChar: string) =>
+      `string_to_array(${column}, '${splitChar}')`,
     'duckdb_wasm': (column: string, splitChar: string) =>
       `string_to_array(${column}, '${splitChar}')`,
     'motherduck': (column: string, splitChar: string) =>

@@ -20,6 +20,7 @@ import {
   getDialect,
   registerConnectionType,
 } from '@malloydata/malloy';
+import '@malloydata/db-athena';
 import '@malloydata/db-bigquery';
 import '@malloydata/db-duckdb/native';
 import {DuckDBWASMConnection} from '@malloydata/db-duckdb/wasm';
