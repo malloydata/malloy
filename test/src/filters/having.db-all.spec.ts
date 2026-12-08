@@ -143,7 +143,7 @@ describe('having:', () => {
         aggregate: c is count()
         calculate: r is row_number()
         having: c > 900
-        nest: n is { select: code; order_by: code; limit: 1 }
+        nest: n is { select: code }
         order_by: c desc
       } -> {
         select: state, r
