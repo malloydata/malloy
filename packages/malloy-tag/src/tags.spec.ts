@@ -474,6 +474,29 @@ describe('Annotation prefix handling', () => {
   });
 });
 
+describe('Environment references', () => {
+  const NAME = 'MALLOY_TAG_SPEC_ENV_VALUE';
+  beforeAll(() => {
+    process.env[NAME] = 'set in the environment';
+  });
+  afterAll(() => {
+    delete process.env[NAME];
+  });
+
+  test('an env reference in an annotation has no value', () => {
+    const {tag, log} = parseAnnotation(`# secret=@env.${NAME}`);
+    expect(log).toEqual([]);
+    expect(tag.has('secret')).toBe(true);
+    expect(tag.text('secret')).toBeUndefined();
+  });
+
+  test('an env reference in an array element has no value', () => {
+    const {tag, log} = parseAnnotation(`# list=[a, @env.${NAME}]`);
+    expect(log).toEqual([]);
+    expect(tag.textArray('list')).toEqual(['a']);
+  });
+});
+
 describe('Empty and whitespace input', () => {
   test('empty string produces empty tag', () => {
     const {tag, log} = parseTag('');
