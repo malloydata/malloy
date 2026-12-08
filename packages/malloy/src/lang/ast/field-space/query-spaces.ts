@@ -444,7 +444,12 @@ export abstract class QuerySpace extends QueryOperationSpace {
             },
             typeDesc,
           });
-          nextRefSummary = typeDesc.refSummary;
+          // Same usage as naming the field, so a join the wildcard reads
+          // through is joined in.
+          nextRefSummary = {
+            ...typeDesc.refSummary,
+            fieldUsage: [{path: wildPath.path, at: wildPath.at}],
+          };
         } else {
           const queryFieldDef = field.getQueryFieldDef(this.exprSpace);
           if (queryFieldDef) {
