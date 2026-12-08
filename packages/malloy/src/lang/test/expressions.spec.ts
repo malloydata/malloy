@@ -1426,7 +1426,7 @@ describe('expressions', () => {
         calculate: bar is lag(sum(output))
       }`).toLog(
         errorMessage(
-          "'output' is an output field; inside an aggregate, use the source field it is built from"
+          "'output' is an output field; inside an aggregate, repeat the expression that defines it"
         )
       );
     });

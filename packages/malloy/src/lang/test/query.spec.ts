@@ -1494,7 +1494,7 @@ describe('query:', () => {
           'run: a -> { group_by: astr; aggregate: c is count(); having: c / all(c) > 0.1 }'
         ).toLog(
           errorMessage(
-            "'c' is an output field; inside an aggregate, use the source field it is built from"
+            "'c' is an output field; inside an aggregate, repeat the expression that defines it"
           )
         );
       });
@@ -1561,7 +1561,7 @@ describe('query:', () => {
     });
     describe('having: needs a group_by:', () => {
       const noGroupBy =
-        '`having:` needs a `group_by:` in the same query. Add one, or move the `having:` into the nest it should filter';
+        "This query has no `group_by:`, so it can't have a `having:`. Add a `group_by:`, or move the `having:` into the nest it should filter";
       test('at the top level', () => {
         expect('run: a -> { aggregate: c is count(); having: c > 1 }').toLog(
           errorMessage(noGroupBy)
@@ -1604,13 +1604,13 @@ describe('query:', () => {
         }
       `).toLog(
         errorMessage(
-          "'s' is an output field; inside an aggregate, use the source field it is built from"
+          "'s' is an output field; inside an aggregate, repeat the expression that defines it"
         )
       );
     });
     describe('calculate: with having:', () => {
-      const moveIt =
-        "`calculate:` can't be used with a `having:` here. Move the `calculate:` to the next stage: `-> { calculate: ... }`";
+      const moveIt = (cause: string) =>
+        `\`calculate:\` can't be used with ${cause}. Move the \`calculate:\` to the next stage: \`-> { calculate: ... }\``;
       test('in a result with a nest, is refused', () => {
         expect(`
           run: a -> {
@@ -1620,7 +1620,11 @@ describe('query:', () => {
             having: c > 1
             nest: n is { group_by: ai }
           }
-        `).toLog(errorMessage(moveIt));
+        `).toLog(
+          errorMessage(
+            moveIt('a `having:` beside a nest that groups or aggregates')
+          )
+        );
       });
       test('reading all(), is refused', () => {
         expect(`
@@ -1629,7 +1633,20 @@ describe('query:', () => {
             calculate: r is rank()
             having: count() / all(count()) > 0.1
           }
-        `).toLog(errorMessage(moveIt));
+        `).toLog(
+          errorMessage(moveIt('a `having:` that reads `all()` or `exclude()`'))
+        );
+      });
+      test('beside a select: nest, works', () => {
+        expect(`
+          run: a -> {
+            group_by: astr
+            aggregate: c is count()
+            calculate: r is rank()
+            having: c > 1
+            nest: n is { select: ai }
+          }
+        `).toTranslate();
       });
       test('with a plain having:, works', () => {
         expect(`

@@ -34,7 +34,7 @@ export class AggregateOperandSpace extends PassthroughSpace {
       return {
         error: {
           code: 'output-field-in-aggregate',
-          message: `'${name}' is an output field; inside an aggregate, use the source field it is built from`,
+          message: `'${name}' is an output field; inside an aggregate, repeat the expression that defines it`,
           at: path[0],
         },
         found: undefined,

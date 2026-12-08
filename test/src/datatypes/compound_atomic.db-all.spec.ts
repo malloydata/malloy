@@ -242,7 +242,7 @@ describe('array queries', () => {
             alaska('by_fac_type -> { aggregate: n is count(); having: n > 3 }')
           )
           .getSQL()
-      ).rejects.toThrow(/needs a `group_by:`/);
+      ).rejects.toThrow(/has no `group_by:`/);
     }
   );
 
