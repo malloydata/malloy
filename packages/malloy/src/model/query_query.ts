@@ -46,7 +46,6 @@ import {
   hasExpression,
   isAtomic,
   TD,
-  expressionIsCalculation,
   expressionIsScalar,
   activeName,
   fieldIsIntrinsic,
@@ -67,7 +66,10 @@ import {
   groupingKey,
   caseGroup,
   exprWalk,
+  filterKind,
+  havingReadsUngrouped,
 } from './utils';
+import type {FilterKind} from './utils';
 import type {JoinInstance} from './join_instance';
 import {
   QueryStruct,
@@ -322,24 +324,6 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
   };
   visit(ji, true);
   return found;
-}
-
-/**
- * What a condition in a query's `filterList` filters. A `where:` reads the
- * source and filters the rows every aggregate reads, ungrouped ones included.
- * A `having:` on a dimension is a scalar too, but reads output fields: it keeps
- * or drops result rows and changes no aggregate. Any other `having:` reads an
- * aggregate.
- */
-type FilterKind = 'where' | 'dimensionHaving' | 'having';
-
-function filterKind(cond: FilterCondition): FilterKind | undefined {
-  if (expressionIsCalculation(cond.expressionType)) return 'having';
-  if (!expressionIsScalar(cond.expressionType)) return undefined;
-  for (const e of exprWalk(cond.e)) {
-    if (e.node === 'outputField') return 'dimensionHaving';
-  }
-  return 'where';
 }
 
 /** Query builder object. */
@@ -1969,7 +1953,10 @@ export class QueryQuery extends QueryField {
     const having = this.generateSQLFilters(resultSet, 'having');
     if (!having.empty()) {
       // if we have no children, the having can run at the root level
-      if (resultSet.childGroups.length === 1) {
+      if (
+        resultSet.childGroups.length === 1 &&
+        !havingReadsUngrouped(resultSet.firstSegment.filterList)
+      ) {
         resultSet
           .root()
           .havings.add(
@@ -1978,6 +1965,13 @@ export class QueryQuery extends QueryField {
             } AND (${having.sql()})))`
           );
       } else {
+        for (const fi of resultSet.fields()) {
+          if (fi instanceof FieldInstanceField && fieldIsAnalytic(fi)) {
+            throw new Error(
+              'Internal error: a calculate: beside a having: that drops rows after grouping'
+            );
+          }
+        }
         resultSet.hasHaving = true;
         output.columns.push(
           aliasedColumn(
@@ -2079,7 +2073,8 @@ export class QueryQuery extends QueryField {
     const limitExpressions: string[] = [];
     const limitValues: number[] = [];
     const limitComplexClauses: string[] = [];
-    const limitSimpleFilters: string[] = [];
+    // Rows of results with no nests that a `limit:` or a `having:` drops
+    const leafRowsDropped: string[] = [];
     const partitionSQL: string[] = [];
     let hasAnyLimits = false;
     let hasResultsWithChildren = false;
@@ -2124,6 +2119,12 @@ export class QueryQuery extends QueryField {
       }
 
       for (const result of resultsWithHavingOrLimit) {
+        // A result with no nests drops its own rows
+        if (result.hasHaving && result.childGroups.length === 1) {
+          leafRowsDropped.push(
+            `(GROUP_SET = ${result.groupSet} AND __delete__${result.groupSet} = 1)`
+          );
+        }
         const limit = result.getLimit();
         // if we have a limit
         if (limit) {
@@ -2182,7 +2183,7 @@ export class QueryQuery extends QueryField {
             limitValues[result.groupSet]
           })`;
           if (result.childGroups.length === 1) {
-            limitSimpleFilters.push(filterClause);
+            leafRowsDropped.push(filterClause);
           } else {
             // its a complex
             limitComplexClauses[result.groupSet] =
@@ -2202,13 +2203,13 @@ export class QueryQuery extends QueryField {
           );
         }
       }
-      let simpleLimits = '1=1';
-      if (limitSimpleFilters.length > 0) {
-        simpleLimits = ` NOT (${limitSimpleFilters.join('\n OR ')})`;
+      let keepLeafRows = '1=1';
+      if (leafRowsDropped.length > 0) {
+        keepLeafRows = ` NOT (${leafRowsDropped.join('\n OR ')})`;
       }
-      if (hasAnyLimits && !hasResultsWithChildren) {
+      if (leafRowsDropped.length > 0 && !hasResultsWithChildren) {
         lastStageName = stageWriter.addStage(
-          `SELECT * FROM ${lastStageName}\n WHERE ${simpleLimits}\n`
+          `SELECT * FROM ${lastStageName}\n WHERE ${keepLeafRows}\n`
         );
       } else if (hasResultsWithChildren) {
         // we may or my not have any limits
@@ -2243,7 +2244,7 @@ export class QueryQuery extends QueryField {
         lastStageName = stageWriter.addStage(
           `SELECT\n  *,\n  ${havingFields.join(
             ',\n  '
-          )} \nFROM ${lastStageName} WHERE ${simpleLimits}\n`
+          )} \nFROM ${lastStageName} WHERE ${keepLeafRows}\n`
         );
         lastStageName = stageWriter.addStage(
           `SELECT *\nFROM ${lastStageName}\nWHERE NOT (${havings.sqlOr()})\n`
@@ -3273,7 +3274,10 @@ export class QueryQuery extends QueryField {
     // A complex query needs the group-set fan-out unless it has just one group
     // set (only single-stage projection nests), in which case generateSimpleSQL
     // emits the same no-fan-out form a non-nested query gets.
-    if (this.rootResult.isComplexQuery && !this.canUseSingleGroupSetSQL()) {
+    if (
+      (this.rootResult.isComplexQuery && !this.canUseSingleGroupSetSQL()) ||
+      havingReadsUngrouped(this.rootResult.firstSegment.filterList)
+    ) {
       return this.generateComplexSQL(stageWriter);
     }
     return this.generateSimpleSQL(stageWriter);

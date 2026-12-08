@@ -36,7 +36,7 @@ describe('a boolean on a dialect without boolean values', () => {
   describe('is a condition', () => {
     test('in where: and having:', () => {
       expect(
-        m`run: m -> { where: big; aggregate: n; having: n > 1 }`
+        m`run: m -> { where: big; group_by: astr; aggregate: n; having: n > 1 }`
       ).toTranslate();
     });
     test('in pick … when', () => {

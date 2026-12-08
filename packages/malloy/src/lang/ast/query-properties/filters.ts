@@ -20,6 +20,7 @@ import type {FieldSpace} from '../types/field-space';
 import {isLiteral, type Literal} from '../types/literal';
 import {ListOf, MalloyElement} from '../types/malloy-element';
 import type {QueryBuilder} from '../types/query-builder';
+import {HavingSpace} from '../field-space/having-space';
 import type {QueryPropertyInterface} from '../types/query-property-interface';
 import {LegalRefinementStage} from '../types/query-property-interface';
 import {ExprFilterExpression} from '../expressions/expr-filter-expr';
@@ -98,6 +99,9 @@ export class FilterElement extends MalloyElement {
       stableFilter,
       isSourceFilter: false,
     };
+    if (exprVal.ungroupings !== undefined) {
+      exprCond.ungroupings = exprVal.ungroupings;
+    }
     return exprCond;
   }
 
@@ -214,7 +218,7 @@ export class Filter
 
   queryExecute(executeFor: QueryBuilder) {
     const filterFS = this.havingClause
-      ? executeFor.resultFS
+      ? new HavingSpace(executeFor.resultFS)
       : executeFor.inputFS;
     for (const filter of this.list) {
       const fExpr = this.checkedFilterCondition(filterFS, filter);

@@ -78,6 +78,14 @@ export interface FieldSpace {
   generation(): number;
 }
 
+/**
+ * The space an aggregate's operands read: in a query, the query's input, as
+ * in SQL, whatever the expression around the aggregate reads
+ */
+export function aggregateOperandSpace(fs: FieldSpace): FieldSpace {
+  return fs.isQueryFieldSpace() ? fs.outputSpace().operandSpace() : fs;
+}
+
 export interface SourceFieldSpace extends FieldSpace {
   structDef(): SourceDef;
   emptyStructDef(): SourceDef;

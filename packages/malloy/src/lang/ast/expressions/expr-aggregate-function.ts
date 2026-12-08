@@ -30,7 +30,7 @@ import {FieldReference} from '../query-items/field-references';
 import type {ExprValue} from '../types/expr-value';
 import {ExpressionDef} from '../types/expression-def';
 import type {FieldSpace} from '../types/field-space';
-import {FieldName} from '../types/field-space';
+import {FieldName, aggregateOperandSpace} from '../types/field-space';
 import {SpaceField} from '../types/space-field';
 import {ExprIdReference} from './expr-id-reference';
 import type {JoinPath, JoinPathElement} from '../types/lookup-result';
@@ -58,9 +58,7 @@ export abstract class ExprAggregateFunction extends ExpressionDef {
   abstract returns(fromExpr: ExprValue): ExprValue;
 
   protected computeExpression(fs: FieldSpace): ExprValue {
-    // It is never useful to use output fields in an aggregate expression
-    // so we don't even allow them to be referenced at all
-    const inputFS = fs.isQueryFieldSpace() ? fs.inputSpace() : fs;
+    const inputFS = aggregateOperandSpace(fs);
     let expr: FieldReference | ExpressionDef | undefined = this.expr;
     let exprVal = this.expr?.getExpression(inputFS);
     let structPath = this.source?.path;

@@ -265,11 +265,17 @@ export class FieldDefinitionValue extends SpaceField {
   // A source will call this when it defines the field
   private defInSource?: FieldDef;
   fieldDef(): FieldDef {
-    // Checking `defInQuery` is necessary to support a case where a field needs
-    // to be looked up from the output space (ex: in `order_by: a`), but where
-    // the field is defined in a group_by expression (ex: `group_by: a.day`).
-    // In this case, this.exprDef.fieldDef() only ever returns an
-    // AtomicFieldDef anyways, so it is safe in this particular implementation.
+    // A query's output field reads the query's input, as `getQueryFieldDef`
+    // does, so its own name in its definition is the input field, even when
+    // the output field is read before the query is finished (ex: `group_by:
+    // a.day`, read by `order_by: a` or by `having:`)
+    if (
+      this.defInSource === undefined &&
+      this.exprDef.outputsValue() &&
+      this.space.isQueryFieldSpace()
+    ) {
+      return this.getQueryFieldDef(this.space.inputSpace());
+    }
     const def =
       this.defInSource ??
       this.defInQuery ??

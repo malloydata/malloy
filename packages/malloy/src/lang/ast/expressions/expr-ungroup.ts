@@ -16,6 +16,7 @@ import * as TDU from '../typedesc-utils';
 import type {ExprValue} from '../types/expr-value';
 import {ExpressionDef} from '../types/expression-def';
 import type {FieldName, FieldSpace} from '../types/field-space';
+import {aggregateOperandSpace} from '../types/field-space';
 
 export class ExprUngroup extends ExpressionDef {
   legalChildTypes = TDU.anyAtomicT;
@@ -29,7 +30,10 @@ export class ExprUngroup extends ExpressionDef {
   }
 
   protected computeExpression(fs: FieldSpace): ExprValue {
-    const exprVal = this.expr.getExpression(fs);
+    const exprVal = this.expr.getExpression(aggregateOperandSpace(fs));
+    if (exprVal.type === 'error') {
+      return exprVal;
+    }
     if (!expressionIsAggregate(exprVal.expressionType)) {
       return this.expr.loggedErrorExpr(
         'ungroup-of-non-aggregate',

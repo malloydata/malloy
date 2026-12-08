@@ -18,6 +18,7 @@ import {RefinedSpace} from './refined-space';
 import type {LookupResult} from '../types/lookup-result';
 import {accessibleEntries, resolveNamespace} from './static-space';
 import {QueryInputSpace} from './query-input-space';
+import {AggregateOperandSpace} from './aggregate-operand-space';
 import type {SpaceEntry} from '../types/space-entry';
 import type {
   LogMessageOptions,
@@ -136,6 +137,19 @@ export abstract class QueryOperationSpace
 
   outputSpace(): QueryOperationSpace {
     return this;
+  }
+
+  private _operandSpace?: AggregateOperandSpace;
+  /** What an aggregate's operands read in this query; see `aggregateOperandSpace` */
+  operandSpace(): SourceFieldSpace {
+    this._operandSpace ??= new AggregateOperandSpace(this);
+    return this._operandSpace;
+  }
+
+  /** Look up `path` among this query's output fields only */
+  lookupOutput(path: FieldName[]): LookupResult {
+    const result = super.lookup(path);
+    return result.found ? {...result, isOutputField: true} : result;
   }
 
   isQueryOutputSpace() {

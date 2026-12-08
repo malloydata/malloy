@@ -65,7 +65,7 @@ import {
   valueAs,
   withGranularity,
 } from '../types/forms';
-import {FieldName} from '../types/field-space';
+import {FieldName, aggregateOperandSpace} from '../types/field-space';
 import type {SQLExprElement} from '../../../model/utils';
 import {composeSQLExpr} from '../../../model/utils';
 import * as TDU from '../typedesc-utils';
@@ -188,7 +188,19 @@ export class ExprFunc extends ExpressionDef {
       limit?: Limit;
     }
   ): Forms {
-    const argForms = this.args.map(arg => arg.getForms(fs));
+    const dialect = fs.dialectObj()?.name;
+    const funcLookup = this.isRaw ? undefined : this.findFunctionDef(dialect);
+    // An aggregate function's arguments read the source, as in SQL. This is
+    // decided by name, before an overload is chosen, so it holds only for a
+    // function whose every overload is an aggregate.
+    const argFS =
+      funcLookup?.found !== undefined &&
+      funcLookup.found.overloads.every(o =>
+        expressionIsAggregate(o.returnType.expressionType)
+      )
+        ? aggregateOperandSpace(fs)
+        : fs;
+    const argForms = this.args.map(arg => arg.getForms(argFS));
     const argExprsWithoutImplicit = argForms.map(defaultMoment);
     if (this.isRaw) {
       for (const [i, argExpr] of argExprsWithoutImplicit.entries()) {
@@ -223,8 +235,7 @@ export class ExprFunc extends ExpressionDef {
         })
       );
     }
-    const dialect = fs.dialectObj()?.name;
-    const {found: func, error} = this.findFunctionDef(dialect);
+    const {found: func, error} = funcLookup ?? this.findFunctionDef(dialect);
     if (func === undefined) {
       return formsOf(errorFor(error));
     }
@@ -233,7 +244,7 @@ export class ExprFunc extends ExpressionDef {
     let implicitExpr: ExprValue | undefined = undefined;
     let structPath = this.source?.path;
     if (this.source) {
-      const lookup = this.source.getField(fs);
+      const lookup = this.source.getField(argFS);
       const sourceFoot = lookup.found;
       if (sourceFoot) {
         const footType = sourceFoot.typeDesc();
@@ -404,7 +415,7 @@ export class ExprFunc extends ExpressionDef {
         for (const ordering of props.orderBys) {
           const {orderBy, fieldUsage} = isAnalytic
             ? ordering.getAnalyticOrderBy(fs)
-            : ordering.getAggregateOrderBy(fs, allowExpression);
+            : ordering.getAggregateOrderBy(argFS, allowExpression);
           if (fieldUsage) {
             orderByUsage.push(...fieldUsage);
           }
