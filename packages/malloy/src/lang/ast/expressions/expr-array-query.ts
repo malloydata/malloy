@@ -36,6 +36,7 @@ import type {FieldName, FieldSpace} from '../types/field-space';
 import type {LookupError} from '../types/lookup-result';
 import {ExpressionDef} from '../types/expression-def';
 import type {View} from '../view-elements/view';
+import {detectAndRemovePartialStages} from '../query-utils';
 import type {ExprIdReference} from './expr-id-reference';
 
 /**
@@ -97,9 +98,11 @@ export class ExprArrayQuery extends ExpressionDef {
       connection: fs.connectionName(),
       dialect: fs.dialectName(),
     };
-    const {pipeline: written, outputStruct} = this.view.pipelineComp(
+    const {pipeline: comp, outputStruct} = this.view.pipelineComp(
       new ArrayElementSpace(elements, fs, this.array.refString)
     );
+    // Nothing refines it, so the query is finished
+    const written = detectAndRemovePartialStages(comp, this);
     // Each stage's usage is expanded, as a query's are, so that the query
     // on the elements knows which joins of its own (an array inside the
     // elements) it needs.

@@ -110,6 +110,8 @@ export abstract class ExprAggregateFunction extends ExpressionDef {
             );
           }
         }
+      } else if (result.error.code === 'output-field-in-aggregate') {
+        return this.loggedErrorExpr(result.error.code, result.error.message);
       } else {
         return this.loggedErrorExpr(
           'aggregate-source-not-found',

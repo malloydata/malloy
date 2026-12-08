@@ -447,7 +447,12 @@ describe('error cascading', () => {
       `
     ).toLog(
       errorMessage("'nothing' is not defined"),
-      errorMessage("'foo' is not defined")
+      errorMessage("'foo' is not defined"),
+      // A calculate: reads `measure_err` as an output field, which a where:
+      // can't filter: an error of its own, not a cascade
+      errorMessage(
+        "'measure_err' is an output field, which a `where:` can't filter; repeat the expression that defines it"
+      )
     );
   });
 });

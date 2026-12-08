@@ -22,7 +22,12 @@ import {
   isAtomic,
   isTemporalType,
 } from './malloy_types';
-import {AndChain, caseGroup, type GenerateState} from './utils';
+import {
+  AndChain,
+  caseGroup,
+  nestHasOwnGroupSet,
+  type GenerateState,
+} from './utils';
 import {JoinInstance} from './join_instance';
 import {
   isBasicAggregate,
@@ -318,7 +323,7 @@ export class FieldInstanceResult implements FieldInstance {
       if (fi.type === 'query') {
         const fir = fi as FieldInstanceResult;
         isComplex = true;
-        if (fir.firstSegment.type === 'reduce') {
+        if (nestHasOwnGroupSet(fir.firstSegment)) {
           const r = fir.computeGroups(nextGroupSetNumber, depth + 1);
           children = children.concat(r.children);
           nextGroupSetNumber = r.nextGroupSetNumber;

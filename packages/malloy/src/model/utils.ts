@@ -13,6 +13,7 @@ import type {
   ExprWithKids,
   FieldDef,
   FilterCondition,
+  PipeSegment,
   GenericSQLExpr,
   GivenTypeDef,
   ModelDef,
@@ -419,10 +420,9 @@ export function filterKind(cond: FilterCondition): FilterKind | undefined {
 }
 
 /**
- * Does a query stage's `having:` read all() or exclude()? If so, its rows are
- * dropped in a stage after the grouping, as in a result with nests, because
- * SQL's HAVING can't hold the window they compile to; and so after the
- * windows of `calculate:` have run.
+ * Does a query stage's `having:` read all() or exclude()? SQL's HAVING can't
+ * hold the window they compile to, so such a `having:` drops rows in a stage
+ * after the grouping, as one in a result with nests does.
  */
 export function havingReadsUngrouped(
   filterList: FilterCondition[] | undefined
@@ -430,4 +430,12 @@ export function havingReadsUngrouped(
   return (filterList ?? []).some(c =>
     expressionIsUngroupedAggregate(c.expressionType)
   );
+}
+
+/**
+ * Does a nest whose first stage is `firstStage` get a group set of its own?
+ * A `select:` nest preserves the grain, so it shares its parent's.
+ */
+export function nestHasOwnGroupSet(firstStage: PipeSegment): boolean {
+  return firstStage.type === 'reduce' || firstStage.type === 'partial';
 }

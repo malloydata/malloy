@@ -40,6 +40,13 @@ export class ExprProps extends ExpressionDef {
     wheres: Filter[]
   ): ExprValue {
     if (wheres.length > 0) {
+      if (expr.type !== 'error' && expr.value.node === 'outputField') {
+        this.expr.logError(
+          'output-field-in-aggregate',
+          `'${expr.value.name}' is an output field, which a \`where:\` can't filter; repeat the expression that defines it`
+        );
+        return expr;
+      }
       if (!this.expr.supportsWhere(expr)) {
         this.expr.logError(
           'filter-of-non-aggregate',

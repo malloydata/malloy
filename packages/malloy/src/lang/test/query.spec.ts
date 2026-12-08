@@ -1494,7 +1494,7 @@ describe('query:', () => {
           'run: a -> { group_by: astr; aggregate: c is count(); having: c / all(c) > 0.1 }'
         ).toLog(
           errorMessage(
-            "'c' is an output field; inside an aggregate, use the source field it is built from"
+            "'c' is an output field; inside an aggregate, repeat the expression that defines it"
           )
         );
       });
@@ -1535,10 +1535,38 @@ describe('query:', () => {
           'run: a -> { group_by: astr; aggregate: big is count() / all(count()) > 0.5 and count() > 3, small is not (count() > 3) }'
         ).toTranslate();
       });
-      test('a path into a grouped record reads the record', () => {
+      test('a path into an output record is refused', () => {
         expect(
           'run: a -> { group_by: aninline; aggregate: c is count(); having: aninline.column > 1 }'
-        ).toTranslate();
+        ).toLog(
+          errorMessage(
+            "'aninline.column' is inside the output field 'aninline'; group by it under its own name and use that, as in `group_by: column is aninline.column`"
+          )
+        );
+      });
+      test('a where: on an output field is refused', () => {
+        expect(
+          "run: a -> { group_by: ai; aggregate: c is count(); having: c { where: astr = 'x' } > 1 }"
+        ).toLog(
+          errorMessage(
+            "'c' is an output field, which a `where:` can't filter; repeat the expression that defines it"
+          )
+        );
+      });
+      test('an output field as the source of an aggregate is refused', () => {
+        expect(
+          'run: a -> { group_by: astr; aggregate: c is count(); having: c.sum() > 1 }'
+        ).toLog(
+          errorMessage(
+            "'c' is an output field; inside an aggregate, repeat the expression that defines it"
+          )
+        );
+      });
+      test('sql_ interpolation reads an output field', () => {
+        expect(`
+          ##! experimental.sql_functions
+          run: a -> { group_by: s is astr; having: sql_boolean("\${s} = 'x'") }
+        `).toTranslate();
       });
       test("a measure's required group_by: is checked inside all() and exclude()", () => {
         expect(`
@@ -1561,7 +1589,7 @@ describe('query:', () => {
     });
     describe('having: needs a group_by:', () => {
       const noGroupBy =
-        '`having:` needs a `group_by:` in the same query. Add one, or move the `having:` into the nest it should filter';
+        "This query has no `group_by:`, so it can't have a `having:`. Add a `group_by:`, or move the `having:` into the nest it should filter";
       test('at the top level', () => {
         expect('run: a -> { aggregate: c is count(); having: c > 1 }').toLog(
           errorMessage(noGroupBy)
@@ -1584,12 +1612,32 @@ describe('query:', () => {
           }
         `).toLog(errorMessage(noGroupBy));
       });
+      test('in a refinement that adds the group_by:, works', () => {
+        expect(
+          'run: a -> { aggregate: c is count(); having: c > 1 } + { group_by: astr }'
+        ).toTranslate();
+      });
+      test('in a refinement that adds no group_by:', () => {
+        expect(
+          'run: a -> { having: count() > 1 } + { aggregate: c is count() }'
+        ).toLog(errorMessage(noGroupBy));
+      });
+      test('in a named view, which must be a whole query', () => {
+        expect(`
+          source: s is a extend { view: v is { aggregate: c is count(); having: c > 1 } }
+        `).toLog(errorMessage(noGroupBy));
+      });
       test('in a refinement of a view that groups, works', () => {
         expect(`
           source: s is a extend { view: v is { group_by: astr; aggregate: c is count() } }
           run: s -> v + { having: c > 1 }
         `).toTranslate();
       });
+    });
+    test('having: in a select query is refused', () => {
+      expect('run: a -> { select: astr; having: count() > 1 }').toLog(
+        errorMessage('`having:` is not allowed in a select query; use `where:`')
+      );
     });
     test('having: in an index query is refused', () => {
       expect('run: a -> { index: astr; having: count() > 1 }').toLog(
@@ -1604,13 +1652,13 @@ describe('query:', () => {
         }
       `).toLog(
         errorMessage(
-          "'s' is an output field; inside an aggregate, use the source field it is built from"
+          "'s' is an output field; inside an aggregate, repeat the expression that defines it"
         )
       );
     });
     describe('calculate: with having:', () => {
-      const moveIt =
-        "`calculate:` can't be used with a `having:` here. Move the `calculate:` to the next stage: `-> { calculate: ... }`";
+      const moveIt = (cause: string) =>
+        `\`calculate:\` can't be used with ${cause}. Move the \`calculate:\` to the next stage: \`-> { calculate: ... }\``;
       test('in a result with a nest, is refused', () => {
         expect(`
           run: a -> {
@@ -1620,7 +1668,11 @@ describe('query:', () => {
             having: c > 1
             nest: n is { group_by: ai }
           }
-        `).toLog(errorMessage(moveIt));
+        `).toLog(
+          errorMessage(
+            moveIt('a `having:` beside a nest that groups or aggregates')
+          )
+        );
       });
       test('reading all(), is refused', () => {
         expect(`
@@ -1629,7 +1681,20 @@ describe('query:', () => {
             calculate: r is rank()
             having: count() / all(count()) > 0.1
           }
-        `).toLog(errorMessage(moveIt));
+        `).toLog(
+          errorMessage(moveIt('a `having:` that reads `all()` or `exclude()`'))
+        );
+      });
+      test('beside a select: nest, works', () => {
+        expect(`
+          run: a -> {
+            group_by: astr
+            aggregate: c is count()
+            calculate: r is rank()
+            having: c > 1
+            nest: n is { select: ai }
+          }
+        `).toTranslate();
       });
       test('with a plain having:, works', () => {
         expect(`
