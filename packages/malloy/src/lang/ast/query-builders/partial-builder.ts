@@ -4,13 +4,17 @@
  */
 
 import type {PipeSegment} from '../../../model';
-import {isPartialSegment, isQuerySegment} from '../../../model';
+import {isQuerySegment} from '../../../model';
 import {ReduceBuilder} from './reduce-builder';
 
 export class PartialBuilder extends ReduceBuilder {
+  protected isPartial(): boolean {
+    return true;
+  }
+
   finalize(fromSeg: PipeSegment | undefined): PipeSegment {
     const seg = super.finalize(fromSeg);
-    if (isQuerySegment(seg) || isPartialSegment(seg)) {
+    if (isQuerySegment(seg)) {
       return {...seg, type: 'partial'};
     }
     // TODO index, raw, ??

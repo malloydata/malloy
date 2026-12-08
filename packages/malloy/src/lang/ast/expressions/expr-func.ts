@@ -235,8 +235,7 @@ export class ExprFunc extends ExpressionDef {
         })
       );
     }
-    // A raw call returned above, so the function was looked up
-    const {found: func, error} = funcLookup!;
+    const {found: func, error} = funcLookup ?? this.findFunctionDef(dialect);
     if (func === undefined) {
       return formsOf(errorFor(error));
     }
@@ -274,10 +273,6 @@ export class ExprFunc extends ExpressionDef {
             );
           }
         }
-      } else if (lookup.error.code === 'output-field-in-aggregate') {
-        return formsOf(
-          this.loggedErrorExpr(lookup.error.code, lookup.error.message)
-        );
       } else {
         this.loggedErrorExpr(
           'aggregate-source-not-found',
@@ -531,8 +526,6 @@ export class ExprFunc extends ExpressionDef {
                 path: part.path,
                 at: this.args[0].location,
               });
-            } else if (result.isOutputField) {
-              expr.push({node: 'outputField', name: part.path.join('.')});
             } else {
               sqlFunctionFieldUsage.push({
                 path: part.path,

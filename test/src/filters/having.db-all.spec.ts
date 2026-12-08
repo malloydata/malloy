@@ -13,12 +13,13 @@ afterAll(() => testDatabase.shutdown());
 const emptyModel = wrapTestModel(testDatabase, '');
 
 // A having: keeps or drops result rows after grouping, reading output fields
-// and aggregates, all() and exclude() included. Most tests compare the query
+// and aggregates, all() and exclude() included. Each test compares the query
 // with the same condition applied in a second stage.
 describe('having:', () => {
   const source = "db.table('malloytest.airports')";
+  type Row = Record<string, unknown>;
   const rowsOf = async (query: string) =>
-    (await runQuery(emptyModel.model, query)).data;
+    (await runQuery(emptyModel.model, query)).data as Row[];
 
   it('reads all(), and comes before limit:', async () => {
     const expected = await rowsOf(`run: ${source} -> {
@@ -133,39 +134,6 @@ describe('having:', () => {
       having: (c < 2 or count() / all(count()) > 0.05) and not (count() / all(count()) > 0.08)
       order_by: state
     }`).toEqualResult(emptyModel, expected);
-  });
-
-  test.when(testDatabase.dialect.supportsNesting)(
-    'beside a select: nest, calculate: counts only the rows it keeps',
-    async () => {
-      await expect(`run: ${source} -> {
-        group_by: state
-        aggregate: c is count()
-        calculate: r is row_number()
-        having: c > 900
-        nest: n is { select: code; order_by: code; limit: 1 }
-        order_by: c desc
-      } -> {
-        select: state, r
-        order_by: r
-      }`).toEqualResult(emptyModel, [
-        {state: 'TX', r: 1},
-        {state: 'CA', r: 2},
-      ]);
-    }
-  );
-
-  it('in a refinement that adds the group_by:', async () => {
-    await expect(`run: ${source} -> {
-      aggregate: c is count()
-      having: c > 900
-    } + {
-      group_by: state
-      order_by: state
-    }`).toEqualResult(emptyModel, [
-      {c: 984, state: 'CA'},
-      {c: 1845, state: 'TX'},
-    ]);
   });
 
   it('reads an output field defined below it', async () => {

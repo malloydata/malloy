@@ -149,7 +149,7 @@ describe('array queries', () => {
     expect(`
       ##! experimental.array_queries
       run: a -> { group_by: t is ${having} }
-    `).toLog(errorMessage(/has no `group_by:`/));
+    `).toLog(errorMessage(/needs a `group_by:`/));
     // Presto has only its array functions
     expect(onPresto(notOne)).toLog(
       errorMessage(/cannot query this array: `n` is not one aggregate/)

@@ -5,7 +5,8 @@
 
 import type {SourceDef} from '../../../model/malloy_types';
 import {expressionIsScalar, hasExpression} from '../../../model/malloy_types';
-import type {FieldName, QueryFieldSpace} from '../types/field-space';
+import type {QueryFieldSpace} from '../types/field-space';
+import {FieldName} from '../types/field-space';
 import type {LookupResult} from '../types/lookup-result';
 import {PassthroughSpace} from './passthrough-space';
 import type {QueryOperationSpace} from './query-spaces';
@@ -31,25 +32,21 @@ export class HavingSpace extends PassthroughSpace implements QueryFieldSpace {
   }
 
   lookup(path: FieldName[]): LookupResult {
-    const head = this.output.lookupOutput(path.slice(0, 1)).found;
-    if (
-      path.length > 1 &&
-      head !== undefined &&
-      head.typeDesc().type !== 'turtle'
-    ) {
-      const name = path.map(n => n.refString).join('.');
-      return {
-        error: {
-          code: 'source-field-in-having',
-          message: `'${name}' is inside the output field '${path[0].refString}'; group by it under its own name and use that, as in \`group_by: ${path[path.length - 1].refString} is ${name}\``,
-          at: path[0],
-        },
-        found: undefined,
-      };
-    }
     const inOutput = this.output.lookupOutput(path);
     if (inOutput.found) {
       return inOutput;
+    }
+    // A path into an output record the query groups from a source field
+    // reads that source field (`group_by: rec; having: rec.a = 2`)
+    const head = this.output.entry(path[0].refString);
+    const headPath = head && this.groupedSourcePath(head);
+    if (path.length > 1 && headPath) {
+      const inRecord = this.output
+        .inputSpace()
+        .lookup([...headPath.map(n => new FieldName(n)), ...path.slice(1)]);
+      if (inRecord.found) {
+        return inRecord;
+      }
     }
     const inInput = this.output.inputSpace().lookup(path);
     if (inInput.found === undefined) {

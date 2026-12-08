@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {Filter} from '../query-properties/filters';
 import type {
   PartialSegment,
   PipeSegment,
@@ -41,10 +40,10 @@ export class ProjectBuilder
   }
 
   execute(qp: QueryProperty): void {
-    if (qp instanceof Filter && qp.havingClause) {
+    if (qp.elementType === 'having') {
       qp.logError(
         'illegal-operation-in-select-segment',
-        '`having:` is not allowed in a select query; use `where:`'
+        'Illegal statement in a select query operation'
       );
     } else {
       super.execute(qp);

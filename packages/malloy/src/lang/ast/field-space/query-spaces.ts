@@ -289,12 +289,8 @@ export abstract class QueryOperationSpace
 // Project and Reduce or "QuerySegments" are built from a QuerySpace
 export abstract class QuerySpace extends QueryOperationSpace {
   addRefineFromFields(refineThis: model.PipeSegment) {
-    // A partial segment has fields when it waits for a `group_by:`
-    if (
-      !model.isQuerySegment(refineThis) &&
-      !model.isPartialSegment(refineThis)
-    ) {
-      // TODO mtoy raw,index
+    if (!model.isQuerySegment(refineThis)) {
+      // TODO mtoy raw,partial,index
       return;
     }
     if (refineThis?.extendSource) {
@@ -565,8 +561,11 @@ export abstract class QuerySpace extends QueryOperationSpace {
   }
 
   lookup(path: FieldName[]): LookupResult {
-    const result = this.lookupOutput(path);
-    return result.found ? result : this.exprSpace.lookup(path);
+    const result = super.lookup(path);
+    if (result.found) {
+      return {...result, isOutputField: true};
+    }
+    return this.exprSpace.lookup(path);
   }
 }
 

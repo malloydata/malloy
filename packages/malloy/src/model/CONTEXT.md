@@ -273,7 +273,8 @@ stage's input source. Three consequences, and one exception:
   walk as the input source's `where:`.
 - **`having:` and `calculate:` are output-rooted**, in the same list. They name
   fields of the query's *output*, so `having: t > 0` contributes `['t']`
-  whether or not the source has a `t`. Nothing in the entry says which rooting
+  whether or not the source has a `t`. (Inside an aggregate, a `having:` reads
+  the source instead, as in SQL.) Nothing in the entry says which rooting
   it has, and an output name which happens to match a source column resolves
   as though it were one — so a consumer resolving paths against the source must
   treat a name that does not resolve as ordinary, not as a compiler bug.
@@ -446,11 +447,17 @@ takes two rules:
   group set ungroups them, which is always the case when the top level has an
   ungrouped aggregate of its own: its group set 0 keeps no dimension.
 
-**A late `having:` and `calculate:` can't share a stage.** A `having:` that reads
-`all()` or `exclude()` (`havingReadsUngrouped`), or one in a result with a nest that
-has a group set of its own (`nestHasOwnGroupSet`), drops its rows in a stage after the
-grouping, after the windows of `calculate:` have run. `ReduceBuilder` refuses the two
-together, and the compiler throws if they get through.
+**Where a `having:` runs.** `filterKind` (`utils.ts`) sorts each condition in a
+`filterList`. A `where:` goes in WHERE. A `having:` on a dimension reads output fields
+(`outputField`), and goes in WHERE too, for `childGroups` only (above). A `having:`
+that reads an aggregate goes in HAVING when its result has no nests, guarded by
+`group_set`. In a result with nests,
+or when it reads `all()` or `exclude()` (`havingReadsUngrouped`), whose windows HAVING
+can't hold, it is written as a `__delete__N` column instead, and a stage after the
+grouping drops the rows (`generateSQLHavingLimit`), in a result with no nests as well.
+That stage runs after the windows of `calculate:`, which would count the dropped rows,
+so the translator refuses `calculate:` beside such a `having:` (`ReduceBuilder`, using
+the same two functions) and the compiler throws if one gets through.
 
 **One group set, no fan-out.** When the only nests are single-stage grain-preserving
 projections — no `reduce` nest, ungrouping, or total, so `maxGroupSet === 0` — there is
