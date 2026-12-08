@@ -34,7 +34,7 @@ import {registerConnectionType} from '@malloydata/malloy';
 registerConnectionType('duckdb', { displayName: 'DuckDB', factory: async ..., properties: [...] });
 ```
 
-Registered backends: `duckdb`, `bigquery`, `postgres`, `snowflake`, `trino`, `presto`, `mysql`, `databricks`, `sqlserver`, `publisher`
+Registered backends: `athena`, `duckdb`, `bigquery`, `postgres`, `snowflake`, `trino`, `presto`, `mysql`, `databricks`, `sqlserver`, `publisher`
 
 The convenience package `@malloydata/malloy-connections` (`packages/malloy-connections/`) imports every database db-\* package for side-effect registration (not publisher).
 
@@ -188,13 +188,17 @@ The json-typed properties pass through to `@trinodb/trino-js-client`'s `Connecti
 `server` (string), `port` (number, 1433), `database` (string), `authentication` (string: `sql` | `azure-default` | `azure-service-principal` | `azure-msi` | `azure-access-token` | `ntlm`; default `sql`), `user` (string), `password` (password), `domain` (string, advanced), `clientId` (string, advanced), `tenantId` (string, advanced), `clientSecret` (secret, advanced), `accessToken` (secret, advanced), `encrypt` (boolean, default true, advanced), `trustServerCertificate` (boolean, advanced), `hostNameInCertificate` (string, advanced), `instanceName` (string, advanced; a named instance through SQL Browser, the port then unused), `applicationName` (string, advanced), `readOnlyIntent` (boolean, advanced), `multiSubnetFailover` (boolean, advanced), `connectionString` (string, advanced), `setupSQL` (text, advanced), `requestTimeoutMs` (number, advanced), `poolMin`/`poolMax` (number, advanced)
 The `azure-*` kinds are Microsoft Entra ID through tedious; `azure-default` is the DefaultAzureCredential chain (managed identity, workload identity, environment service principal, az CLI). A `connectionString` and the structured fields are not merged: setting both is an error. The digest hashes the principal (`user`, or `clientId` for Entra), never a secret. The connection is read-only: it does not persist results (`canPersist()` is false), so a search index is not built for it.
 
+**Amazon Athena** (`displayName: "Amazon Athena"`):
+`workGroup` (string, required), `region` (string), `catalog` (string), `database` (string), `profile` (string), `accessKeyId` (string, advanced), `secretAccessKey` (password, advanced), `sessionToken` (password, advanced)
+The workgroup must run Athena's DuckDB engine with Athena-managed query results; the connection reports dialect `duckdb` and reads each result as Arrow through `GetQueryResultStream`. With no `profile` and no access key, the AWS default credential chain applies. No `setupSQL` and no persistence: the engine keeps no session between queries.
+
 **MySQL** (`displayName: "MySQL"`):
 `host` (string), `port` (number), `database` (string), `user` (string), `password` (password), `setupSQL` (text, advanced)
 
 **Publisher** (`displayName: "Malloy Publisher"`):
 `connectionUri` (string, required), `accessToken` (secret)
 
-All backends support `setupSQL` (text) — SQL statements run when the connection is first established.
+All backends but Athena support `setupSQL` (text) — SQL statements run when the connection is first established.
 
 ## Database metadata (`dbmeta`)
 
