@@ -83,8 +83,10 @@ function resolveLocation(
 
 /**
  * Convert a MOTLYNode (node or ref) into a Tag tree with parent links.
- * Refs are dropped (skipped). Env references (@env.NAME) are resolved
- * from process.env during hydration.
+ * Refs are dropped (skipped). An env reference (@env.NAME) gets no value, as
+ * though the variable were unset: annotation text may be written by someone
+ * the application does not trust, and an application that reads the tag may
+ * return its values to that person.
  */
 function hydrate(
   pv: MOTLYNode,
@@ -101,14 +103,9 @@ function hydrate(
     tag.location = resolveLocation(pv.location, origins);
   }
 
-  if (pv.eq !== undefined) {
+  if (pv.eq !== undefined && !isEnvRef(pv.eq)) {
     if (Array.isArray(pv.eq)) {
       tag.eq = pv.eq.map(el => hydrate(el, tag, origins));
-    } else if (isEnvRef(pv.eq)) {
-      const envVal = process.env[pv.eq.env];
-      if (envVal !== undefined) {
-        tag.eq = envVal;
-      }
     } else if (pv.eq instanceof Date) {
       tag.eq = new Date(pv.eq);
     } else {

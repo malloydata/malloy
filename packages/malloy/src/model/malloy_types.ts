@@ -171,6 +171,7 @@ export interface FilterCondition extends ExprE {
   filterView?: string;
   stableFilter?: Malloy.Filter;
   isSourceFilter?: boolean;
+  ungroupings?: AggregateUngrouping[];
 }
 
 export interface FilteredExpr extends ExprWithKids {
@@ -507,11 +508,6 @@ export function arrayQueryOnlyAggregates(segment: QuerySegment): boolean {
 export function arrayValueNotOneAggregate(
   segment: QuerySegment
 ): string | undefined {
-  if (
-    (segment.filterList ?? []).some(f => !expressionIsScalar(f.expressionType))
-  ) {
-    return 'it has a `having:`';
-  }
   const [field] = segment.queryFields;
   if (
     field !== undefined &&

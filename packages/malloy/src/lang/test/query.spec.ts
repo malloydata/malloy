@@ -535,6 +535,7 @@ describe('query:', () => {
       test('use a having on a self-named aggregate', () => {
         expect(`
         run: a -> {
+          group_by: astr
           aggregate: ai is round(ai.sum())
           having: ai > 0
         }
@@ -1442,8 +1443,221 @@ describe('query:', () => {
     });
     test('compound having still works', () => {
       expect(
-        'run:ab->{ aggregate: acount; having: acount > 10 and acount < 100 }'
+        'run:ab->{ group_by: astr; aggregate: acount; having: acount > 10 and acount < 100 }'
       ).toTranslate();
+    });
+    describe('names in having:', () => {
+      function havingList(src: string) {
+        const doc = model`${src}`;
+        expect(doc).toTranslate();
+        return doc.translator.getQuery(0)?.pipeline[0].filterList ?? [];
+      }
+      test('a source dimension is refused', () => {
+        expect(
+          'run: a -> { group_by: astr; aggregate: c is count(); having: ai > 3 }'
+        ).toLog(
+          errorMessage(
+            "'ai' is not in the output. Use `where:` to filter source rows"
+          )
+        );
+      });
+      test('a joined dimension is refused', () => {
+        expect('run: ab -> { group_by: astr; having: b.ai > 3 }').toLog(
+          errorMessage(
+            "'b.ai' is not in the output. Use `where:` to filter source rows"
+          )
+        );
+      });
+      test('a dimension grouped under another name names it', () => {
+        expect("run: a -> { group_by: s is astr; having: astr = 'x' }").toLog(
+          errorMessage("'astr' is not in the output. Use 's'")
+        );
+      });
+      test('a source measure is an aggregate', () => {
+        expect(
+          'run: ab -> { group_by: astr; having: acount > 3 }'
+        ).toTranslate();
+      });
+      test('a timeframe the query groups by', () => {
+        expect(
+          'run: a -> { group_by: ats.month; having: ats.month = @2003-01 }'
+        ).toTranslate();
+      });
+      test('all() and exclude() keep their ungroupings', () => {
+        const [cond] = havingList(
+          'run: a -> { group_by: astr, ai; having: count() / exclude(count(), ai) > 0.5 }'
+        );
+        expect(cond.ungroupings?.length).toBe(1);
+      });
+      test('an output field inside all() is refused', () => {
+        expect(
+          'run: a -> { group_by: astr; aggregate: c is count(); having: c / all(c) > 0.1 }'
+        ).toLog(
+          errorMessage(
+            "'c' is an output field; inside an aggregate, repeat the expression that defines it"
+          )
+        );
+      });
+      test('a function aggregate reads the source', () => {
+        expect(
+          "run: a -> { group_by: ai; having: stddev(af) > 1 and string_agg(astr, ',') = 'x' }"
+        ).toTranslate();
+      });
+      test("an aggregate's order_by: reads the source", () => {
+        expect(`
+          ##! experimental.aggregate_order_by
+          run: a -> { group_by: ai; having: string_agg(astr) { order_by: astr } = 'x' }
+        `).toTranslate();
+      });
+      test("in a refinement, reads the view's output", () => {
+        expect(`
+          source: s is a extend { view: v is { group_by: s is astr; aggregate: c is count() } }
+          run: s -> v + { having: s = 'x' and c > 1 }
+        `).toTranslate();
+      });
+      test('a parameter is a constant', () => {
+        expect(`
+          ##! experimental.parameters
+          source: p(threshold::number) is a extend {
+            view: v is { group_by: astr; aggregate: c is count(); having: c > threshold }
+          }
+          run: p(threshold is 3) -> v
+        `).toTranslate();
+      });
+      test('and, or and not take all() and aggregates', () => {
+        const [cond] = havingList(
+          'run: a -> { group_by: astr; aggregate: c is count(); having: c > 1 and not (count() / all(count()) > 0.5 or c < 0) }'
+        );
+        expect(cond.expressionType).toBe('ungrouped_aggregate');
+      });
+      test('and with all() in aggregate:, and not of an aggregate', () => {
+        expect(
+          'run: a -> { group_by: astr; aggregate: big is count() / all(count()) > 0.5 and count() > 3, small is not (count() > 3) }'
+        ).toTranslate();
+      });
+      test('a path into a grouped record reads the record', () => {
+        expect(
+          'run: a -> { group_by: aninline; aggregate: c is count(); having: aninline.column > 1 }'
+        ).toTranslate();
+      });
+      test("a measure's required group_by: is checked inside all() and exclude()", () => {
+        expect(`
+          ##! experimental.grouped_by
+          source: s is a extend { measure: m is count() { grouped_by: astr } }
+          run: s -> { group_by: ai; having: m / all(m) > 0.5 }
+        `).toLog(errorMessage(/astr/));
+        expect(`
+          ##! experimental.grouped_by
+          source: s is a extend { measure: m is count() { grouped_by: astr } }
+          run: s -> { group_by: astr, ai; having: m / exclude(m, ai) > 0.5 }
+        `).toTranslate();
+      });
+      test("an aggregate's where: reads the source", () => {
+        // The output `astr` is a number; the source `astr` is a string
+        expect(
+          "run: a -> { group_by: astr is ai; having: count() { where: astr = 'x' } > 0 }"
+        ).toTranslate();
+      });
+    });
+    describe('having: needs a group_by:', () => {
+      const noGroupBy =
+        "This query has no `group_by:`, so it can't have a `having:`. Add a `group_by:`, or move the `having:` into the nest it should filter";
+      test('at the top level', () => {
+        expect('run: a -> { aggregate: c is count(); having: c > 1 }').toLog(
+          errorMessage(noGroupBy)
+        );
+      });
+      test('in a nest', () => {
+        expect(`
+          run: a -> {
+            group_by: astr
+            nest: n is { aggregate: c is count(); having: c > 1 }
+          }
+        `).toLog(errorMessage(noGroupBy));
+      });
+      test('beside a nest that groups', () => {
+        expect(`
+          run: a -> {
+            aggregate: c is count()
+            having: c > 1
+            nest: n is { group_by: astr }
+          }
+        `).toLog(errorMessage(noGroupBy));
+      });
+      test('in a refinement of a view that groups, works', () => {
+        expect(`
+          source: s is a extend { view: v is { group_by: astr; aggregate: c is count() } }
+          run: s -> v + { having: c > 1 }
+        `).toTranslate();
+      });
+    });
+    test('having: in an index query is refused', () => {
+      expect('run: a -> { index: astr; having: count() > 1 }').toLog(
+        errorMessage('`having:` is not allowed in an index query; use `where:`')
+      );
+    });
+    test('an aggregate in calculate: reads the source too', () => {
+      expect(`
+        run: a -> {
+          group_by: s is astr
+          calculate: p is lag(count() { where: s = 'x' })
+        }
+      `).toLog(
+        errorMessage(
+          "'s' is an output field; inside an aggregate, repeat the expression that defines it"
+        )
+      );
+    });
+    describe('calculate: with having:', () => {
+      const moveIt = (cause: string) =>
+        `\`calculate:\` can't be used with ${cause}. Move the \`calculate:\` to the next stage: \`-> { calculate: ... }\``;
+      test('in a result with a nest, is refused', () => {
+        expect(`
+          run: a -> {
+            group_by: astr
+            aggregate: c is count()
+            calculate: r is rank()
+            having: c > 1
+            nest: n is { group_by: ai }
+          }
+        `).toLog(
+          errorMessage(
+            moveIt('a `having:` beside a nest that groups or aggregates')
+          )
+        );
+      });
+      test('reading all(), is refused', () => {
+        expect(`
+          run: a -> {
+            group_by: astr
+            calculate: r is rank()
+            having: count() / all(count()) > 0.1
+          }
+        `).toLog(
+          errorMessage(moveIt('a `having:` that reads `all()` or `exclude()`'))
+        );
+      });
+      test('beside a select: nest, works', () => {
+        expect(`
+          run: a -> {
+            group_by: astr
+            aggregate: c is count()
+            calculate: r is rank()
+            having: c > 1
+            nest: n is { select: ai }
+          }
+        `).toTranslate();
+      });
+      test('with a plain having:, works', () => {
+        expect(`
+          run: a -> {
+            group_by: astr
+            aggregate: c is count()
+            calculate: r is rank()
+            having: c > 1
+          }
+        `).toTranslate();
+      });
     });
     test('compound aggregate still works', () => {
       expect(

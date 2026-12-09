@@ -8,6 +8,7 @@ import type {
   PartialSegment,
   PipeSegment,
   QueryFieldDef,
+  ExpressionType,
   QuerySegment,
   ReduceSegment,
   RefSummary,
@@ -16,6 +17,7 @@ import {
   canOrderBy,
   expressionIsAggregate,
   expressionIsAnalytic,
+  expressionIsScalar,
   hasExpression,
   isPartialSegment,
   isQuerySegment,
@@ -23,9 +25,17 @@ import {
   isTemporalType,
 } from '../../../model/malloy_types';
 
+import {
+  filterKind,
+  havingReadsUngrouped,
+  nestHasOwnGroupSet,
+} from '../../../model/utils';
+import {ViewField} from '../field-space/view-field';
 import {ErrorFactory} from '../error-factory';
+import {FieldDefinitionValue} from '../query-items/field-declaration';
 import type {SourceFieldSpace} from '../types/field-space';
 import {FieldName} from '../types/field-space';
+import {Filter} from '../query-properties/filters';
 import {Limit} from '../query-properties/limit';
 import {Ordering} from '../query-properties/ordering';
 import type {QueryProperty} from '../types/query-property';
@@ -53,8 +63,15 @@ export abstract class QuerySegmentBuilder implements QueryBuilder {
   abstract resultFS: QueryOperationSpace;
   abstract readonly type: 'grouping' | 'project';
   filters: FilterCondition[] = [];
+  // `having:` reads the output, so it runs in `finalize`, once every output
+  // field is defined, wherever it is written
+  protected havings: Filter[] = [];
 
   execute(qp: QueryProperty): void {
+    if (qp instanceof Filter && qp.havingClause) {
+      this.havings.push(qp);
+      return;
+    }
     if (qp.queryExecute) {
       qp.queryExecute(this);
       return;
@@ -83,6 +100,15 @@ export abstract class QuerySegmentBuilder implements QueryBuilder {
   }
 
   abstract finalize(fromSeg: PipeSegment | undefined): PipeSegment;
+
+  /** Runs the `having:`s, and returns the conditions they added */
+  protected executeHavings(): Set<FilterCondition> {
+    const before = this.filters.length;
+    for (const having of this.havings) {
+      having.queryExecute(this);
+    }
+    return new Set(this.filters.slice(before));
+  }
 
   get refSummary(): RefSummary | undefined {
     return this.resultFS.refSummary;
@@ -142,6 +168,7 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
   }
 
   finalize(fromSeg: PipeSegment | undefined): PipeSegment {
+    const havingConditions = this.executeHavings();
     let from: ReduceSegment | PartialSegment | undefined;
     if (fromSeg) {
       if (isReduceSegment(fromSeg) || isPartialSegment(fromSeg)) {
@@ -156,6 +183,10 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
     }
     const reduceSegment = this.resultFS.getQuerySegment(from);
     this.refineFrom(from, reduceSegment);
+    if (!this.isPartial()) {
+      this.checkHavingHasGroupBy(reduceSegment, havingConditions);
+    }
+    this.checkCalculateWithHaving(reduceSegment);
 
     if (reduceSegment.orderBy) {
       // In the modern world, we will ONLY allow names and not numbers in order by lists
@@ -214,5 +245,93 @@ export class ReduceBuilder extends QuerySegmentBuilder implements QueryBuilder {
       }
     }
     return reduceSegment;
+  }
+
+  /** A view with no query type yet, which a refinement completes */
+  protected isPartial(): boolean {
+    return false;
+  }
+
+  /** Is `f` a nest which gets a group set of its own (`nestHasOwnGroupSet`)? */
+  private nestHasOwnGroupSet(f: QueryFieldDef): boolean {
+    if (f.type === 'turtle') {
+      return nestHasOwnGroupSet(f.pipeline[0]);
+    }
+    if (f.type === 'fieldref') {
+      const found = this.inputFS.lookup(f.path.map(n => new FieldName(n)));
+      return (
+        found.found instanceof ViewField &&
+        nestHasOwnGroupSet(found.found.fieldDef().pipeline[0])
+      );
+    }
+    return false;
+  }
+
+  /** What an output field of this query is */
+  private fieldKind(
+    f: QueryFieldDef
+  ): 'dimension' | 'aggregate' | 'calculation' | 'nest' {
+    let type: string | undefined;
+    let expressionType: ExpressionType | undefined;
+    if (f.type === 'fieldref') {
+      const found = this.inputFS.lookup(f.path.map(n => new FieldName(n)));
+      const typeDesc = found.found?.typeDesc();
+      type = typeDesc?.type;
+      expressionType = typeDesc?.expressionType;
+    } else {
+      type = f.type;
+      expressionType = hasExpression(f) ? f.expressionType : 'scalar';
+    }
+    if (type === 'turtle') return 'nest';
+    if (expressionIsAnalytic(expressionType)) return 'calculation';
+    if (expressionIsScalar(expressionType)) return 'dimension';
+    return 'aggregate';
+  }
+
+  /**
+   * A `having:` needs a `group_by:`. A view must be a whole query, so a view
+   * which a refinement would give a `group_by:` is refused too.
+   */
+  private checkHavingHasGroupBy(
+    segment: QuerySegment,
+    havingConditions: Set<FilterCondition>
+  ): void {
+    if (havingConditions.size === 0) return;
+    if (!segment.queryFields.some(f => this.fieldKind(f) === 'dimension')) {
+      (this.havings[0] ?? this.resultFS).logError(
+        'having-without-group-by',
+        "This query has no `group_by:`, so it can't have a `having:`. Add a `group_by:`, or move the `having:` into the nest it should filter"
+      );
+      segment.filterList = segment.filterList?.filter(
+        f => !havingConditions.has(f)
+      );
+    }
+  }
+
+  /**
+   * A `having:` in a result with a nest, or one that reads `all()` or
+   * `exclude()`, drops rows after the windows of `calculate:` have run
+   * (see `havingReadsUngrouped`), so they would count the dropped rows
+   */
+  private checkCalculateWithHaving(segment: QuerySegment): void {
+    const filters = segment.filterList ?? [];
+    if (!filters.some(f => filterKind(f) === 'having')) return;
+    const kinds = segment.queryFields.map(f => this.fieldKind(f));
+    const calculation = segment.queryFields[kinds.indexOf('calculation')];
+    if (calculation === undefined) return;
+    const cause = havingReadsUngrouped(filters)
+      ? 'a `having:` that reads `all()` or `exclude()`'
+      : segment.queryFields.some(f => this.nestHasOwnGroupSet(f))
+        ? 'a `having:` beside a nest that groups or aggregates'
+        : undefined;
+    if (cause !== undefined) {
+      const entry = this.resultFS.entry(queryFieldName(calculation));
+      const at =
+        entry instanceof FieldDefinitionValue ? entry.exprDef : this.resultFS;
+      at.logError(
+        'calculate-with-having',
+        `\`calculate:\` can't be used with ${cause}. Move the \`calculate:\` to the next stage: \`-> { calculate: ... }\``
+      );
+    }
   }
 }

@@ -132,6 +132,11 @@ The translator defines the interface for transforming AST into IR.
 - A nest's view (`NestFieldDeclaration`) is built against the query's input
   space whichever space asks for it, the output space included (a `having:`
   which names the nest), and the definition is built once and kept.
+- Every aggregate form (built-in, function, `all()`/`exclude()`, and an
+  aggregate's `where:` and `order_by:`) reads its operands through
+  `aggregateOperandSpace(fs)`, the query's input, in every clause. That is
+  what puts a `having:` on the output outside an aggregate and on the source
+  inside one; a new aggregate form that skips it reads output fields instead.
 
 #### Steps
 

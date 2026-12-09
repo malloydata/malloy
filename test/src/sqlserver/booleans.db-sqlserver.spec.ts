@@ -59,10 +59,15 @@ describe('SQL Server', () => {
           measure: n is count()
         } -> {
           where: big
+          group_by: initial is substr(state, 1, 1)
           aggregate: n
           having: n > 1
+          order_by: initial
         }
-      `).toEqualResult(tm, [{n: 12}]);
+      `).toEqualResult(tm, [
+        {initial: 'I', n: 2},
+        {initial: 'M', n: 2},
+      ]);
     });
 
     test('not, and a comparison true on NULL, follow Malloy rather than SQL', async () => {

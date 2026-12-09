@@ -446,6 +446,12 @@ takes two rules:
   group set ungroups them, which is always the case when the top level has an
   ungrouped aggregate of its own: its group set 0 keeps no dimension.
 
+**A late `having:` and `calculate:` can't share a stage.** A `having:` that reads
+`all()` or `exclude()` (`havingReadsUngrouped`), or one in a result with a nest that
+has a group set of its own (`nestHasOwnGroupSet`), drops its rows in a stage after the
+grouping, after the windows of `calculate:` have run. `ReduceBuilder` refuses the two
+together, and the compiler throws if they get through.
+
 **One group set, no fan-out.** When the only nests are single-stage grain-preserving
 projections — no `reduce` nest, ungrouping, or total, so `maxGroupSet === 0` — there is
 nothing to demux: the cross-join, the `group_set` column, the `FILTER`/`CASE WHEN

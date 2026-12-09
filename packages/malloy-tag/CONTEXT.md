@@ -29,6 +29,10 @@ Values prefixed with `@` are typed:
 # updated=@2024-01-15T10:30:00Z
 ```
 
+`@env.NAME` parses, but in a `Tag` it has no value, as though the variable
+were unset. Annotation text can come from someone the application does not
+trust, so turning text into a `Tag` never reads the process environment.
+
 ### String Values
 ```malloy
 # color=blue

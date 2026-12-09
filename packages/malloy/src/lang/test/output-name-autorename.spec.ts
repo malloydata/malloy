@@ -47,6 +47,7 @@ describe('output name auto-rename', () => {
   test('auto-renames an aggregate, referenceable in having', () => {
     expect(
       `run: ab extend { join_one: b2 is ab on astr = b2.astr } -> {
+         group_by: astr
          aggregate: acount, b2.acount
          having: b2_acount > 0
        }`
