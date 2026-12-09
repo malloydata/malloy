@@ -95,6 +95,14 @@ export const databases: Record<string, DatabaseEntry> = {
     connectionTests: 'packages/malloy-db-sqlserver/**',
     dbAllPassing: [],
   },
+  // Amazon Athena's DuckDB engine: the duckdb dialect, run by Athena against
+  // the test data as Glue tables over parquet in S3.
+  athena: {
+    dialect: 'duckdb',
+    canStream: true,
+    // The other specs in the package need no AWS and run in core.
+    connectionTests: 'packages/malloy-db-athena/src/athena_connection.spec.ts',
+  },
   // The shared suite through DuckDB, against the test data loaded into SQL
   // Server.
   mssql_via_duckdb: {dialect: 'duckdb', canStream: true},

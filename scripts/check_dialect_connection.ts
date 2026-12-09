@@ -11,6 +11,10 @@ import {testDatabaseNamed} from '../test/src/test_database';
  */
 const remedy = new Map<string, string>([
   [
+    'athena',
+    'Sign in to AWS for ATHENA_PROFILE (aws sso login), and set ATHENA_REGION and ATHENA_WORKGROUP; see test/athena/README.md.',
+  ],
+  [
     'bigquery',
     'Authorize application default credentials: gcloud auth application-default login',
   ],

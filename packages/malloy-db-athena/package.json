@@ -1,0 +1,31 @@
+{
+  "name": "@malloydata/db-athena",
+  "version": "0.0.443",
+  "license": "MIT",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "engines": {
+    "node": ">=24"
+  },
+  "homepage": "https://github.com/malloydata/malloy#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/malloydata/malloy"
+  },
+  "scripts": {
+    "lint": "eslint '**/*.ts{,x}'",
+    "lint-fix": "eslint '**/*.ts{,x}' --fix",
+    "test": "cd ../.. && ts-node scripts/check_dialect_connection.ts athena && jest packages/malloy-db-athena",
+    "build": "tsc --build",
+    "dev": "tsc --build",
+    "clean": "tsc --build --clean && rm -f tsconfig.tsbuildinfo",
+    "malloyc": "ts-node ../../scripts/malloy-to-json",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "@aws-sdk/client-athena": "^3.1186.0",
+    "@malloydata/malloy": "0.0.443",
+    "@types/node": "^24.19.2",
+    "apache-arrow": "^21.2.0"
+  }
+}

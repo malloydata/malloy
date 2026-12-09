@@ -114,6 +114,7 @@ The actual SQL writing portion of a Dialect is implemented in packages/malloy/di
 ### Database Adapters
 
 Each database has its own package with connection handling and dialect-specific optimizations:
+- `malloy-db-athena/` - Amazon Athena adapter, through Athena's DuckDB engine (the `duckdb` dialect)
 - `malloy-db-bigquery/` - Google BigQuery adapter
 - `malloy-db-duckdb/` - DuckDB adapter (includes WASM support, and `/host` for a host that is itself a DuckDB database)
 - `malloy-db-postgres/` - PostgreSQL adapter
@@ -237,14 +238,14 @@ Then add to `package.json`: `"codegen": "node ../../scripts/femto-build.js targe
 
 **IMPORTANT**: Malloy has a large test suite which cannot run end-to-end on a development machine. A CI run is needed to fully verify a change.
 
-A **database** is an entry in `test/src/malloy-config.json` and `test/src/databases.ts`: `duckdb`, `duckdb_wasm`, `motherduck`, `bigquery`, `postgres`, `mysql`, `snowflake`, `trino`, `presto`, `databricks`, `sqlserver`, `mssql_via_duckdb`. The **stand-in** is `duckdb`, read-only on `test/data/duckdb/duckdb_test.db`; plain specs run on it. **Core** is the CI job that runs every plain spec.
+A **database** is an entry in `test/src/malloy-config.json` and `test/src/databases.ts`: `duckdb`, `duckdb_wasm`, `motherduck`, `bigquery`, `postgres`, `mysql`, `snowflake`, `trino`, `presto`, `databricks`, `sqlserver`, `mssql_via_duckdb`, `athena`. The **stand-in** is `duckdb`, read-only on `test/data/duckdb/duckdb_test.db`; plain specs run on it. **Core** is the CI job that runs every plain spec.
 
 #### Kinds of test
 
 1. **Run once.** `*.spec.ts` with no `db-` part, anywhere except a connection package or the renderer. It runs in core. Inside `packages/` it uses neither the `test/src` harness nor another package's connection. Outside `packages/` it may open an in-process database (today, DuckDB).
 2. **Run on every database.** `test/src/**/*.db-all.spec.ts`, once for each database. A database that isn't fully supported has its CI run narrowed by `dbAllPassing` and `dbAllSkip`.
 3. **Run on named databases.** `test/src/**/*.db-NAME.spec.ts`, where NAME is a database or a set from `databaseSets` (`sources/sql.db-presto_trino.spec.ts`).
-4. **Connection tests.** Everything in `packages/malloy-db-X/`, run for each database whose `databases.ts` entry names that package in `connectionTests`. A connection package no entry names (`malloy-db-publisher`) holds plain specs, which run in core.
+4. **Connection tests.** Everything in `packages/malloy-db-X/`, run for each database whose `databases.ts` entry names that package in `connectionTests`. A connection package no entry names (`malloy-db-publisher`) holds plain specs, which run in core; so do the specs of a package an entry names by file rather than by directory (`athena` names only its live spec, and its offline specs run in core).
 5. **Renderer tests.** `packages/malloy-render` and `test/src/render`. They run in core, and they don't yet follow these rules.
 
 In `test/src` the directory is the subject: `joins/`, `time/`, `sources/`, and so on (the list is in [test/CONTEXT.md](test/CONTEXT.md)). If DuckDB is what a test is testing, the file is `.db-duckdb` or `.db-duckdb_all` (which also runs on `duckdb_wasm`); if DuckDB is only a tool the test uses, the file is plain. A sub-feature is a file in its feature's directory: `sources/sql.spec.ts`, `sources/sql.db-all.spec.ts`.

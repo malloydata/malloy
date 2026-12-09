@@ -11,7 +11,11 @@ import {wrapTestModel} from '@malloydata/malloy/test';
 afterAll(() => testDatabase.shutdown());
 
 const testModel = wrapTestModel(testDatabase, '');
-test.when(testDatabase.dialect.supportsTempTables)('basic index', async () => {
+// model.search() reads an index it builds into a temporary table; Athena
+// keeps no session between queries, so its connection does not persist one.
+test.when(
+  testDatabase.dialect.supportsTempTables && testDatabase.name !== 'athena'
+)('basic index', async () => {
   const model = await testDatabase.runtime.loadModel(
     `
         source: airports is db.table('malloytest.airports') extend {

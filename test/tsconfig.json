@@ -25,6 +25,9 @@
       "path": "../packages/malloy"
     },
     {
+      "path": "../packages/malloy-db-athena"
+    },
+    {
       "path": "../packages/malloy-db-bigquery"
     },
     {

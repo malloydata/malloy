@@ -77,6 +77,13 @@
       "database": {"env": "MSSQL_DATABASE"},
       "trustServerCertificate": {"env": "MSSQL_TRUST_SERVER_CERTIFICATE"}
     },
+    "athena": {
+      "is": "athena",
+      "region": {"env": "ATHENA_REGION"},
+      "workGroup": {"env": "ATHENA_WORKGROUP"},
+      "database": "malloytest",
+      "profile": {"env": "ATHENA_PROFILE"}
+    },
     "mssql_via_duckdb": {
       "is": "duckdb",
       "additionalExtensions": "mssql",
