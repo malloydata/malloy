@@ -95,8 +95,9 @@ describe('PersistSource build key matches serve-time manifest lookup', () => {
     expect(routedSQL(model, 'db_rollup', '_db_')).toContain(MATERIALIZED);
   });
 
-  // A query another query reads breaks ties under its limit:, and a
-  // persisted query is one, whether it is built or read.
+  // The SQL a build ID is computed from has no tie-break under the query's
+  // limit:, as the build's SQL has none; the query run as SQL, before it
+  // is built, has one.
   test('a persist source with a limit: routes to the materialized table', () => {
     const model = modelOf(`
       ##! experimental.persistence
@@ -111,5 +112,8 @@ describe('PersistSource build key matches serve-time manifest lookup', () => {
     `);
 
     expect(routedSQL(model, 'db_top', '_db_')).toContain(MATERIALIZED);
+    const unbuilt = model.getPreparedQuery().getPreparedResult().sql;
+    expect(unbuilt).not.toContain(MATERIALIZED);
+    expect(unbuilt).toMatch(/ORDER BY 2 desc[^,]*,1 ASC/i);
   });
 });

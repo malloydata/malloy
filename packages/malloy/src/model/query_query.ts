@@ -407,9 +407,9 @@ export class QueryQuery extends QueryField {
   resultStage: string | undefined;
   stageWriter: StageWriter | undefined;
   isJoinedSubquery: boolean; // this query is a joined subquery.
-  // Another query reads this query's output: it is a source or a join that
-  // isn't persisted, or a stage of a pipeline with a stage after it. Its
-  // `limit:` then breaks ties, so every read of it keeps the same rows.
+  // Another query reads this query's output: it is a source or a join run
+  // as SQL, or a stage of a pipeline with a stage after it. Its `limit:`
+  // then breaks ties, so every read of it keeps the same rows.
   readByAnotherQuery = false;
 
   /** Is this stage's output read by another query, or by the next stage? */
@@ -1124,15 +1124,14 @@ export class QueryQuery extends QueryField {
           return tableName;
         }
 
-        // Not in manifest - compile normally. A persisted query is read as
-        // its table, so its limit: needs no tie-break; leaving it out keeps
-        // its SQL the same as the build's.
+        // Not in manifest - compile normally, as a query another query
+        // reads, persisted or not.
         const ret = this.compileQueryToStages(
           qs.structDef.query,
           qs.prepareResultOptions,
           stageWriter,
           qs.parent !== undefined,
-          !qs.structDef.persistent
+          true
         );
         return ret.lastStageName;
       }
@@ -1147,6 +1146,8 @@ export class QueryQuery extends QueryField {
    * A compile callback which writes to its own StageWriter rather than the
    * one this query is building, so the SQL comes back as a string. Both the
    * manifest lookup and inline expansion need a source's SQL in that form.
+   * Its query's `limit:` breaks no ties: a persisted source's build ID is
+   * computed from this SQL, and the build compiles the query without them.
    */
   protected isolatedQueryCompiler(): CompileQueryCallback {
     return (query, opts) =>

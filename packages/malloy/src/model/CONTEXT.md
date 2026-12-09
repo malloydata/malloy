@@ -498,10 +498,10 @@ Rules that hold across files:
   pick the same rows both times. A nest's `limit:` breaks ties on its dimensions
   where the nest holds a tail query (`generateSQLHavingLimit`). A query's `limit:`
   breaks ties on its dimensions where another query reads it: as a source or a
-  join that isn't persisted, or a stage with a stage after it
-  (`readByAnotherQuery`, read by `genereateSQLOrderBy`). A persisted query is read
-  as its table; its SQL is hashed into its build ID, and the build compiles it
-  without the flag, so a lookup has to as well. A source that differs between reads for another reason
+  join run as SQL, or a stage with a stage after it (`readByAnotherQuery`, read by
+  `genereateSQLOrderBy` and `generateSQLHavingLimit`). The SQL a persisted
+  source's build ID is computed from (`isolatedQueryCompiler`) leaves its own
+  `limit:` without one, because the build compiles it as a top-level query. A source that differs between reads for another reason
   (a random function, `sample:`, SQL) is not covered, and nothing reports it.
 - Some nests can run in place but not as a tail query: `nestStrategy` refuses, on
   these dialects, a `select:` first stage with a stage after it, and `calculate:`
