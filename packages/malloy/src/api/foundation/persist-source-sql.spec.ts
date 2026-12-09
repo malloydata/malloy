@@ -94,4 +94,22 @@ describe('PersistSource build key matches serve-time manifest lookup', () => {
 
     expect(routedSQL(model, 'db_rollup', '_db_')).toContain(MATERIALIZED);
   });
+
+  // A query another query reads breaks ties under its limit:, and a
+  // persisted query is one, whether it is built or read.
+  test('a persist source with a limit: routes to the materialized table', () => {
+    const model = modelOf(`
+      ##! experimental.persistence
+      #@ persist
+      source: db_top is _db_.table('aTable') -> {
+        group_by: astr
+        aggregate: n is count()
+        order_by: n desc
+        limit: 3
+      }
+      run: db_top -> { select: * }
+    `);
+
+    expect(routedSQL(model, 'db_top', '_db_')).toContain(MATERIALIZED);
+  });
 });

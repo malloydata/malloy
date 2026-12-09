@@ -405,9 +405,9 @@ export class QueryQuery extends QueryField {
   resultStage: string | undefined;
   stageWriter: StageWriter | undefined;
   isJoinedSubquery: boolean; // this query is a joined subquery.
-  // Another query reads this query's output: it is a source, a join, or a
-  // stage of a pipeline with a stage after it. Its `limit:` then breaks
-  // ties, so every read of it keeps the same rows.
+  // Another query reads this query's output: it is a source or a join that
+  // isn't persisted, or a stage of a pipeline with a stage after it. Its
+  // `limit:` then breaks ties, so every read of it keeps the same rows.
   readByAnotherQuery = false;
   // For each nest whose later stages ran as a tail query, the SQL which takes
   // that query's value in the stage which aggregates the nest
@@ -1117,12 +1117,15 @@ export class QueryQuery extends QueryField {
           return tableName;
         }
 
-        // Not in manifest - compile normally
+        // Not in manifest - compile normally. A persisted query is read as
+        // its table, so its limit: needs no tie-break; leaving it out keeps
+        // its SQL the same as the build's.
         const ret = this.compileQueryToStages(
           qs.structDef.query,
           qs.prepareResultOptions,
           stageWriter,
-          qs.parent !== undefined
+          qs.parent !== undefined,
+          !qs.structDef.persistent
         );
         return ret.lastStageName;
       }
@@ -1140,7 +1143,8 @@ export class QueryQuery extends QueryField {
    */
   protected isolatedQueryCompiler(): CompileQueryCallback {
     return (query, opts) =>
-      this.compileQueryToStages(query, opts ?? {}, undefined, false).sql!;
+      this.compileQueryToStages(query, opts ?? {}, undefined, false, false)
+        .sql!;
   }
 
   /**
@@ -1152,13 +1156,16 @@ export class QueryQuery extends QueryField {
    * @param stageWriter If provided, stages are added to this writer and lastStageName is returned.
    *                    If undefined, a new isolated writer is created and full SQL is returned.
    * @param isJoinedSubquery Whether this is a joined subquery
+   * @param readByAnotherQuery Whether the query's `limit:` breaks ties
+   *   (`QueryQuery.readByAnotherQuery`)
    * @returns { lastStageName, stageWriter, sql } - sql is only set if stageWriter was undefined
    */
   compileQueryToStages(
     query: Query,
     prepareResultOptions: PrepareResultOptions,
     stageWriter: StageWriter | undefined,
-    isJoinedSubquery: boolean
+    isJoinedSubquery: boolean,
+    readByAnotherQuery: boolean
   ): {lastStageName: string; stageWriter: StageWriter; sql?: string} {
     const turtleDef: TurtleDefPlusFilters = {
       type: 'turtle',
@@ -1207,7 +1214,7 @@ export class QueryQuery extends QueryField {
       this.structRefToQueryStruct
     );
 
-    q.readByAnotherQuery = true;
+    q.readByAnotherQuery = readByAnotherQuery;
     const ret = q.generateSQLFromPipeline(writer);
 
     return {
