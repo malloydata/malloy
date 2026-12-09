@@ -1739,9 +1739,13 @@ export class QueryQuery extends QueryField {
       return [];
     }
 
-    const orderBy = [
-      ...(queryDef.orderBy || resultStruct.calculateDefaultOrderBy()),
-    ];
+    // A select: with no order_by: has no order of its own; where it breaks
+    // ties, only fields the dialect can sort order it.
+    const defaultOrder =
+      breakTies && this.firstSegment.type === 'project'
+        ? []
+        : resultStruct.calculateDefaultOrderBy();
+    const orderBy = [...(queryDef.orderBy || defaultOrder)];
     if (breakTies) {
       const ordered = new Set(
         orderBy.map(f =>
@@ -3503,7 +3507,12 @@ export class QueryQuery extends QueryField {
         `SELECT ${fields.map(f => quote(f.name)).join(', ')} FROM ${numbered} WHERE ${row} <= ${stage.limit}\n`
       );
     }
-    return {...source, name, fields};
+    return {
+      ...source,
+      name,
+      fields,
+      queryTimezone: out.outputStruct.queryTimezone,
+    };
   }
 
   /**
@@ -3626,11 +3635,12 @@ export class QueryQuery extends QueryField {
         }
       }
       const groupSet = nest.groupSet;
-      const firstStageFields = this.getResultStructDef(nest, false).fields;
+      const firstStage = this.getResultStructDef(nest, false);
+      const firstStageFields = firstStage.fields;
       // The internal names (the keys, `__tail`) are none of the names the
       // nest's stages define.
       const taken = new Set([
-        ...firstStageFields.map(f => f.name),
+        ...firstStageFields.map(activeName),
         ...nest.turtleDef.pipeline.slice(1).flatMap(stageNames),
       ]);
       const parentKeys = this.tailKeys(nest, taken);
@@ -3645,7 +3655,7 @@ export class QueryQuery extends QueryField {
             (c, i) => `${c} as ${quote(parentKeys.keys[i].name)}`
           ),
           ...firstStageFields.map(
-            f => `${quote(`${f.name}__${groupSet}`)} as ${quote(f.name)}`
+            f => `${quote(`${activeName(f)}__${groupSet}`)} as ${quote(f.name)}`
           ),
         ].join(', ')}\nFROM ${stream.stage}\nWHERE group_set=${groupSet}\n`
       );
@@ -3655,6 +3665,7 @@ export class QueryQuery extends QueryField {
         dialect: dialect.name,
         connection: this.parent.connectionName,
         fields: [...parentKeys.keys, ...firstStageFields],
+        queryTimezone: firstStage.queryTimezone,
       };
       // A `select:` stage with stages after it is one row per row of the
       // stage before it, so it runs over those rows, keeping K; the nest of

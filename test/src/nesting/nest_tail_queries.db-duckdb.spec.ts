@@ -376,6 +376,46 @@ describe('a tail query gives what in place gives', () => {
   });
 
   describe('what a later stage can say', () => {
+    test('a timezone: on a select: between stages', () =>
+      bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: dep_time
+          aggregate: c is count()
+        } -> {
+          timezone: 'America/Los_Angeles'
+          select: dep_time, c
+        } -> {
+          group_by: h is hour(dep_time)
+          aggregate: k is c.sum()
+          order_by: h
+          limit: 3
+        }
+        order_by: carrier
+        limit: 3
+      }
+    `));
+
+    test('a first stage grouped by a renamed record', () =>
+      bothWays(`
+      run: db.sql("""
+        select {'a': state} as rec, popular_name, births
+        from malloytest.state_facts
+      """) extend { rename: renamed is rec } -> {
+        group_by: popular_name
+        nest: n is {
+          group_by: renamed
+          aggregate: b is births.sum()
+        } -> {
+          aggregate: k is count()
+        }
+        order_by: popular_name
+        limit: 2
+      }
+    `));
+
     test('a select: of only records', () =>
       bothWays(`
       run: flights -> {
@@ -704,6 +744,26 @@ test('a limited select: between stages breaks ties', async () => {
   } finally {
     dialect.supportsPipelinesInViews = saved;
   }
+});
+
+// A select: with no order_by: breaks ties only on fields the dialect can
+// sort (BigQuery can't sort JSON), not on the default order's first field.
+test('a limited select: another query reads orders only by sortable fields', async () => {
+  const {sql} = await runQuery(
+    testModel.model,
+    `
+    run: db.sql("""
+      select '{}'::JSON as j, state from malloytest.state_facts
+    """) -> {
+      select: j, state
+      limit: 2
+    } -> {
+      select: state
+    }
+  `
+  );
+  expect(sql).toMatch(/ORDER BY 2 asc/i);
+  expect(sql).not.toMatch(/ORDER BY 1 /i);
 });
 
 test('a limit breaks ties where it holds a tail query, and only there', async () => {
