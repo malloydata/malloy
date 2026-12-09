@@ -988,6 +988,77 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
+// A query another query reads keeps the same rows under its limit: its
+// dimensions break ties after its order_by:. Ava and Madison both have 3;
+// Ava sorts first.
+test('a limit on a query another query reads breaks ties', async () => {
+  const testModel = wrapTestModel(
+    testDatabase,
+    `
+      query: fewest is db.table('malloytest.state_facts') -> {
+        group_by: popular_name
+        aggregate: c is count()
+        order_by: c
+        limit: 1
+      }
+    `
+  );
+  await expect('run: fewest -> { select: popular_name }').toEqualResult(
+    testModel,
+    [{popular_name: 'Ava'}]
+  );
+  await expect(`
+    run: db.table('malloytest.state_facts') -> {
+      group_by: popular_name
+      aggregate: c is count()
+      order_by: c
+      limit: 1
+    } -> {
+      select: popular_name
+    }
+  `).toEqualResult(testModel, [{popular_name: 'Ava'}]);
+});
+
+// The 500 routes with the fewest flights cut through a tie. A nest's tail
+// query reads its source twice; both reads have to keep the same routes for
+// a row's count and its nest's total to agree.
+test.when(testDatabase.dialect.supportsNesting)(
+  'a nest over a query whose limit cuts a tie agrees with its row',
+  async () => {
+    const testModel = wrapTestModel(
+      testDatabase,
+      `
+        query: quiet is db.table('malloytest.flights') -> {
+          group_by: origin, destination
+          aggregate: flights is count()
+          order_by: flights
+          limit: 500
+        }
+      `
+    );
+    const {data} = await runQuery(
+      testModel.model,
+      `
+        run: quiet -> {
+          group_by: origin
+          aggregate: routes is count()
+          nest: n is {
+            group_by: destination
+            aggregate: c is count()
+          } -> {
+            aggregate: total is c.sum()
+          }
+          order_by: routes desc, origin
+          limit: 6
+        }
+      `
+    );
+    for (const row of data) {
+      expect(row['n']).toEqual({total: row['routes']});
+    }
+  }
+);
+
 // A nest of only aggregates is a record. Postgres's record of a group set
 // with no rows took two arguments per aggregate, and allows 100.
 test.when(testDatabase.dialect.supportsNesting)(

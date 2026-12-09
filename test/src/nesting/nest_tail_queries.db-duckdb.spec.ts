@@ -376,6 +376,42 @@ describe('a tail query gives what in place gives', () => {
   });
 
   describe('what a later stage can say', () => {
+    test('a having: that reads all()', () =>
+      bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: destination
+          aggregate: c is count()
+        } -> {
+          group_by: big is c > 50
+          aggregate: k is count(), t is c.sum()
+          having: t > all(c.sum()) / 3
+        }
+        order_by: carrier
+        limit: 4
+      }
+    `));
+
+    test('a first stage having: that reads exclude()', () =>
+      bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: destination, origin
+          aggregate: c is count()
+          having: c > exclude(count(), origin) / 20
+        } -> {
+          group_by: origin
+          aggregate: k is count()
+        }
+        order_by: carrier
+        limit: 4
+      }
+    `));
+
     test('a limit between stages', () =>
       bothWays(`
       run: flights -> {

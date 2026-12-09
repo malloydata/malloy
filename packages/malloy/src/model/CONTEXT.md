@@ -495,9 +495,12 @@ Rules that hold across files:
 
 - The stream is read twice, for R and in the `UNION ALL`, and an engine that
   computes a CTE once per reference computes it twice. Whatever picks rows has to
-  pick the same rows both times: a nest's `limit:` breaks ties on its dimensions
-  where the nest holds a tail query (`generateSQLHavingLimit`). A source that
-  differs between reads is not covered, and nothing reports it.
+  pick the same rows both times. A nest's `limit:` breaks ties on its dimensions
+  where the nest holds a tail query (`generateSQLHavingLimit`). A query's `limit:`
+  breaks ties on its dimensions where another query reads it: as a source, a join,
+  or a stage with a stage after it (`readByAnotherQuery`, read by
+  `genereateSQLOrderBy`). A source that differs between reads for another reason
+  (a random function, `sample:`, SQL) is not covered, and nothing reports it.
 - Some nests can run in place but not as a tail query: `nestStrategy` refuses, on
   these dialects, a `select:` first stage with a stage after it, and `calculate:`
   in a `select:` stage.

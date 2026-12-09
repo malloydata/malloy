@@ -330,6 +330,20 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
   return found;
 }
 
+/**
+ * The output fields of `result` which break ties under its `limit:`: its
+ * dimensions (every output field of a `select:`) that an ORDER BY can sort.
+ * Rows are unique on its dimensions, or the same where they aren't.
+ */
+function tieBreakFields(result: FieldInstanceResult): string[] {
+  return result.fieldNames(
+    fi =>
+      fi.fieldUsage.type === 'result' &&
+      isScalarField(fi.f) &&
+      canOrderBy(fi.f.fieldDef.type)
+  );
+}
+
 /** A grouped stage of the group-set stream, and its columns, quoted. */
 interface Stream {
   stage: string;
@@ -391,6 +405,10 @@ export class QueryQuery extends QueryField {
   resultStage: string | undefined;
   stageWriter: StageWriter | undefined;
   isJoinedSubquery: boolean; // this query is a joined subquery.
+  // Another query reads this query's output: it is a source, a join, or a
+  // stage of a pipeline with a stage after it. Its `limit:` then breaks
+  // ties, so every read of it keeps the same rows.
+  readByAnotherQuery = false;
   // For each nest whose later stages ran as a tail query, the SQL which takes
   // that query's value in the stage which aggregates the nest
   // (generateTailQueries sets it, generateTurtleSQL reads it).
@@ -1189,6 +1207,7 @@ export class QueryQuery extends QueryField {
       this.structRefToQueryStruct
     );
 
+    q.readByAnotherQuery = true;
     const ret = q.generateSQLFromPipeline(writer);
 
     return {
@@ -1672,7 +1691,14 @@ export class QueryQuery extends QueryField {
       arrayJoins = this.collectArrayJoins(rootJoin);
     }
 
-    if (this.firstSegment.type === 'project' && !queryDef.orderBy) {
+    const breakTies =
+      queryDef.limit !== undefined &&
+      (this.readByAnotherQuery || this.fieldDef.pipeline.length > 1);
+    if (
+      this.firstSegment.type === 'project' &&
+      !queryDef.orderBy &&
+      !breakTies
+    ) {
       // For project without explicit ordering, we still need array ordinality
       // ordering if the dialect requires it
       if (arrayJoins.length === 0) {
@@ -1699,7 +1725,21 @@ export class QueryQuery extends QueryField {
       return [];
     }
 
-    const orderBy = queryDef.orderBy || resultStruct.calculateDefaultOrderBy();
+    const orderBy = [
+      ...(queryDef.orderBy || resultStruct.calculateDefaultOrderBy()),
+    ];
+    if (breakTies) {
+      const ordered = new Set(
+        orderBy.map(f =>
+          typeof f.field === 'string'
+            ? f.field
+            : resultStruct.getFieldByNumber(f.field).name
+        )
+      );
+      for (const name of tieBreakFields(resultStruct)) {
+        if (!ordered.has(name)) orderBy.push({field: name});
+      }
+    }
     const o: string[] = [];
     for (const f of orderBy) {
       if (typeof f.field === 'string') {
@@ -2222,14 +2262,7 @@ export class QueryQuery extends QueryField {
                 r !== result &&
                 runsAsTailQuery(r.turtleDef, this.parent.dialect)
             ).length > 0;
-          const tieBreak = readTwice
-            ? result.fieldNames(
-                fi =>
-                  fi.fieldUsage.type === 'result' &&
-                  isScalarField(fi.f) &&
-                  canOrderBy(fi.f.fieldDef.type)
-              )
-            : [];
+          const tieBreak = readTwice ? tieBreakFields(result) : [];
           for (const name of tieBreak) {
             if (!ordered.has(name)) {
               obSQL.push(
@@ -3715,7 +3748,7 @@ export class QueryQuery extends QueryField {
         type: 'finalize',
       };
       pipeline.shift();
-      for (const transform of pipeline) {
+      for (const [i, transform] of pipeline.entries()) {
         const parentArg = this.parent.parent
           ? {struct: this.parent.parent}
           : {model: this.parent.getModel()};
@@ -3732,6 +3765,8 @@ export class QueryQuery extends QueryField {
           this.isJoinedSubquery,
           this.structRefToQueryStruct
         );
+        q.readByAnotherQuery =
+          this.readByAnotherQuery || i < pipeline.length - 1;
         q.prepare(stageWriter);
         lastStageName = q.generateSQL(stageWriter);
         outputStruct = q.getResultStructDef();
