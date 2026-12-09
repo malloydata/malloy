@@ -343,6 +343,45 @@ describe('parameters', () => {
       `
     ).toMatchResult(testModel, {param_value: 10});
   });
+  it('default value bound by an extension survives a second extension', async () => {
+    await expect(
+      `
+        ##! experimental.parameters
+        source: ab_new(param::number is 10) is db.table('malloytest.state_facts') extend {
+          dimension: param_value is param
+        }
+        source: ab_new_new is ab_new extend {}
+        source: ab_new_new_new is ab_new_new extend {}
+        run: ab_new_new_new -> { group_by: param_value }
+      `
+    ).toMatchResult(testModel, {param_value: 10});
+  });
+  it('argument bound by an extension survives a rename', async () => {
+    await expect(
+      `
+        ##! experimental.parameters
+        source: ab_new(param::number) is db.table('malloytest.state_facts') extend {
+          dimension: param_value is param
+        }
+        source: ab_new_new is ab_new(param is 11) extend {}
+        source: ab_renamed is ab_new_new
+        run: ab_renamed -> { group_by: param_value }
+      `
+    ).toMatchResult(testModel, {param_value: 11});
+  });
+  it('argument that reads a parameter survives a second extension', async () => {
+    await expect(
+      `
+        ##! experimental.parameters
+        source: ab_new(param::number) is db.table('malloytest.state_facts') extend {
+          dimension: param_value is param
+        }
+        source: ab_new_new(other::number is 12) is ab_new(param is other) extend {}
+        source: ab_new_new_new is ab_new_new(other is 13) extend {}
+        run: ab_new_new_new -> { group_by: param_value }
+      `
+    ).toMatchResult(testModel, {param_value: 13});
+  });
   // TODO fix this when we redo namespaces
   it.skip('default value not passed through extension propagates, with composite source', async () => {
     await expect(
