@@ -371,12 +371,14 @@ function readingKeys(
 }
 
 /**
- * `base`, or `base` with leading underscores until no name in `taken` has it:
- * an internal name which can't be a user's field.
+ * `base`, or `base` with leading underscores until no name in `taken` has it,
+ * in any letter case (Databricks resolves names without case): an internal
+ * name which can't be a user's field.
  */
 function unusedName(base: string, taken: Set<string>): string {
+  const lower = new Set([...taken].map(t => t.toLowerCase()));
   let name = base;
-  while (taken.has(name)) name = `_${name}`;
+  while (lower.has(name.toLowerCase())) name = `_${name}`;
   return name;
 }
 
@@ -3457,13 +3459,30 @@ export class QueryQuery extends QueryField {
             `Internal Error: order_by: ${o.field} is not a field of a select: stage in a tail query`
           );
         }
-        return `${quote(f.name)} ${o.dir ?? 'asc'}`;
+        return {name: f.name, dir: o.dir ?? 'asc'};
       });
+      // Its rows feed the next stage, so its other fields break ties, as a
+      // limit: on a query another query reads does.
+      const keyNames = new Set(keys.map(k => k.name));
+      for (const f of fields) {
+        if (
+          !keyNames.has(f.name) &&
+          canOrderBy(f.type) &&
+          !order.some(o => o.name === f.name)
+        ) {
+          order.push({name: f.name, dir: 'asc'});
+        }
+      }
       const over = [
         keys.length > 0
           ? `PARTITION BY ${keys.map(k => quote(k.name)).join(', ')}`
           : '',
-        order.length > 0 ? dialect.sqlOrderBy(order, 'analytical') : '',
+        order.length > 0
+          ? dialect.sqlOrderBy(
+              order.map(o => `${quote(o.name)} ${o.dir}`),
+              'analytical'
+            )
+          : '',
       ].join(' ');
       const row = quote(
         unusedName('__tail_row', new Set(fields.map(f => f.name)))
@@ -3531,6 +3550,7 @@ export class QueryQuery extends QueryField {
     return {
       type: 'reduce',
       isRepeated: keys.length > 0,
+      queryTimezone: stage.queryTimezone,
       extendSource: stage.extendSource,
       filterList: stage.filterList && where,
       queryFields: [
@@ -3580,6 +3600,22 @@ export class QueryQuery extends QueryField {
         runsAsTailQuery(r.turtleDef, dialect)
     );
     for (const nest of nests) {
+      // IR that didn't pass through the translator: the same check, for
+      // every stage, that the translator makes.
+      const {pipeline} = nest.turtleDef;
+      for (const [i, stage] of pipeline.entries()) {
+        const strategy = nestStrategy(stage, dialect, {
+          hasSuccessor: i < pipeline.length - 1,
+          isFirstStage: i === 0,
+        });
+        if (strategy.kind === 'unsupported') {
+          throw new MalloyCompileError(
+            `dialect '${dialect.name}' cannot emit this nested query (${strategy.reason})`,
+            strategy.reason,
+            nest.turtleDef.location
+          );
+        }
+      }
       const groupSet = nest.groupSet;
       const firstStageFields = this.getResultStructDef(nest, false).fields;
       // The internal names (the keys, `__tail`) are none of the names the
@@ -3628,7 +3664,7 @@ export class QueryQuery extends QueryField {
       const tailType = this.getResultStructDef(
         nest.parent,
         nest.parent === this.rootResult
-      ).fields.find(f => f.name === nest.turtleDef.name);
+      ).fields.find(f => f.name === activeName(nest.turtleDef));
       if (tailType === undefined) {
         throw new Error(
           `Internal Error: no type for nest '${nest.turtleDef.name}'`

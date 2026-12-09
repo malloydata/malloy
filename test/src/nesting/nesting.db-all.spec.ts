@@ -988,6 +988,33 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
+// A nest grouped only by a record has a row per record, as any grouped nest
+// does. BigQuery can't group by a record.
+test.when(
+  testDatabase.dialect.supportsNesting && testDatabase.name !== 'bigquery'
+)('a nest grouped only by a record is an array', async () => {
+  await expect(`
+    run: db.table('malloytest.state_facts') -> {
+      where: popular_name = 'Isabella'
+      group_by: popular_name
+      nest: n is {
+        group_by: r is {s is state}
+        aggregate: b is births.sum()
+        order_by: b desc
+        limit: 2
+      }
+    }
+  `).toEqualResult(tm, [
+    {
+      popular_name: 'Isabella',
+      n: [
+        {r: {s: 'CA'}, b: 28810563},
+        {r: {s: 'NY'}, b: 23694136},
+      ],
+    },
+  ]);
+});
+
 // A query another query reads keeps the same rows under its limit: its
 // dimensions break ties after its order_by:. Ava and Madison both have 3;
 // Ava sorts first.

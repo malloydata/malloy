@@ -376,6 +376,42 @@ describe('a tail query gives what in place gives', () => {
   });
 
   describe('what a later stage can say', () => {
+    test('a select: of only records', () =>
+      bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: destination
+          aggregate: c is count()
+          order_by: destination
+          limit: 3
+        } -> {
+          select: r is {d is destination}
+        }
+        order_by: carrier
+        limit: 4
+      }
+    `));
+
+    test('a where: in a stage with a timezone:', () =>
+      bothWays(`
+      run: flights -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: dep_time
+          aggregate: c is count()
+        } -> {
+          timezone: 'America/Los_Angeles'
+          where: hour(dep_time) = 7
+          aggregate: k is count()
+        }
+        order_by: carrier
+        limit: 4
+      }
+    `));
+
     test('a having: that reads all()', () =>
       bothWays(`
       run: flights -> {
@@ -593,17 +629,18 @@ describe('a tail query gives what in place gives', () => {
       }
     `));
 
-    test('a first stage field with the name of a key', () =>
+    // DuckDB, like Databricks, resolves names without case.
+    test('a first stage field with the name of a key in other letters', () =>
       bothWays(`
       run: flights -> {
         where: origin = 'SFO'
         group_by: carrier
         nest: n is {
-          group_by: \`__k0\` is destination
+          group_by: \`__K0\` is destination
           aggregate: c is count()
         } -> {
-          select: \`__k0\`, c
-          order_by: c desc, \`__k0\`
+          select: \`__K0\`, c
+          order_by: c desc, \`__K0\`
           limit: 2
         }
         order_by: carrier
@@ -638,6 +675,37 @@ describe('a tail query gives what in place gives', () => {
 // dimensions, since the stream is read twice and both reads have to keep the
 // same rows. A tie that two reads break differently can't be forced on a
 // local engine, so this checks the SQL.
+// A limited select: between stages feeds the next stage, so its other
+// fields break ties after its order_by:.
+test('a limited select: between stages breaks ties', async () => {
+  const dialect = testDatabase.dialect;
+  const saved = dialect.supportsPipelinesInViews;
+  dialect.supportsPipelinesInViews = false;
+  try {
+    const {sql} = await runQuery(
+      testModel.model,
+      `
+      run: flights -> {
+        group_by: carrier
+        nest: n is {
+          group_by: destination
+          aggregate: c is count()
+        } -> {
+          select: big is c > 10, destination
+          order_by: big desc
+          limit: 2
+        } -> {
+          aggregate: k is count()
+        }
+      }
+    `
+    );
+    expect(sql).toMatch(/ORDER BY "big" desc[^,]*,"destination" asc/i);
+  } finally {
+    dialect.supportsPipelinesInViews = saved;
+  }
+});
+
 test('a limit breaks ties where it holds a tail query, and only there', async () => {
   const query = `
     run: flights -> {
