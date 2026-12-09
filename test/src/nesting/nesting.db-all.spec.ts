@@ -357,6 +357,22 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
+// BigQuery can't group by a record.
+test.when(
+  testDatabase.dialect.supportsNesting && testDatabase.name !== 'bigquery'
+)('nest grouped only by a record has a row per group', async () => {
+  await expect(`
+      run: isabellaN + {
+        nest: n is {
+          group_by: r is {s is state}
+          aggregate: b is births.sum()
+          order_by: b desc
+        }
+      }`).toMatchResult(model, {
+    n: [{r: {s: 'NY'}}, {r: {s: 'NJ'}}, {r: {s: 'NM'}}, {r: {s: 'NV'}}],
+  });
+});
+
 test.when(testDatabase.dialect.supportsNesting)(
   'one-stage nest orders by a name which needs quoting',
   async () => {

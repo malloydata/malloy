@@ -380,7 +380,9 @@ export class FieldInstanceResult implements FieldInstance {
     let ret: RepeatedResultType = 'inline_all_numbers';
     for (const f of this.fields()) {
       if (f.fieldUsage.type === 'result') {
-        if (isBasicScalar(f.f)) {
+        // Any dimension makes the result repeat, a record or an array as
+        // much as a number or a string.
+        if (isScalarField(f.f)) {
           return 'nested';
         }
         if (f.f instanceof QueryFieldStruct) {
