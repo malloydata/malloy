@@ -3490,12 +3490,14 @@ export class QueryQuery extends QueryField {
         keys.length > 0
           ? `PARTITION BY ${keys.map(k => quote(k.name)).join(', ')}`
           : '',
-        order.length > 0
-          ? dialect.sqlOrderBy(
-              order.map(o => `${quote(o.name)} ${o.dir}`),
-              'analytical'
-            )
-          : '',
+        // Databricks requires a window to be ordered; with no field it can
+        // sort, a constant orders it.
+        dialect.sqlOrderBy(
+          order.length > 0
+            ? order.map(o => `${quote(o.name)} ${o.dir}`)
+            : ['1'],
+          'analytical'
+        ),
       ].join(' ');
       const row = quote(
         unusedName('__tail_row', new Set(fields.map(f => f.name)))

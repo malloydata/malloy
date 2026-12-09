@@ -988,6 +988,96 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
+// A select: between stages with a limit: and no field a dialect can sort
+// still has an ordered window (Databricks requires one).
+test.when(
+  testDatabase.dialect.supportsNesting && testDatabase.name !== 'bigquery'
+)('a limited select: of only records between stages', async () => {
+  await expect(`
+    run: db.table('malloytest.state_facts') -> {
+      where: popular_name = 'Isabella' or popular_name = 'Sophia'
+      group_by: popular_name
+      nest: n is {
+        group_by: state
+        aggregate: c is count()
+      } -> {
+        select: r is {s is state}
+        limit: 1
+      } -> {
+        aggregate: k is count()
+      }
+      order_by: popular_name
+    }
+  `).toEqualResult(tm, [
+    {popular_name: 'Isabella', n: {k: 1}},
+    {popular_name: 'Sophia', n: {k: 1}},
+  ]);
+});
+
+// A stage's timezone: applies to its where: and to the stages after it,
+// wherever its nest's later stages run.
+test.when(testDatabase.dialect.supportsNesting)(
+  'a later stage with a timezone:',
+  async () => {
+    await expect(`
+      run: db.table('malloytest.flights') -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: dep_time
+          aggregate: c is count()
+        } -> {
+          timezone: 'America/Los_Angeles'
+          where: hour(dep_time) = 7
+          aggregate: k is count()
+        }
+        order_by: carrier
+        limit: 4
+      }
+    `).toEqualResult(tm, [
+      {carrier: 'AA', n: {k: 53}},
+      {carrier: 'AS', n: {k: 4}},
+      {carrier: 'CO', n: {k: 1}},
+      {carrier: 'DL', n: {k: 2}},
+    ]);
+    await expect(`
+      run: db.table('malloytest.flights') -> {
+        where: origin = 'SFO'
+        group_by: carrier
+        nest: n is {
+          group_by: dep_time
+          aggregate: c is count()
+        } -> {
+          timezone: 'America/Los_Angeles'
+          select: dep_time, c
+        } -> {
+          group_by: h is hour(dep_time)
+          aggregate: k is c.sum()
+          order_by: h
+          limit: 2
+        }
+        order_by: carrier
+        limit: 2
+      }
+    `).toEqualResult(tm, [
+      {
+        carrier: 'AA',
+        n: [
+          {h: 0, k: 87},
+          {h: 1, k: 67},
+        ],
+      },
+      {
+        carrier: 'AS',
+        n: [
+          {h: 0, k: 26},
+          {h: 1, k: 20},
+        ],
+      },
+    ]);
+  }
+);
+
 // A nest grouped only by a record has a row per record, as any grouped nest
 // does. BigQuery can't group by a record.
 test.when(
