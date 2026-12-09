@@ -990,10 +990,10 @@ test.when(testDatabase.dialect.supportsNesting)(
 
 // A select: between stages with a limit: and no field a dialect can sort
 // still has an ordered window (Databricks requires one).
-test.when(
-  testDatabase.dialect.supportsNesting && testDatabase.name !== 'bigquery'
-)('a limited select: of only records between stages', async () => {
-  await expect(`
+test.when(laterStageCanFilter && testDatabase.name !== 'bigquery')(
+  'a limited select: of only records between stages',
+  async () => {
+    await expect(`
     run: db.table('malloytest.state_facts') -> {
       where: popular_name = 'Isabella' or popular_name = 'Sophia'
       group_by: popular_name
@@ -1009,17 +1009,16 @@ test.when(
       order_by: popular_name
     }
   `).toEqualResult(tm, [
-    {popular_name: 'Isabella', n: {k: 1}},
-    {popular_name: 'Sophia', n: {k: 1}},
-  ]);
-});
+      {popular_name: 'Isabella', n: {k: 1}},
+      {popular_name: 'Sophia', n: {k: 1}},
+    ]);
+  }
+);
 
 // A stage's timezone: applies to its where: and to the stages after it,
 // wherever its nest's later stages run.
-test.when(testDatabase.dialect.supportsNesting)(
-  'a later stage with a timezone:',
-  async () => {
-    await expect(`
+test.when(laterStageCanFilter)('a later stage with a timezone:', async () => {
+  await expect(`
       run: db.table('malloytest.flights') -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -1035,12 +1034,12 @@ test.when(testDatabase.dialect.supportsNesting)(
         limit: 4
       }
     `).toEqualResult(tm, [
-      {carrier: 'AA', n: {k: 53}},
-      {carrier: 'AS', n: {k: 4}},
-      {carrier: 'CO', n: {k: 1}},
-      {carrier: 'DL', n: {k: 2}},
-    ]);
-    await expect(`
+    {carrier: 'AA', n: {k: 53}},
+    {carrier: 'AS', n: {k: 4}},
+    {carrier: 'CO', n: {k: 1}},
+    {carrier: 'DL', n: {k: 2}},
+  ]);
+  await expect(`
       run: db.table('malloytest.flights') -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -1060,23 +1059,22 @@ test.when(testDatabase.dialect.supportsNesting)(
         limit: 2
       }
     `).toEqualResult(tm, [
-      {
-        carrier: 'AA',
-        n: [
-          {h: 0, k: 87},
-          {h: 1, k: 67},
-        ],
-      },
-      {
-        carrier: 'AS',
-        n: [
-          {h: 0, k: 26},
-          {h: 1, k: 20},
-        ],
-      },
-    ]);
-  }
-);
+    {
+      carrier: 'AA',
+      n: [
+        {h: 0, k: 87},
+        {h: 1, k: 67},
+      ],
+    },
+    {
+      carrier: 'AS',
+      n: [
+        {h: 0, k: 26},
+        {h: 1, k: 20},
+      ],
+    },
+  ]);
+});
 
 // A nest grouped only by a record has a row per record, as any grouped nest
 // does. BigQuery can't group by a record.

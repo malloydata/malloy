@@ -237,6 +237,9 @@ export class PostgresDialect extends PostgresBase {
         case 'boolean':
           ret = `${ret}::boolean`;
           break;
+        case 'timestamptz':
+          ret = `${ret}::timestamptz`;
+          break;
         case 'struct':
         case 'array':
         case 'record':

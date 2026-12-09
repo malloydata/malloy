@@ -3491,11 +3491,11 @@ export class QueryQuery extends QueryField {
           ? `PARTITION BY ${keys.map(k => quote(k.name)).join(', ')}`
           : '',
         // Databricks requires a window to be ordered; with no field it can
-        // sort, a constant orders it.
+        // sort, NULL orders it (a number would be a column position on MySQL).
         dialect.sqlOrderBy(
           order.length > 0
             ? order.map(o => `${quote(o.name)} ${o.dir}`)
-            : ['1'],
+            : ['NULL'],
           'analytical'
         ),
       ].join(' ');
