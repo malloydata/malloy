@@ -387,9 +387,9 @@ function stageNames(segment: PipeSegment): string[] {
   if (!isQuerySegment(segment)) return [];
   return [
     ...segment.queryFields.map(f =>
-      f.type === 'fieldref' ? f.path[f.path.length - 1] : (f.as ?? f.name)
+      f.type === 'fieldref' ? f.path[f.path.length - 1] : activeName(f)
     ),
-    ...(segment.extendSource ?? []).map(f => f.as ?? f.name),
+    ...(segment.extendSource ?? []).map(activeName),
   ];
 }
 
@@ -411,6 +411,11 @@ export class QueryQuery extends QueryField {
   // isn't persisted, or a stage of a pipeline with a stage after it. Its
   // `limit:` then breaks ties, so every read of it keeps the same rows.
   readByAnotherQuery = false;
+
+  /** Is this stage's output read by another query, or by the next stage? */
+  private outputReadByAnotherQuery(): boolean {
+    return this.readByAnotherQuery || this.fieldDef.pipeline.length > 1;
+  }
   // For each nest whose later stages ran as a tail query, the SQL which takes
   // that query's value in the stage which aggregates the nest
   // (generateTailQueries sets it, generateTurtleSQL reads it).
@@ -1701,8 +1706,7 @@ export class QueryQuery extends QueryField {
     }
 
     const breakTies =
-      queryDef.limit !== undefined &&
-      (this.readByAnotherQuery || this.fieldDef.pipeline.length > 1);
+      queryDef.limit !== undefined && this.outputReadByAnotherQuery();
     if (
       this.firstSegment.type === 'project' &&
       !queryDef.orderBy &&
@@ -2264,6 +2268,7 @@ export class QueryQuery extends QueryField {
           // rows and once for their parents. Where this result holds one,
           // its own dimensions break ties: its rows are unique on them within
           // the partition, so both reads keep the same rows.
+          // So does this query's own limit: where another query reads it.
           const readTwice =
             result.selectStructs(
               [],
@@ -2271,7 +2276,10 @@ export class QueryQuery extends QueryField {
                 r !== result &&
                 runsAsTailQuery(r.turtleDef, this.parent.dialect)
             ).length > 0;
-          const tieBreak = readTwice ? tieBreakFields(result) : [];
+          const readByAnother =
+            result === this.rootResult && this.outputReadByAnotherQuery();
+          const tieBreak =
+            readTwice || readByAnother ? tieBreakFields(result) : [];
           for (const name of tieBreak) {
             if (!ordered.has(name)) {
               obSQL.push(
@@ -3568,7 +3576,7 @@ export class QueryQuery extends QueryField {
           ],
         },
       ],
-      outputStruct: {...rows, fields: [...keys, {...tailType, name: tailName}]},
+      outputStruct: {...rows, fields: [...keys, {...tailType, as: tailName}]},
       ...readingKeys(stage, keys),
       activeJoins: stage.activeJoins,
       expandedUngroupings: (stage.expandedUngroupings ?? []).map(u => ({

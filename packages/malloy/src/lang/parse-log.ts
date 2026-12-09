@@ -109,6 +109,7 @@ type MessageParameterTypes = {
   'nested-multi-stage-unsupported': {dialect: string};
   'nested-projection-limit-unsupported': {dialect: string};
   'nested-projection-calculate-unsupported': {dialect: string};
+  'nested-index-stage-unsupported': {dialect: string};
   'sql-native-not-allowed-in-expression': {
     rawType: string | undefined;
   };
@@ -496,6 +497,8 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
     `'${e.dialect}' can't run a nested query whose first stage is a 'select:' with another stage after it`,
   'nested-projection-calculate-unsupported': e =>
     `'${e.dialect}' does not support 'calculate:' in a nested 'select:'`,
+  'nested-index-stage-unsupported': e =>
+    `'${e.dialect}' does not support 'index:' as a later stage of a nested query`,
   'nested-projection-limit-unsupported': e =>
     `'${e.dialect}' does not support 'limit:' on a nested 'select:'`,
   'pick-missing-else':

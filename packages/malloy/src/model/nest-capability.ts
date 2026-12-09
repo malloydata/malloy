@@ -20,7 +20,8 @@ export type NestUnsupported =
   | 'nesting-unsupported'
   | 'nested-multi-stage-unsupported'
   | 'nested-projection-limit-unsupported'
-  | 'nested-projection-calculate-unsupported';
+  | 'nested-projection-calculate-unsupported'
+  | 'nested-index-stage-unsupported';
 
 /**
  * How the compiler should emit one stage of a nest's pipeline — or, if the
@@ -66,6 +67,10 @@ export function nestStrategy(
     segment.type !== 'reduce'
   ) {
     return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
+  }
+  // A tail query runs its later stages as grouped or select: stages.
+  if (tailQueries && !isFirstStage && !isQuerySegment(segment)) {
+    return {kind: 'unsupported', reason: 'nested-index-stage-unsupported'};
   }
   if (isProjectSegment(segment)) {
     // A projection applies `limit:` by slicing its aggregated array; some

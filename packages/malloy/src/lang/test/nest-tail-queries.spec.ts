@@ -44,6 +44,17 @@ describe('nest tail queries', () => {
     );
   });
 
+  test('an index: stage after the first is refused there', () => {
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> { group_by: astr; nest: n is { group_by: ai } -> { index: ai } }
+    `).toLog(
+      errorMessage(
+        /does not support 'index:' as a later stage of a nested query/
+      )
+    );
+  });
+
   test('calculate: in a nested select: is refused there', () => {
     expect(model`
       source: p is _presto_.table('aTable')

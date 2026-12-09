@@ -1028,9 +1028,21 @@ test('a limit on a query another query reads breaks ties', async () => {
         order_by: c
         limit: 1
       }
+      query: fewest_nested is db.table('malloytest.state_facts') -> {
+        group_by: popular_name
+        aggregate: c is count()
+        nest: states is { group_by: state }
+        order_by: c
+        limit: 1
+      }
     `
   );
   await expect('run: fewest -> { select: popular_name }').toEqualResult(
+    testModel,
+    [{popular_name: 'Ava'}]
+  );
+  // A query with a nest applies its limit: before its last ORDER BY.
+  await expect('run: fewest_nested -> { select: popular_name }').toEqualResult(
     testModel,
     [{popular_name: 'Ava'}]
   );
