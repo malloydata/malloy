@@ -90,7 +90,9 @@ export const SegmentMapPluginFactory: RenderPluginFactory<DOMRenderPluginInstanc
     }),
 
     matches: (field: Field, fieldTag: Tag, fieldType: FieldType): boolean => {
-      const hasTag = fieldTag.has('segment_map');
+      const hasTag = fieldTag.has('viz')
+        ? fieldTag.text('viz') === 'segment_map'
+        : fieldTag.has('segment_map');
       const isRepeatedRecord = fieldType === FieldType.RepeatedRecord;
 
       if (hasTag && !isRepeatedRecord) {

@@ -27,7 +27,11 @@ import {
   StringField,
   TimestampField,
 } from './fields';
-import {convertLegacyToVizTag, VIZ_CHART_TYPES} from '../component/tag-utils';
+import {
+  convertLegacyToVizTag,
+  VIZ_CHART_TYPES,
+  VIZ_PLUGIN_TYPES,
+} from '../component/tag-utils';
 import type {FieldBase} from './fields/base';
 import {MALLOY_INTERFACE_TYPES} from '@malloydata/malloy-interfaces';
 
@@ -205,6 +209,9 @@ export function shouldRenderAs({
     if (vizType === 'table') return 'table';
     if (vizType === 'dashboard') return 'dashboard';
     if (VIZ_CHART_TYPES.includes(vizType)) return 'chart';
+    if (Object.prototype.hasOwnProperty.call(VIZ_PLUGIN_TYPES, vizType)) {
+      return VIZ_PLUGIN_TYPES[vizType];
+    }
     // Handle other viz types if needed in the future
   }
 

@@ -178,7 +178,9 @@ export const BigValuePluginFactory: RenderPluginFactory<BigValuePluginInstance> 
      * Match fields with the # big_value annotation
      */
     matches: (field: Field, fieldTag: Tag, fieldType: FieldType): boolean => {
-      const hasBigValueTag = fieldTag.has('big_value');
+      const hasBigValueTag = fieldTag.has('viz')
+        ? fieldTag.text('viz') === 'big_value'
+        : fieldTag.has('big_value');
       const bigValueTag = fieldTag.tag('big_value');
       const hasChildConfigTag = BIG_VALUE_CHILD_TAG_PATHS.some(
         ([, childProp]) =>

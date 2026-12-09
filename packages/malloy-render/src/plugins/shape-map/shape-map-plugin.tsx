@@ -111,7 +111,9 @@ export const ShapeMapPluginFactory: RenderPluginFactory<DOMRenderPluginInstance>
     }),
 
     matches: (field: Field, fieldTag: Tag, fieldType: FieldType): boolean => {
-      const hasTag = fieldTag.has('shape_map');
+      const hasTag = fieldTag.has('viz')
+        ? fieldTag.text('viz') === 'shape_map'
+        : fieldTag.has('shape_map');
       const isRepeatedRecord = fieldType === FieldType.RepeatedRecord;
 
       if (hasTag && !isRepeatedRecord) {
