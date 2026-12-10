@@ -95,10 +95,11 @@ export function nestStrategy(
         reason: 'nested-projection-limit-unsupported',
       };
     }
-    // In a tail query a `select:` stage is a nested projection, or runs
-    // over all of the rows before it rather than per parent row: either way
-    // it can't hold a window function.
-    if (tailQueries && hasCalculate(segment)) {
+    // A `select:` stage after a nest's first runs in a tail query, as a
+    // nested projection or over all of the rows before it rather than per
+    // parent row: either way it can't hold a window function. A one-stage
+    // nest is not in a tail query.
+    if (tailQueries && !isFirstStage && hasCalculate(segment)) {
       return {
         kind: 'unsupported',
         reason: 'nested-projection-calculate-unsupported',

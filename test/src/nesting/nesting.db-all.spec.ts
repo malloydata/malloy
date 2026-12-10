@@ -868,6 +868,22 @@ test.when(laterStageCanFilter)(
 
 // A nest which is an array is never null: with no rows it is [], whether it
 // has one stage or several, and whichever stage keeps no rows.
+// A one-stage nest with no rows is [] too, on every dialect with nesting
+// (Trino and Presto gave null).
+test.when(testDatabase.dialect.supportsNesting)(
+  'a one-stage nest with no rows is an empty array',
+  async () => {
+    await expect(`
+      run: db.table('malloytest.state_facts') -> {
+        where: popular_name = 'Ava'
+        group_by: popular_name
+        nest: grouped is { where: state = 'XX'; group_by: state }
+        nest: selected is { where: state = 'XX'; select: state }
+      }
+    `).toEqualResult(tm, [{popular_name: 'Ava', grouped: [], selected: []}]);
+  }
+);
+
 test.when(laterStageCanFilter)(
   'a nest with no rows is an empty array',
   async () => {

@@ -96,4 +96,14 @@ describe('nest tail queries', () => {
       }
     `).toTranslate();
   });
+
+  test('a one-stage nested select: with calculate: is not in a tail query', () => {
+    expect(model`
+      source: p is _snowflake_.table('aTable')
+      run: p -> {
+        group_by: astr
+        nest: n is { select: ai; calculate: r is row_number() }
+      }
+    `).toTranslate();
+  });
 });
