@@ -25,7 +25,6 @@ import type {
   FieldUsage,
   FieldUsageEntry,
   FunctionOrderBy as ModelFunctionOrderBy,
-  AggregateUngrouping,
   TimestampUnit,
 } from '../../../model/malloy_types';
 import {
@@ -53,7 +52,7 @@ import type {FunctionOrdering} from './function-ordering';
 import type {Limit} from '../query-properties/limit';
 import type {PartitionBy} from './partition_by';
 import type {ExprValue} from '../types/expr-value';
-import {computedExprValue} from '../types/expr-value';
+import {computedExprValue, mergeUngroupings} from '../types/expr-value';
 import {ExpressionDef} from '../types/expression-def';
 import type {FieldSpace} from '../types/field-space';
 import type {Forms, Reading} from '../types/forms';
@@ -572,10 +571,8 @@ export class ExprFunc extends ExpressionDef {
       mkRefSummary({fieldUsage: sqlFunctionFieldUsage}),
       mkRefSummary({fieldUsage: aggregateFunctionUsage})
     );
-    const ungroupings = argExprs.reduce(
-      (ug: AggregateUngrouping[], a) => a.ungroupings ?? ug,
-      []
-    );
+    const ungroupings =
+      mergeUngroupings(...argExprs.map(a => a.ungroupings)) ?? [];
 
     // TODO consider if I can use `computedExprValue` here...
     // seems like the rules for the evalSpace is a bit different from normal though

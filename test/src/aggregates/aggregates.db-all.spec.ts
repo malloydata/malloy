@@ -1195,6 +1195,40 @@ it('a measure from a join that uses all() with a field', async () => {
   });
 });
 
+it('a function of two measures keeps the all() of each', async () => {
+  // Two queries, so that x's all() group sets are not made by e1 and e2.
+  const rows = async (src: string) =>
+    (await testDatabase.runtime.loadQuery(src).run()).data.toObject();
+  const source = `
+    source: s is db.table('malloytest.airports') extend {
+      measure: m1 is count() / all(count(), state)
+      measure: m2 is count() / all(count(), fac_type)
+    }`;
+  const got = await rows(`${source}
+    run: s -> {
+      group_by: state, fac_type
+      aggregate:
+        x is greatest(m1, m2)
+        xi is greatest(count() / all(count(), state), count() / all(count(), fac_type))
+      order_by: state, fac_type
+    }`);
+  const want = await rows(`${source}
+    run: s -> {
+      group_by: state, fac_type
+      aggregate: e1 is m1, e2 is m2
+      order_by: state, fac_type
+    }`);
+  expect(got.length).toBe(want.length);
+  // Each argument is the larger in some rows, so dropping either one shows
+  expect(want.some(r => Number(r['e1']) > Number(r['e2']))).toBe(true);
+  expect(want.some(r => Number(r['e2']) > Number(r['e1']))).toBe(true);
+  got.forEach((r, i) => {
+    const max = Math.max(Number(want[i]['e1']), Number(want[i]['e2']));
+    expect(Number(r['x'])).toBeCloseTo(max, 9);
+    expect(Number(r['xi'])).toBeCloseTo(max, 9);
+  });
+});
+
 test.when(testDatabase.dialect.supportsNesting)(
   'a query extend: measure built on a source measure with all(), used in a nest',
   async () => {
