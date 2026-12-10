@@ -724,12 +724,13 @@ export abstract class Dialect {
   }
 
   /**
-   * `arraySQL`, with an empty array where it is NULL. Every dialect with
-   * `supportsNesting` implements it.
+   * `arraySQL`, with an empty array where it is NULL. Every dialect which runs
+   * multi-stage nests (`supportsPipelinesInViews` or `supportsTailQueries`)
+   * implements it.
    */
   sqlArrayOrEmpty(_arraySQL: string): string {
     throw new Error(
-      `Internal Error: the ${this.name} dialect has supportsNesting but does not implement sqlArrayOrEmpty`
+      `Internal Error: the ${this.name} dialect runs multi-stage nests but does not implement sqlArrayOrEmpty`
     );
   }
 
