@@ -47,8 +47,7 @@ export class NestFieldDeclaration
       const checkedPipeline = detectAndRemovePartialStages(pipeline, this);
       // Reject — at translate time, with a located message — any stage of this
       // nest the compiler can't emit for this dialect, rather than producing
-      // broken SQL. The compiler asks segment-at-a-time as it recurses; the
-      // translator holds the whole pipeline, so it asks every stage.
+      // broken SQL.
       const dialect = fs.dialectObj();
       const unsupported = dialect && unsupportedStage(checkedPipeline, dialect);
       if (unsupported) {

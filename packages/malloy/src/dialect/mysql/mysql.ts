@@ -168,6 +168,9 @@ export class MySQLDialect extends Dialect {
   experimental = false;
   supportsFullJoin = false;
   supportsPipelinesInViews = false;
+  // MySQL materializes a CTE with GROUP BY, a window or LIMIT once per
+  // query, and every tail query's stream has one.
+  supportsTailQueries = true;
   readsNestedData = false;
   supportsComplexFilteredSources = false;
   supportsArraysInData = false;

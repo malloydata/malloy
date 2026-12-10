@@ -20,6 +20,7 @@ import {
 export type NestUnsupported =
   | 'nesting-unsupported'
   | 'nested-multi-stage-unsupported'
+  | 'nested-first-stage-unsupported'
   | 'nested-projection-limit-unsupported'
   | 'nested-projection-calculate-unsupported'
   | 'nested-index-stage-unsupported';
@@ -58,16 +59,21 @@ export function nestStrategy(
     return {kind: 'unsupported', reason: 'nesting-unsupported'};
   }
   // Without `supportsPipelinesInViews`, a nest's later stages run as a query
-  // of its first stage's rows (`runsAsTailQuery`). A `select:` or `index:`
-  // first stage has no rows of its own in the stream to run them over.
-  const tailQueries = !dialect.supportsPipelinesInViews;
+  // of its first stage's rows (`runsAsTailQuery`), where the dialect
+  // `supportsTailQueries`. A `select:` or `index:` first stage has no rows of
+  // its own in the stream to run them over.
+  const inPlace = dialect.supportsPipelinesInViews;
+  if (!inPlace && !dialect.supportsTailQueries && hasSuccessor) {
+    return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
+  }
+  const tailQueries = !inPlace;
   if (
     tailQueries &&
     isFirstStage &&
     hasSuccessor &&
     segment.type !== 'reduce'
   ) {
-    return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
+    return {kind: 'unsupported', reason: 'nested-first-stage-unsupported'};
   }
   // A tail query runs its later stages as grouped or select: stages.
   if (tailQueries && !isFirstStage && segment.type === 'index') {
@@ -122,10 +128,7 @@ export function unsupportedStage(
   return undefined;
 }
 
-/**
- * A stage with `calculate:`: a `select:` stage like that can't run in a tail
- * query (see `nestStrategy`).
- */
+/** Does the stage have a field with an analytic (window) expression? */
 function hasCalculate(segment: PipeSegment): boolean {
   return (
     isQuerySegment(segment) &&
@@ -148,6 +151,7 @@ export function runsAsTailQuery(turtle: TurtleDef, dialect: Dialect): boolean {
   return (
     turtle.pipeline.length > 1 &&
     first.type === 'reduce' &&
-    !dialect.supportsPipelinesInViews
+    !dialect.supportsPipelinesInViews &&
+    dialect.supportsTailQueries
   );
 }
