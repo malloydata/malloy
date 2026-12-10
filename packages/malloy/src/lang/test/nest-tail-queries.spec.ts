@@ -39,7 +39,15 @@ describe('nest tail queries', () => {
       run: p -> { group_by: astr; nest: n is { select: ai } -> { select: ai } }
     `).toLog(
       errorMessage(
-        /can't run a nested query whose first stage is a 'select:' with another stage after it/
+        /can't run a nested query whose first stage is a 'select:' or 'index:' with another stage after it/
+      )
+    );
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> { group_by: astr; nest: n is { index: astr } -> { select: fieldName } }
+    `).toLog(
+      errorMessage(
+        /can't run a nested query whose first stage is a 'select:' or 'index:' with another stage after it/
       )
     );
   });

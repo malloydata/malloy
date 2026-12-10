@@ -494,7 +494,7 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
   'wildcard-omits-boolean': e =>
     `'${e.name}' is left out of '${e.wildcard}': '${e.dialect}' does not support a boolean as a result column; ${e.hint}`,
   'nested-multi-stage-unsupported': e =>
-    `'${e.dialect}' can't run a nested query whose first stage is a 'select:' with another stage after it`,
+    `'${e.dialect}' can't run a nested query whose first stage is a 'select:' or 'index:' with another stage after it; make the first stage a 'group_by:'`,
   'nested-projection-calculate-unsupported': e =>
     `'${e.dialect}' does not support 'calculate:' in a nested 'select:'`,
   'nested-index-stage-unsupported': e =>

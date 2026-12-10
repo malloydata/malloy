@@ -58,8 +58,8 @@ export function nestStrategy(
     return {kind: 'unsupported', reason: 'nesting-unsupported'};
   }
   // Without `supportsPipelinesInViews`, a nest's later stages run as a query
-  // of its first stage's rows (`runsAsTailQuery`). A `select:` first stage
-  // has no rows of its own in the stream to run them over.
+  // of its first stage's rows (`runsAsTailQuery`). A `select:` or `index:`
+  // first stage has no rows of its own in the stream to run them over.
   const tailQueries = !dialect.supportsPipelinesInViews;
   if (
     tailQueries &&
