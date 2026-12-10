@@ -1680,6 +1680,21 @@ export class MalloyToAST
     return this.astAt(query, pcx);
   }
 
+  visitExprExists(pcx: parse.ExprExistsContext): ast.ExpressionDef {
+    this.inExperiment('array_queries', pcx);
+    const join = this.astAt(
+      new ast.ExprIdReference(
+        this.getFieldPath(pcx.fieldPath(), ast.ExpressionFieldReference)
+      ),
+      pcx.fieldPath()
+    );
+    const test = this.astAt(
+      this.visitQueryProperties(pcx.queryProperties()),
+      pcx.queryProperties()
+    );
+    return this.astAt(new ast.ExprExists(join, test), pcx);
+  }
+
   visitExprGivenRef(pcx: parse.ExprGivenRefContext): ast.GivenReference {
     this.inExperiment('givens', pcx);
     // GIVEN_REF token text is `$NAME`; strip the leading `$`.

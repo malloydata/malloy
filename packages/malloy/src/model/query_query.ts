@@ -394,6 +394,20 @@ interface JoinQueryJoin {
   stages: QuerySegment[];
   // Each value's field, named as its column, by its definition.
   values: Map<string, AtomicFieldDef>;
+  // For `exists`, its one stage of `where:` and `having:`, by its
+  // definition: the query keeps the keys which pass it, and has no values.
+  exists?: {stage: QuerySegment; definition: string};
+}
+
+/** The joins a read of each of `paths` goes through. */
+function joinsOnPaths(paths: string[][]): {path: string[]}[] {
+  const joins = new Map<string, {path: string[]}>();
+  for (const path of paths) {
+    for (let i = 1; i < path.length; i++) {
+      joins.set(JSON.stringify(path.slice(0, i)), {path: path.slice(0, i)});
+    }
+  }
+  return [...joins.values()];
 }
 
 /** Field references to `keys`, fields of a tail query's rows. */
@@ -3481,6 +3495,25 @@ export class QueryQuery extends QueryField {
     }
     const quote = (n: string) => this.parent.dialect.sqlQuoteIdentifier(n);
     const [stage] = expr.pipeline;
+    if (expr.exists) {
+      if (!isQuerySegment(stage) || expr.pipeline.length !== 1) {
+        throw new Error(
+          `Internal Error: exists on '${name}' is not one stage of filters`
+        );
+      }
+      const definition = JSON.stringify(expr.pipeline);
+      let jq = this.joinQueries.find(
+        q =>
+          q.exists?.definition === definition &&
+          q.join === join &&
+          q.rowKeys.join('\0') === rowKeys.join('\0')
+      );
+      if (jq === undefined) {
+        jq = this.newJoinQuery(join, rowKeys, expr, stage, false);
+        jq.exists = {stage, definition};
+      }
+      return `(${jq.alias}.${quote(jq.keys[0])} IS NOT NULL)`;
+    }
     const [field] = isQuerySegment(stage) ? stage.queryFields : [];
     if (
       !arrayQueryReturnsValue(expr.pipeline) ||
@@ -3504,29 +3537,7 @@ export class QueryQuery extends QueryField {
         )
       : undefined;
     if (jq === undefined) {
-      const taken = new Set([
-        ...join.structDef.fields.map(activeName),
-        ...stageNames(stage),
-      ]);
-      const keys = expr.joinedKeys.map((_, i) => {
-        const key = unusedName(`__k${i}`, taken);
-        taken.add(key);
-        return key;
-      });
-      const n = this.joinQueries.length;
-      jq = {
-        join,
-        rowKeys,
-        joinedKeys: expr.joinedKeys,
-        keys,
-        alias: `__jq${n}`,
-        emptyAlias: `__jqe${n}`,
-        shared,
-        extendSource: stage.extendSource,
-        stages: [],
-        values: new Map(),
-      };
-      this.joinQueries.push(jq);
+      jq = this.newJoinQuery(join, rowKeys, expr, stage, shared);
     }
     // The stage's `where:` filters its aggregate, so that queries with
     // different `where:`s share one query; over the rows of one key, that
@@ -3546,6 +3557,40 @@ export class QueryQuery extends QueryField {
     }
     const column = quote(value.name);
     return `CASE WHEN ${jq.alias}.${quote(jq.keys[0])} IS NULL THEN ${jq.emptyAlias}.${column} ELSE ${jq.alias}.${column} END`;
+  }
+
+  /** A new query on `join` for this stage, keyed as `expr` says. */
+  private newJoinQuery(
+    join: QueryStruct,
+    rowKeys: string[],
+    expr: JoinQueryExpr,
+    stage: QuerySegment,
+    shared: boolean
+  ): JoinQueryJoin {
+    const taken = new Set([
+      ...join.structDef.fields.map(activeName),
+      ...stageNames(stage),
+    ]);
+    const keys = expr.joinedKeys.map((_, i) => {
+      const key = unusedName(`__k${i}`, taken);
+      taken.add(key);
+      return key;
+    });
+    const n = this.joinQueries.length;
+    const jq: JoinQueryJoin = {
+      join,
+      rowKeys,
+      joinedKeys: expr.joinedKeys,
+      keys,
+      alias: `__jq${n}`,
+      emptyAlias: `__jqe${n}`,
+      shared,
+      extendSource: stage.extendSource,
+      stages: [],
+      values: new Map(),
+    };
+    this.joinQueries.push(jq);
+    return jq;
   }
 
   /**
@@ -3589,6 +3634,44 @@ export class QueryQuery extends QueryField {
           e: {node: 'field', path},
         } as FieldDef;
       });
+      const on = jq.keys
+        .map((k, i) => `${jq.alias}.${quote(k)} = (${jq.rowKeys[i]})`)
+        .join(' AND ');
+      if (jq.exists !== undefined) {
+        // The keys whose rows pass the test, which is the query's own
+        // `where:` and `having:`.
+        const {stage} = jq.exists;
+        const keyReads = keys.map(k => ({path: [k.name]}));
+        const test: QuerySegment = {
+          ...stage,
+          queryFields: keyRefs(keys),
+          extendSource: [...(stage.extendSource ?? []), ...keys],
+          outputStruct: {...source, fields: keys},
+          isRepeated: true,
+          refSummary: {
+            fieldUsage: [...(stage.refSummary?.fieldUsage ?? []), ...keyReads],
+            givenUsage: stage.refSummary?.givenUsage ?? [],
+          },
+          expandedFieldUsage: [
+            ...(stage.expandedFieldUsage ?? []),
+            ...jq.joinedKeys.map(path => ({path})),
+            ...keyReads,
+          ],
+          activeJoins: [
+            ...(stage.activeJoins ?? []),
+            ...joinsOnPaths(jq.joinedKeys),
+          ],
+        };
+        const passing = this.compileOverRows(
+          '~exists~',
+          test,
+          source,
+          stageWriter,
+          readTwice
+        ).lastStageName;
+        s += ` LEFT JOIN ${passing} AS ${jq.alias}\n  ON ${on}\n`;
+        continue;
+      }
       const fields = [...jq.values.values()];
       // What the values read, and the keys. A join a value's `where:`
       // needed no unmatched row of is no longer INNER: that `where:` now
@@ -3602,12 +3685,8 @@ export class QueryQuery extends QueryField {
       for (const j of jq.stages.flatMap(st => st.activeJoins ?? [])) {
         activeJoins.set(JSON.stringify(j.path), {path: j.path});
       }
-      for (const {path} of keyReads) {
-        for (let i = 1; i < path.length; i++) {
-          activeJoins.set(JSON.stringify(path.slice(0, i)), {
-            path: path.slice(0, i),
-          });
-        }
+      for (const j of joinsOnPaths(jq.joinedKeys)) {
+        activeJoins.set(JSON.stringify(j.path), j);
       }
       const segment = (
         keyFields: FieldDef[],
@@ -3656,9 +3735,6 @@ export class QueryQuery extends QueryField {
         stageWriter,
         readTwice
       ).lastStageName;
-      const on = jq.keys
-        .map((k, i) => `${jq.alias}.${quote(k)} = (${jq.rowKeys[i]})`)
-        .join(' AND ');
       s += ` LEFT JOIN ${keyed} AS ${jq.alias}\n  ON ${on}\n`;
       s += ` LEFT JOIN ${empty} AS ${jq.emptyAlias}\n  ON 1=1\n`;
     }

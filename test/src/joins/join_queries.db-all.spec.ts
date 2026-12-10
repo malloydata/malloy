@@ -45,6 +45,10 @@ const model = `
         extend: { dimension: d2 is distance * 2 }
         aggregate: n is d2.max()
       }
+      has_long is exists flights -> { where: distance > 2000 }
+      mostly_late is exists flights -> {
+        having: count() { where: dep_delay > 15 } / count() > 0.2
+      }
     view: by_n_flights is {
       group_by: n_flights
       aggregate: carrier_count is count()
@@ -226,4 +230,71 @@ it('in a source which narrows its fields', async () => {
     source: narrow is carriers_with_flights include { code, n_flights }
     run: narrow -> { where: code = 'AA'; group_by: n_flights }
   `).toMatchResult(testModel, {n_flights: 34577});
+});
+
+describe('exists', () => {
+  it('is true where the join has a row passing the where:', async () => {
+    await expect(`
+      run: carriers_with_flights -> {
+        group_by: code, has_long
+        aggregate: fl is flights.count() { where: flights.distance > 2000 }
+      } -> {
+        aggregate:
+          with_long is count() { where: has_long }
+          wrong is count() { where: has_long != (fl > 0) }
+      }
+    `).toMatchResult(testModel, {with_long: 10, wrong: 0});
+  });
+
+  it('not exists', async () => {
+    await expect(`
+      run: carriers_with_flights -> {
+        where: not exists flights -> { where: distance > 2000 }
+        aggregate: carrier_count is count()
+      }
+    `).toMatchResult(testModel, {carrier_count: 11});
+  });
+
+  it("a having: tests the aggregates of the row's rows", async () => {
+    await expect(`
+      run: carriers_with_flights -> {
+        group_by: code, mostly_late
+        aggregate:
+          late is flights.count() { where: flights.dep_delay > 15 }
+          fc is flights.count()
+      } -> {
+        aggregate:
+          late_carriers is count() { where: mostly_late }
+          wrong is count() {
+            where: mostly_late != (fc > 0 and late / fc > 0.2)
+          }
+      }
+    `).toMatchResult(testModel, {late_carriers: 2, wrong: 0});
+  });
+
+  it('a where: and a having: together, written in a query', async () => {
+    await expect(`
+      run: carriers_with_flights -> {
+        where: exists flights -> {
+          where: origin = 'JFK'
+          having: count() > 400
+        }
+        group_by: code
+        order_by: code
+      }
+    `).toMatchResult(testModel, {code: 'AA'}, {code: 'B6'}, {code: 'MQ'});
+  });
+
+  it('is false for a row the join matches nothing for', async () => {
+    await expect(`
+      run: carriers_with_flights -> {
+        where: code = 'AQ'
+        select: code, has_long, mostly_late
+      }
+    `).toMatchResult(testModel, {
+      code: 'AQ',
+      has_long: false,
+      mostly_late: false,
+    });
+  });
 });

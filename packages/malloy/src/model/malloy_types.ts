@@ -485,7 +485,10 @@ export interface ArrayQueryExpr extends ExprWithKids {
  * joined source, and `kids.rowKeys` the row's side, in the row's terms. The
  * query compiler runs the pipeline grouped by the joined keys and joins its
  * rows back to the row on the keys, so the row is never fanned out to the
- * join. Experimental (`##! experimental.array_queries`).
+ * join. With `exists`, it is a test, `exists orders -> { where: ...;
+ * having: ... }`: whether the keyed query, one stage of only `where:` and
+ * `having:`, keeps the row's keys; false for a row the join matches
+ * nothing for. Experimental (`##! experimental.array_queries`).
  */
 export interface JoinQueryExpr extends ExprWithKids {
   node: 'joinQuery';
@@ -493,6 +496,7 @@ export interface JoinQueryExpr extends ExprWithKids {
   path: string[];
   joinedKeys: string[][];
   pipeline: PipeSegment[];
+  exists?: true;
 }
 
 /**

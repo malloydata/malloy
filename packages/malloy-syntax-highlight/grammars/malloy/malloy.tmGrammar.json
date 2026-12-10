@@ -517,7 +517,7 @@
     "keywords": {
       "patterns": [
         {
-          "match": "(?i)\\b(and|for|in|like|not|or|to)\\b",
+          "match": "(?i)\\b(and|exists|for|in|like|not|or|to)\\b",
           "name": "keyword.operator.malloy"
         }
       ]

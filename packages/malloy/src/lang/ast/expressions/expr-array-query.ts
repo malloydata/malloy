@@ -6,9 +6,10 @@
 import type {
   ArrayQueryExpr,
   Expr,
+  ExpressionValueTypeDef,
+  FilterCondition,
   FieldDef,
   FieldUsage,
-  JoinFieldDef,
   JoinQueryExpr,
   NestSourceDef,
   PipeSegment,
@@ -39,6 +40,8 @@ import {exprWalk} from '../../../model/utils';
 import {ErrorFactory} from '../error-factory';
 import {StaticSourceSpace} from '../field-space/static-space';
 import {JoinSpaceField} from '../field-space/join-space-field';
+import {Filter} from '../query-properties/filters';
+import type {QOpDesc} from '../query-properties/qop-desc';
 import {StructSpaceFieldBase} from '../field-space/struct-space-field-base';
 import type {ExprValue} from '../types/expr-value';
 import {computedExprValue} from '../types/expr-value';
@@ -85,15 +88,10 @@ export class ExprArrayQuery extends ExpressionDef {
     const arrayDef =
       entry instanceof StructSpaceFieldBase ? entry.fieldDef() : undefined;
     if (arrayDef !== undefined && isSourceDef(arrayDef)) {
-      // A join of the source being defined has its `on:` only from here.
-      const join =
-        entry instanceof JoinSpaceField ? entry.fieldDefWithOn() : arrayDef;
-      return isSourceDef(join)
-        ? this.joinQuery(fs, join)
-        : this.loggedErrorExpr(
-            'join-query-not-supported',
-            `'${this.array.refString}' cannot be queried with ->`
-          );
+      const join = queriedJoin(this.array, entry);
+      return isJoinError(join)
+        ? this.loggedErrorExpr(join.code, join.message)
+        : this.joinQuery(fs, join);
     }
     const dialect = fs.dialectObj();
     const support = dialect?.arrayQueries;
@@ -222,34 +220,8 @@ export class ExprArrayQuery extends ExpressionDef {
    * query compiler runs the view grouped by the join's keys and joins its
    * rows back on them (`JoinQueryExpr`).
    */
-  private joinQuery(fs: FieldSpace, join: JoinFieldDef & SourceDef): ExprValue {
-    const name = this.array.refString;
-    if (join.join !== 'many') {
-      return this.loggedErrorExpr(
-        'join-query-not-many',
-        `'${name}' is a join_${join.join}; only a join_many can be queried with ->`
-      );
-    }
-    if (join.type === 'composite') {
-      return this.loggedErrorExpr(
-        'join-query-not-supported',
-        `'${name}' joins a composite source, which cannot be queried with -> yet`
-      );
-    }
-    const keys = joinKeys(join.onExpression, activeName(join));
-    if (typeof keys === 'string') {
-      return this.loggedErrorExpr(
-        'join-query-key',
-        `'${name}' cannot be queried with ->: ${keys}`
-      );
-    }
-    const {
-      join: _join,
-      matrixOperation: _matrixOperation,
-      onExpression: _onExpression,
-      accessModifier: _accessModifier,
-      ...source
-    } = join;
+  private joinQuery(fs: FieldSpace, join: QueriedJoin): ExprValue {
+    const {name, source} = join;
     const {pipeline: written, outputStruct} = this.view.pipelineComp(
       new ArrayElementSpace(source, fs, name, `the fields of '${name}'`)
     );
@@ -257,37 +229,7 @@ export class ExprArrayQuery extends ExpressionDef {
       source,
       written.map(s => namedMeasures(s, source))
     );
-    // The row's side of each key, in the terms of the row the arrow is
-    // written in: the join's `on:` names fields from the source which
-    // declares the join.
-    const joinPath = this.array.fieldReference.path;
-    const rowKeys = keys.map(k => prefixPaths(k.row, joinPath.slice(0, -1)));
-    const value: JoinQueryExpr = {
-      node: 'joinQuery',
-      kids: {rowKeys},
-      path: joinPath,
-      joinedKeys: keys.map(k => k.joined),
-      pipeline,
-    };
-    // The row's query reads the row's side of the keys and nothing of the
-    // join. The query on the join is finished IR, whose givens are those of
-    // a query.
-    const reads = mkRefSummary({
-      fieldUsage: rowKeys.flatMap(k =>
-        [...exprWalk(k)].flatMap(e =>
-          e.node === 'field' ? [{path: e.path, ...(e.at && {at: e.at})}] : []
-        )
-      ),
-      givenUsage: computeQueryGivenUsage(pipeline),
-    });
-    // A value of the row, reading the row's side of the keys.
-    const rowValue = (dataType: ExprValue): ExprValue => ({
-      ...dataType,
-      value,
-      expressionType: 'scalar',
-      evalSpace: 'input',
-      refSummary: reads,
-    });
+    const value = joinQueryNode(join, pipeline, false);
 
     const [result] = outputStruct.fields;
     const [segment] = pipeline;
@@ -307,15 +249,218 @@ export class ExprArrayQuery extends ExpressionDef {
           `all() and exclude() in a query on '${name}' are not supported yet`
         );
       }
-      return rowValue(
-        computedExprValue({value, dataType: TD.atomicDef(result), from: []})
-      );
+      return joinQueryValue(value, TD.atomicDef(result));
     }
     return this.loggedErrorExpr(
       'join-query-not-supported',
       `A query on '${name}' must be one stage of \`aggregate:\` with one field, for now`
     );
   }
+}
+
+/**
+ * `exists orders -> { where: ...; having: ... }`: whether the rows a
+ * `join_many` matches for the current row, after the `where:`, are there
+ * and, grouped by the join's keys, pass the `having:`. A row the join
+ * matches nothing for is false. The query compiler writes it as a query of
+ * the keys which pass, joined to the row (`JoinQueryExpr.exists`).
+ */
+export class ExprExists extends ExpressionDef {
+  elementType = 'exists';
+
+  constructor(
+    readonly join: ExprIdReference,
+    readonly test: QOpDesc
+  ) {
+    super({join, test});
+  }
+
+  protected computeExpression(fs: FieldSpace): ExprValue {
+    const name = this.join.refString;
+    const lookup = this.join.fieldReference.getField(fs);
+    if (lookup.found === undefined) {
+      // Reports that the name is not defined, once.
+      return this.join.getExpression(fs);
+    }
+    const entry = lookup.found;
+    const def =
+      entry instanceof StructSpaceFieldBase ? entry.fieldDef() : undefined;
+    if (lookup.isOutputField || def === undefined || !isSourceDef(def)) {
+      return this.loggedErrorExpr(
+        'join-query-not-many',
+        `'${name}' is not a join_many; exists takes a join_many`
+      );
+    }
+    const join = queriedJoin(this.join, entry);
+    if (isJoinError(join)) {
+      return this.loggedErrorExpr(join.code, join.message);
+    }
+    const space = new ArrayElementSpace(
+      join.source,
+      fs,
+      name,
+      `the fields of '${name}'`
+    );
+    const filterList: FilterCondition[] = [];
+    for (const statement of this.test.list) {
+      if (!(statement instanceof Filter)) {
+        statement.logError(
+          'exists-not-filter',
+          'The query after `exists` takes only `where:` and `having:`'
+        );
+        continue;
+      }
+      for (const condition of statement.getFilterList(space)) {
+        if (
+          statement.havingClause &&
+          !expressionIsAggregate(condition.expressionType)
+        ) {
+          statement.logError(
+            'exists-having-not-aggregate',
+            `A \`having:\` after \`exists\` tests the aggregates of the rows of '${name}' for one row; use \`where:\` to test each row`
+          );
+          continue;
+        }
+        if ((condition.ungroupings ?? []).length > 0) {
+          statement.logError(
+            'join-query-not-supported',
+            `all() and exclude() after \`exists ${name} ->\` are not supported yet`
+          );
+          continue;
+        }
+        filterList.push(condition);
+      }
+    }
+    const segment: PipeSegment = {
+      type: 'reduce',
+      queryFields: [],
+      filterList,
+      outputStruct: {...join.source, fields: []},
+      isRepeated: false,
+      refSummary: mergeRefSummaries(...filterList.map(c => c.refSummary)),
+    };
+    const pipeline = expandedPipeline(join.source, [segment]);
+    return joinQueryValue(joinQueryNode(join, pipeline, true), {
+      type: 'boolean',
+    });
+  }
+}
+
+/** A join_many queried with `->` or tested with `exists`. */
+interface QueriedJoin {
+  name: string;
+  // The joined source, as a source of its own.
+  source: SourceDef;
+  // The join, from the row the query is written in.
+  path: string[];
+  keys: {joined: string[]; row: Expr}[];
+}
+
+interface JoinError {
+  code: 'join-query-not-many' | 'join-query-not-supported' | 'join-query-key';
+  message: string;
+}
+
+function isJoinError(j: QueriedJoin | JoinError): j is JoinError {
+  return 'code' in j;
+}
+
+/**
+ * The join `ref` names, found as `entry`, if it can be queried: a join_many
+ * of a source which is not composite, whose `on:` gives its keys
+ * (`joinKeys`).
+ */
+function queriedJoin(
+  ref: ExprIdReference,
+  entry: unknown
+): QueriedJoin | JoinError {
+  const name = ref.refString;
+  // A join of the source being defined has its `on:` only from here.
+  const join =
+    entry instanceof JoinSpaceField
+      ? entry.fieldDefWithOn()
+      : entry instanceof StructSpaceFieldBase
+        ? entry.fieldDef()
+        : undefined;
+  if (join === undefined || !isSourceDef(join)) {
+    return {
+      code: 'join-query-not-supported',
+      message: `'${name}' cannot be queried with ->`,
+    };
+  }
+  if (join.join !== 'many') {
+    return {
+      code: 'join-query-not-many',
+      message: `'${name}' is a join_${join.join}; only a join_many can be queried with ->`,
+    };
+  }
+  if (join.type === 'composite') {
+    return {
+      code: 'join-query-not-supported',
+      message: `'${name}' joins a composite source, which cannot be queried with -> yet`,
+    };
+  }
+  const keys = joinKeys(join.onExpression, activeName(join));
+  if (typeof keys === 'string') {
+    return {
+      code: 'join-query-key',
+      message: `'${name}' cannot be queried with ->: ${keys}`,
+    };
+  }
+  const {
+    join: _join,
+    matrixOperation: _matrixOperation,
+    onExpression: _onExpression,
+    accessModifier: _accessModifier,
+    ...source
+  } = join;
+  return {name, source, path: ref.fieldReference.path, keys};
+}
+
+/** The node for a query, `pipeline`, on the rows of `join`. */
+function joinQueryNode(
+  join: QueriedJoin,
+  pipeline: PipeSegment[],
+  exists: boolean
+): JoinQueryExpr {
+  // The row's side of each key, in the terms of the row the query is
+  // written in: the join's `on:` names fields from the source which
+  // declares the join.
+  const prefix = join.path.slice(0, -1);
+  return {
+    node: 'joinQuery',
+    kids: {rowKeys: join.keys.map(k => prefixPaths(k.row, prefix))},
+    path: join.path,
+    joinedKeys: join.keys.map(k => k.joined),
+    pipeline,
+    ...(exists && {exists}),
+  };
+}
+
+/**
+ * A query on a join as a value of the row. The row's query reads the row's
+ * side of the keys and nothing of the join, so the row is never fanned out
+ * to it. The query on the join is finished IR, whose givens are those of a
+ * query.
+ */
+function joinQueryValue(
+  value: JoinQueryExpr,
+  dataType: ExpressionValueTypeDef
+): ExprValue {
+  const reads = mkRefSummary({
+    fieldUsage: value.kids.rowKeys.flatMap(k =>
+      [...exprWalk(k)].flatMap(e =>
+        e.node === 'field' ? [{path: e.path, ...(e.at && {at: e.at})}] : []
+      )
+    ),
+    givenUsage: computeQueryGivenUsage(value.pipeline),
+  });
+  return {
+    ...computedExprValue({value, dataType, from: []}),
+    expressionType: 'scalar',
+    evalSpace: 'input',
+    refSummary: reads,
+  };
 }
 
 /**
