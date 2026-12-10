@@ -246,15 +246,38 @@ export class ExprArrayQuery extends ExpressionDef {
       ) {
         return this.loggedErrorExpr(
           'join-query-not-supported',
-          `all() and exclude() in a query on '${name}' are not supported yet`
+          `all() and exclude() have nothing to ungroup in a query on '${name}' which gives one value; use the aggregate itself`
         );
       }
       return joinQueryValue(value, TD.atomicDef(result));
     }
-    return this.loggedErrorExpr(
-      'join-query-not-supported',
-      `A query on '${name}' must be one stage of \`aggregate:\` with one field, for now`
-    );
+    // Any other query gives rows, an array of records: the query compiler
+    // nests it in a query grouped by the keys. A last stage of only
+    // `aggregate:` would be a nest of one record.
+    const last = pipeline[pipeline.length - 1];
+    if (
+      result === undefined ||
+      (isQuerySegment(last) &&
+        last.type === 'reduce' &&
+        arrayQueryOnlyAggregates(last))
+    ) {
+      return this.loggedErrorExpr(
+        'join-query-not-supported',
+        `A query on '${name}' gives one value from one stage of \`aggregate:\` with one field, or rows from a last stage with \`group_by:\` or \`select:\``
+      );
+    }
+    const dialect = fs.dialectObj();
+    if (dialect !== undefined && !dialect.supportsNesting) {
+      return this.loggedErrorExpr(
+        'join-query-not-supported',
+        `The ${dialect.name} dialect cannot return the rows of a query on '${name}'; one stage of \`aggregate:\` with one field gives a value`
+      );
+    }
+    return joinQueryValue(value, {
+      type: 'array',
+      elementTypeDef: {type: 'record_element'},
+      fields: outputStruct.fields,
+    });
   }
 }
 
@@ -324,7 +347,7 @@ export class ExprExists extends ExpressionDef {
         if ((condition.ungroupings ?? []).length > 0) {
           statement.logError(
             'join-query-not-supported',
-            `all() and exclude() after \`exists ${name} ->\` are not supported yet`
+            `all() and exclude() have nothing to ungroup after \`exists ${name} ->\`; use the aggregate itself`
           );
           continue;
         }

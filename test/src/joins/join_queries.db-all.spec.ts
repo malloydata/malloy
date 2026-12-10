@@ -298,3 +298,137 @@ describe('exists', () => {
     });
   });
 });
+
+/*
+ * A query on a join which gives rows: an array of records, the query run on
+ * each row's rows of the join, as a nest of a query grouped by the join's
+ * key. Needs a dialect with nesting.
+ */
+const rowsModel = `
+  ##! experimental.array_queries
+  source: flights is db.table('malloytest.flights') extend {
+    measure: flight_count is count()
+  }
+  source: carriers is db.table('malloytest.carriers') extend {
+    primary_key: code
+    join_many: flights on flights.carrier = code
+    dimension:
+      top_dest is flights -> {
+        group_by: destination
+        aggregate: c is count()
+        order_by: c desc
+        limit: 2
+      }
+      ranked is flights -> {
+        group_by: origin
+        aggregate: c is count()
+        calculate: r is rank()
+        order_by: c desc
+        limit: 2
+      }
+      shares is flights -> {
+        group_by: origin
+        aggregate: pct is count() / all(count())
+      }
+      busiest is flights -> {
+        group_by: destination
+        aggregate: c is count()
+      } -> {
+        select: destination, c
+        order_by: c desc
+        limit: 1
+      }
+      long_routes is flights -> {
+        where: distance > 2500
+        group_by: origin, destination
+        order_by: origin, destination
+        limit: 1
+      }
+  }
+`;
+const rowsTestModel = wrapTestModel(testDatabase, rowsModel);
+const nests = testDatabase.dialect.supportsNesting;
+
+describe('rows', () => {
+  test.when(nests)('per row of the source, ordered and limited', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        select: code, top_dest, ranked
+      }
+    `).toMatchResult(rowsTestModel, {
+      code: 'AA',
+      top_dest: [
+        {destination: 'DFW', c: 8745},
+        {destination: 'ORD', c: 5147},
+      ],
+      ranked: [
+        {origin: 'DFW', c: 8742, r: 1},
+        {origin: 'ORD', c: 5143, r: 2},
+      ],
+    });
+  });
+
+  test.when(nests)('all() is per row of the source', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA' or code = 'DL'
+        group_by: code
+        aggregate: total is round(shares.pct.sum(), 6)
+        order_by: code
+      }
+    `).toMatchResult(
+      rowsTestModel,
+      {code: 'AA', total: 1},
+      {code: 'DL', total: 1}
+    );
+  });
+
+  test.when(nests)('more than one stage', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        select: code, busiest
+      }
+    `).toMatchResult(rowsTestModel, {
+      code: 'AA',
+      busiest: [{destination: 'DFW', c: 8745}],
+    });
+  });
+
+  test.when(nests)('a where: in the query keeps its rows', async () => {
+    await expect(`
+      run: flights -> {
+        where: carrier = 'AA' and distance > 2500
+        group_by: origin, destination
+        order_by: origin, destination
+        limit: 1
+      }
+    `).toMatchResult(rowsTestModel, {origin: 'BOS', destination: 'LAX'});
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        select: code, long_routes
+      }
+    `).toMatchResult(rowsTestModel, {
+      code: 'AA',
+      long_routes: [{origin: 'BOS', destination: 'LAX'}],
+    });
+  });
+
+  test.when(nests)(
+    'a row the join matches nothing for has no rows',
+    async () => {
+      await expect(`
+      run: carriers -> {
+        where: code = 'AQ'
+        select: code, top_dest, long_routes
+      }
+    `).toMatchResult(rowsTestModel, {
+        code: 'AQ',
+        top_dest: [],
+        long_routes: [],
+      });
+    }
+  );
+});

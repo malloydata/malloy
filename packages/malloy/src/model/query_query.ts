@@ -397,6 +397,13 @@ interface JoinQueryJoin {
   // For `exists`, its one stage of `where:` and `having:`, by its
   // definition: the query keeps the keys which pass it, and has no values.
   exists?: {stage: QuerySegment; definition: string};
+  // For a query which gives rows, its pipeline, nested under the keys as
+  // `tailName`, by its definition.
+  rows?: {pipeline: PipeSegment[]; definition: string; tailName: string};
+  // Whether its keys read only fields of the stage's own source, so that it
+  // can be joined right after it, before any join which reads its values
+  // (an unnested array it returns); otherwise after every other join.
+  afterBase: boolean;
 }
 
 /** The joins a read of each of `paths` goes through. */
@@ -493,6 +500,8 @@ export class QueryQuery extends QueryField {
   // compiled (`joinQuerySQL` records them, `joinQueryJoins` writes them).
   private joinQueries: JoinQueryJoin[] = [];
   private joinQueriesWritten = false;
+  // The line of this stage's FROM which names its source.
+  private baseFromSQL: string | undefined;
   // circularity breaker, we pass a lambda in to look up struct names, so
   // query_query doesn't have to include query_model because query_model
   // needs to include query_query. don't love this solution
@@ -1731,7 +1740,8 @@ export class QueryQuery extends QueryField {
           '__distinct_key'
         )}, x.* ${passKeys} FROM ${structSQL} as x)`;
       }
-      s += `FROM ${structSQL} as ${ji.alias}\n`;
+      this.baseFromSQL = `FROM ${structSQL} as ${ji.alias}\n`;
+      s += this.baseFromSQL;
     } else {
       throw new Error('Internal Error, queries must start from a basetable');
     }
@@ -1945,7 +1955,9 @@ export class QueryQuery extends QueryField {
     const having = this.generateSQLFilters(this.rootResult, 'having').sql(
       'having'
     );
-    s += joins + this.joinQueryJoins(stageWriter) + where;
+    const joinQueries = this.joinQueryJoins(stageWriter);
+    s +=
+      this.afterBase(joins, joinQueries.afterBase) + joinQueries.last + where;
     s += sqlGroupBy(this.parent.dialect, columns);
     s += having;
 
@@ -2503,7 +2515,8 @@ export class QueryQuery extends QueryField {
     const groupBy = sqlGroupBy(this.parent.dialect, f.columns);
 
     from += this.parent.dialect.sqlGroupSetTable(this.maxGroupSet) + '\n';
-    from += this.joinQueryJoins(stageWriter);
+    const joinQueries = this.joinQueryJoins(stageWriter);
+    from = this.afterBase(from, joinQueries.afterBase) + joinQueries.last;
 
     s += indent(f.columns.map(c => c.sql).join(',\n')) + '\n';
 
@@ -3514,9 +3527,43 @@ export class QueryQuery extends QueryField {
       }
       return `(${jq.alias}.${quote(jq.keys[0])} IS NOT NULL)`;
     }
+    if (!arrayQueryReturnsValue(expr.pipeline)) {
+      // Rows: the pipeline nested in a query grouped by the keys, as a
+      // tail query's later stages are; a row the join matches nothing for
+      // has no rows.
+      if (!isQuerySegment(stage)) {
+        throw new Error(
+          `Internal Error: the query on '${name}' starts with a ${stage?.type} stage`
+        );
+      }
+      const definition = JSON.stringify(expr.pipeline);
+      let jq = this.joinQueries.find(
+        q =>
+          q.rows?.definition === definition &&
+          q.join === join &&
+          q.rowKeys.join('\0') === rowKeys.join('\0')
+      );
+      let rows = jq?.rows;
+      if (jq === undefined || rows === undefined) {
+        jq = this.newJoinQuery(join, rowKeys, expr, stage, false);
+        const taken = new Set([
+          ...join.structDef.fields.map(activeName),
+          ...expr.pipeline.flatMap(stageNames),
+          ...jq.keys,
+        ]);
+        rows = {
+          pipeline: expr.pipeline,
+          definition,
+          tailName: unusedName('__tail', taken),
+        };
+        jq.rows = rows;
+      }
+      return this.parent.dialect.sqlArrayOrEmpty(
+        `${jq.alias}.${quote(rows.tailName)}`
+      );
+    }
     const [field] = isQuerySegment(stage) ? stage.queryFields : [];
     if (
-      !arrayQueryReturnsValue(expr.pipeline) ||
       !isQuerySegment(stage) ||
       field === undefined ||
       field.type === 'fieldref' ||
@@ -3588,9 +3635,40 @@ export class QueryQuery extends QueryField {
       extendSource: stage.extendSource,
       stages: [],
       values: new Map(),
+      afterBase: this.readsOnlyBase(join, expr.kids.rowKeys),
     };
     this.joinQueries.push(jq);
     return jq;
+  }
+
+  /**
+   * Do `rowKeys`, the row's side of the keys of `join`, read only fields of
+   * this stage's own source, directly or through its dimensions?
+   */
+  private readsOnlyBase(join: QueryStruct, rowKeys: Expr[]): boolean {
+    if (join.parent !== this.parent) return false;
+    return rowKeys.every(k =>
+      [...exprWalk(k)].every(e => {
+        if (e.node !== 'field') return true;
+        if (e.path.length !== 1) return false;
+        const def = this.parent.getFieldByName(e.path).fieldDef;
+        return (def.refSummary?.fieldUsage ?? []).every(
+          u => u.path.length === 1
+        );
+      })
+    );
+  }
+
+  /** `from`, with `joins` written right after its source (`baseFromSQL`). */
+  protected afterBase(from: string, joins: string): string {
+    const base = this.baseFromSQL;
+    if (joins === '') return from;
+    if (base === undefined || !from.startsWith(base)) {
+      throw new Error(
+        'Internal Error: a query on a join cannot find its stage source'
+      );
+    }
+    return base + joins + from.slice(base.length);
   }
 
   /**
@@ -3599,7 +3677,10 @@ export class QueryQuery extends QueryField {
    * them, and the same query over no rows, one row, for a row whose keys
    * match nothing. Called once every expression of the stage is compiled.
    */
-  protected joinQueryJoins(stageWriter: StageWriter): string {
+  protected joinQueryJoins(stageWriter: StageWriter): {
+    afterBase: string;
+    last: string;
+  } {
     this.joinQueriesWritten = true;
     const dialect = this.parent.dialect;
     const quote = (n: string) => dialect.sqlQuoteIdentifier(n);
@@ -3607,8 +3688,9 @@ export class QueryQuery extends QueryField {
     // query's are.
     const readTwice =
       this.readTwice || holdsTailQuery(this.fieldDef.pipeline, dialect);
-    let s = '';
+    const out = {afterBase: '', last: ''};
     for (const jq of this.joinQueries) {
+      let s = '';
       const joinDef = jq.join.structDef;
       if (!isJoinedSource(joinDef)) {
         throw new Error(
@@ -3637,6 +3719,51 @@ export class QueryQuery extends QueryField {
       const on = jq.keys
         .map((k, i) => `${jq.alias}.${quote(k)} = (${jq.rowKeys[i]})`)
         .join(' AND ');
+      if (jq.rows !== undefined) {
+        // `{ group_by: keys; nest: tail is <the pipeline> }`, built as a
+        // tail query is: the first stage's `extend:` and `where:` go on the
+        // outer query, whose source the keys extend.
+        const [first, ...later] = jq.rows.pipeline;
+        const last = jq.rows.pipeline[jq.rows.pipeline.length - 1];
+        if (!isQuerySegment(first) || !isQuerySegment(last)) {
+          throw new Error(
+            `Internal Error: a query on '${activeName(joinDef)}' which is not query stages`
+          );
+        }
+        const tailType: FieldDef = {
+          type: 'array',
+          join: 'many',
+          elementTypeDef: {type: 'record_element'},
+          name: jq.rows.tailName,
+          fields: last.outputStruct.fields,
+        };
+        const nested = this.tailQuerySegment(
+          {...first, extendSource: [...(first.extendSource ?? []), ...keys]},
+          later,
+          source,
+          keys,
+          jq.rows.tailName,
+          tailType
+        );
+        nested.activeJoins = [
+          ...(nested.activeJoins ?? []),
+          ...joinsOnPaths(jq.joinedKeys),
+        ];
+        nested.expandedFieldUsage = [
+          ...(nested.expandedFieldUsage ?? []),
+          ...jq.joinedKeys.map(path => ({path})),
+        ];
+        const rows = this.compileOverRows(
+          '~join_rows~',
+          nested,
+          source,
+          stageWriter,
+          readTwice
+        ).lastStageName;
+        s += ` LEFT JOIN ${rows} AS ${jq.alias}\n  ON ${on}\n`;
+        out[jq.afterBase ? 'afterBase' : 'last'] += s;
+        continue;
+      }
       if (jq.exists !== undefined) {
         // The keys whose rows pass the test, which is the query's own
         // `where:` and `having:`.
@@ -3670,6 +3797,7 @@ export class QueryQuery extends QueryField {
           readTwice
         ).lastStageName;
         s += ` LEFT JOIN ${passing} AS ${jq.alias}\n  ON ${on}\n`;
+        out[jq.afterBase ? 'afterBase' : 'last'] += s;
         continue;
       }
       const fields = [...jq.values.values()];
@@ -3737,8 +3865,9 @@ export class QueryQuery extends QueryField {
       ).lastStageName;
       s += ` LEFT JOIN ${keyed} AS ${jq.alias}\n  ON ${on}\n`;
       s += ` LEFT JOIN ${empty} AS ${jq.emptyAlias}\n  ON 1=1\n`;
+      out[jq.afterBase ? 'afterBase' : 'last'] += s;
     }
-    return s;
+    return out;
   }
 
   generateComplexSQL(stageWriter: StageWriter): string {
@@ -3912,7 +4041,7 @@ export class QueryQuery extends QueryField {
   private tailQuerySegment(
     stage: QuerySegment,
     laterStages: PipeSegment[],
-    rows: FinalizeSourceDef,
+    rows: SourceDef,
     keys: FieldDef[],
     tailName: string,
     tailType: FieldDef
@@ -4374,7 +4503,8 @@ class QueryQueryIndexStage extends QueryQuery {
       'where',
       'dimensionHaving'
     ).sql('where');
-    s += joins + this.joinQueryJoins(stageWriter);
+    const joinQueries = this.joinQueryJoins(stageWriter);
+    s += this.afterBase(joins, joinQueries.afterBase) + joinQueries.last;
 
     s += dialect.sqlGroupSetTable(fields.length) + '\n';
 

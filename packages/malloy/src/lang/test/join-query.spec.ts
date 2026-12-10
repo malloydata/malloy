@@ -109,6 +109,25 @@ describe('queries on a join_many', () => {
     });
   });
 
+  test('rows: any other query is an array of records', () => {
+    const m = withOrders`
+        dimension: top is orders -> {
+          group_by: ai
+          aggregate: c is count()
+          order_by: c desc
+          limit: 2
+        }
+      }
+    `;
+    expect(m).toTranslate();
+    expect(dimension(m, 'top')).toMatchObject({
+      type: 'array',
+      elementTypeDef: {type: 'record_element'},
+      fields: [{name: 'ai'}, {name: 'c'}],
+      e: {node: 'joinQuery', path: ['orders']},
+    });
+  });
+
   describe('exists', () => {
     test('is a boolean test of the join, with where: and having:', () => {
       const m = withOrders`
@@ -196,13 +215,33 @@ describe('queries on a join_many', () => {
       `).toLog(errorMessage(/a field of 'o2' on one side/));
     });
 
-    test('rows', () => {
+    test('a last stage of only aggregate:, which would be a record', () => {
       expect(withOrders`
-          dimension: n is orders -> { group_by: ai }
+          dimension: n is orders -> { group_by: ai } -> { aggregate: c is count() }
         }
-      `).toLog(
-        errorMessage(/must be one stage of `aggregate:` with one field/)
-      );
+      `).toLog(errorMessage(/gives one value from one stage of `aggregate:`/));
+    });
+
+    test('all() in a query which gives one value', () => {
+      expect(withOrders`
+          dimension: n is orders -> { aggregate: c is all(count()) }
+        }
+      `).toLog(errorMessage(/have nothing to ungroup in a query on 'orders'/));
+    });
+
+    test('rows on a dialect without nesting', () => {
+      expect(
+        makeModelFunc({
+          prefix: `
+          ##! experimental { array_queries dialect.sqlserver }
+          source: users is _mssql_.table('aTable') extend {
+            join_many: orders is _mssql_.table('aTable') on orders.astr = astr
+        `,
+        })`
+            dimension: n is orders -> { group_by: ai }
+          }
+        `
+      ).toLog(errorMessage(/cannot return the rows of a query on 'orders'/));
     });
   });
 
