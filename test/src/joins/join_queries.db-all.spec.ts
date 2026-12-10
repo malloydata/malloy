@@ -1,0 +1,229 @@
+/*
+ * Copyright Contributors to the Malloy project
+ * SPDX-License-Identifier: MIT
+ */
+
+import {testDatabase} from '../test_database';
+import '@malloydata/malloy/test/matchers';
+import {runQuery, wrapTestModel} from '@malloydata/malloy/test';
+import '../util/db-jest-matchers';
+
+afterAll(() => testDatabase.shutdown());
+
+/*
+ * `join -> { aggregate: ... }` on a join_many: a query on the rows the join
+ * matches for one row, whose value is a value of that row. It runs as a
+ * query on the joined source grouped by the join's keys, joined back to the
+ * row on them, so the row is never fanned out to the join.
+ */
+const model = `
+  ##! experimental.array_queries
+  source: carriers is db.table('malloytest.carriers') extend {
+    primary_key: code
+  }
+
+  source: flights is db.table('malloytest.flights') extend {
+    measure: flight_count is count()
+    join_one: aa is carriers extend { where: code = 'AA' }
+      on carrier = aa.code
+  }
+
+  source: carriers_with_flights is carriers extend {
+    join_many: flights on flights.carrier = code
+    dimension:
+      n_flights is flights -> { aggregate: flight_count }
+      n_long is flights -> {
+        aggregate: n is flight_count { where: distance > 2000 }
+      }
+      farthest is flights -> { aggregate: n is max(distance) }
+      plus_one is flights -> { aggregate: n is count() + 1 }
+      long_aa is flights -> {
+        where: aa.code is not null
+        aggregate: n is count()
+      }
+      n_extended is flights -> {
+        extend: { dimension: d2 is distance * 2 }
+        aggregate: n is d2.max()
+      }
+    view: by_n_flights is {
+      group_by: n_flights
+      aggregate: carrier_count is count()
+      order_by: n_flights desc
+      limit: 1
+    }
+  }
+
+  source: flights_with_carrier is flights extend {
+    join_one: carrier_info is carriers_with_flights on carrier = carrier_info.code
+  }
+`;
+const testModel = wrapTestModel(testDatabase, model);
+
+it('matches the same aggregate across the join', async () => {
+  await expect(`
+    run: carriers_with_flights -> {
+      group_by: code, n_flights, n_long, farthest, n_extended
+      aggregate:
+        fc is flights.count()
+        fl is flights.count() { where: flights.distance > 2000 }
+        fd is flights.distance.max()
+    } -> {
+      aggregate:
+        carrier_count is count()
+        wrong is count() {
+          where: n_flights != fc or n_long != fl
+            or (farthest ?? -1) != (fd ?? -1)
+            or (n_extended ?? -1) != 2 * (fd ?? -0.5)
+        }
+    }
+  `).toMatchResult(testModel, {carrier_count: 21, wrong: 0});
+});
+
+it('a row which matches nothing gets the query over no rows', async () => {
+  await expect(`
+    run: carriers_with_flights -> {
+      where: code = 'AQ'
+      select: code, n_flights, n_long, plus_one, farthest
+    }
+  `).toMatchResult(testModel, {
+    code: 'AQ',
+    n_flights: 0,
+    n_long: 0,
+    plus_one: 1,
+    farthest: null,
+  });
+});
+
+it('the row is not fanned out to the join', async () => {
+  await expect(`
+    run: carriers_with_flights -> {
+      aggregate: total is n_flights.sum(), carrier_count is count()
+    }
+  `).toMatchResult(testModel, {total: 344827, carrier_count: 21});
+});
+
+it('in a where:', async () => {
+  await expect(`
+    run: carriers_with_flights -> {
+      where: n_flights > 50000
+      aggregate: carrier_count is count()
+    }
+  `).toMatchResult(testModel, {carrier_count: 1});
+});
+
+it("each value's where: filters only its own rows", async () => {
+  // long_aa's where: needs a match in a filtered join; n_flights, in the
+  // same query, still counts every flight.
+  await expect(`
+    run: carriers_with_flights -> {
+      where: code = 'AA' or code = 'DL'
+      group_by: code, n_flights, long_aa
+      order_by: code
+    }
+  `).toMatchResult(
+    testModel,
+    {code: 'AA', n_flights: 34577, long_aa: 34577},
+    {code: 'DL', n_flights: 32130, long_aa: 0}
+  );
+});
+
+it('values on one join share one query of it', async () => {
+  const {sql} = await runQuery(
+    testModel.model,
+    `run: carriers_with_flights -> {
+      group_by: code, n_flights, n_long, farthest
+    }`
+  );
+  expect(sql.match(/malloytest\.flights/g)?.length).toBe(2);
+});
+
+it('written in a query', async () => {
+  await expect(`
+    run: carriers_with_flights -> {
+      where: code = 'AA'
+      group_by: n is flights -> { aggregate: n is count() { where: origin = 'JFK' } }
+      aggregate: fc is flights.count() { where: flights.origin = 'JFK' }
+    }
+  `).toMatchResult(testModel, {n: 943, fc: 943});
+});
+
+it('in a view of the source', async () => {
+  await expect(`
+    run: carriers_with_flights -> by_n_flights
+  `).toMatchResult(testModel, {n_flights: 88751, carrier_count: 1});
+});
+
+it('in a source which extends the one with the join', async () => {
+  await expect(`
+    source: more is carriers_with_flights extend {
+      dimension: nearest is flights -> { aggregate: n is min(distance) }
+    }
+    run: more -> {
+      where: code = 'AA'
+      group_by: nearest, n_flights
+    }
+  `).toMatchResult(testModel, {nearest: 75, n_flights: 34577});
+});
+
+it('read through a join_one', async () => {
+  await expect(`
+    run: flights_with_carrier -> {
+      where: carrier = 'AA'
+      group_by: carrier_info.n_flights
+      aggregate: flight_count
+    }
+  `).toMatchResult(testModel, {n_flights: 34577, flight_count: 34577});
+});
+
+it('on a join reached through a join_one', async () => {
+  await expect(`
+    run: flights_with_carrier -> {
+      where: carrier = 'AA'
+      group_by: n is carrier_info.flights -> { aggregate: n is count() }
+      aggregate: flight_count
+    }
+  `).toMatchResult(testModel, {n: 34577, flight_count: 34577});
+});
+
+it('a key of two columns, and a row whose key is null', async () => {
+  await expect(`
+    source: routes is flights -> {
+      group_by: carrier
+      group_by: origin is pick origin when carrier = 'AA' else null
+      aggregate: flight_count
+    } extend {
+      join_many: same is flights on same.carrier = carrier and same.origin = origin
+      dimension: n is same -> { aggregate: n is count() }
+    }
+    run: routes -> {
+      aggregate:
+        row_count is count()
+        wrong is count() { where: n != flight_count and origin is not null }
+        null_origin_rows is count() { where: origin is null }
+        null_origin_zero is count() { where: origin is null and n = 0 }
+    }
+  `).toMatchResult(testModel, {
+    row_count: 103,
+    wrong: 0,
+    null_origin_rows: 14,
+    null_origin_zero: 14,
+  });
+});
+
+it('in a nest, as a dimension of the source', async () => {
+  await expect(`
+    run: carriers_with_flights -> {
+      where: code = 'AA'
+      group_by: code
+      nest: by_n is { group_by: n_flights }
+    }
+  `).toMatchResult(testModel, {code: 'AA', by_n: [{n_flights: 34577}]});
+});
+
+it('in a source which narrows its fields', async () => {
+  await expect(`
+    ##! experimental.access_modifiers
+    source: narrow is carriers_with_flights include { code, n_flights }
+    run: narrow -> { where: code = 'AA'; group_by: n_flights }
+  `).toMatchResult(testModel, {n_flights: 34577});
+});

@@ -5,18 +5,26 @@
 
 import type {
   ArrayQueryExpr,
+  Expr,
   FieldDef,
   FieldUsage,
+  JoinFieldDef,
+  JoinQueryExpr,
   NestSourceDef,
   PipeSegment,
+  QueryFieldDef,
   SourceDef,
 } from '../../../model/malloy_types';
 import {
   TD,
+  exprHasE,
+  exprHasKids,
+  isSourceDef,
   arrayQueryOnlyAggregates,
   arrayQueryReturnsValue,
   activeName,
   arrayValueNotOneAggregate,
+  expressionIsAggregate,
   fieldUsageFrom,
   isQuerySegment,
   mapFieldUsage,
@@ -27,8 +35,10 @@ import {
   getExpandedSegment,
   mergeRefSummaries,
 } from '../../composite-source-utils';
+import {exprWalk} from '../../../model/utils';
 import {ErrorFactory} from '../error-factory';
 import {StaticSourceSpace} from '../field-space/static-space';
+import {JoinSpaceField} from '../field-space/join-space-field';
 import {StructSpaceFieldBase} from '../field-space/struct-space-field-base';
 import type {ExprValue} from '../types/expr-value';
 import {computedExprValue} from '../types/expr-value';
@@ -60,14 +70,6 @@ export class ExprArrayQuery extends ExpressionDef {
   }
 
   protected computeExpression(fs: FieldSpace): ExprValue {
-    const dialect = fs.dialectObj();
-    const support = dialect?.arrayQueries;
-    if (dialect !== undefined && support === undefined) {
-      return this.loggedErrorExpr(
-        'array-query-not-supported',
-        `The ${dialect.name} dialect cannot query an array with ->`
-      );
-    }
     const lookup = this.array.fieldReference.getField(fs);
     if (lookup.found === undefined) {
       // Reports that the name is not defined, once.
@@ -76,16 +78,35 @@ export class ExprArrayQuery extends ExpressionDef {
     if (lookup.isOutputField) {
       return this.loggedErrorExpr(
         'array-query-not-array',
-        `'${this.array.refString}' is an output field of this query; only an array of the source can be queried with ->`
+        `'${this.array.refString}' is an output field of this query; only an array or a join_many of the source can be queried with ->`
       );
     }
     const entry = lookup.found;
     const arrayDef =
       entry instanceof StructSpaceFieldBase ? entry.fieldDef() : undefined;
+    if (arrayDef !== undefined && isSourceDef(arrayDef)) {
+      // A join of the source being defined has its `on:` only from here.
+      const join =
+        entry instanceof JoinSpaceField ? entry.fieldDefWithOn() : arrayDef;
+      return isSourceDef(join)
+        ? this.joinQuery(fs, join)
+        : this.loggedErrorExpr(
+            'join-query-not-supported',
+            `'${this.array.refString}' cannot be queried with ->`
+          );
+    }
+    const dialect = fs.dialectObj();
+    const support = dialect?.arrayQueries;
+    if (dialect !== undefined && support === undefined) {
+      return this.loggedErrorExpr(
+        'array-query-not-supported',
+        `The ${dialect.name} dialect cannot query an array with ->`
+      );
+    }
     if (arrayDef?.type !== 'array') {
       return this.loggedErrorExpr(
         'array-query-not-array',
-        `'${this.array.refString}' is not an array; only an array can be queried with ->`
+        `'${this.array.refString}' is not an array or a join_many; only an array or a join_many can be queried with ->`
       );
     }
     const arrayValue = this.array.getExpression(fs);
@@ -98,7 +119,12 @@ export class ExprArrayQuery extends ExpressionDef {
       dialect: fs.dialectName(),
     };
     const {pipeline: written, outputStruct} = this.view.pipelineComp(
-      new ArrayElementSpace(elements, fs, this.array.refString)
+      new ArrayElementSpace(
+        elements,
+        fs,
+        this.array.refString,
+        'the fields of its elements'
+      )
     );
     // Each stage's usage is expanded, as a query's are, so that the query
     // on the elements knows which joins of its own (an array inside the
@@ -187,6 +213,109 @@ export class ExprArrayQuery extends ExpressionDef {
       from,
     });
   }
+
+  /**
+   * `orders -> { ... }` on a `join_many`: the view runs with the joined
+   * source as its source, and its result is a value of the row, as for an
+   * array. The row's query reads only the row's side of the join's keys, so
+   * the join is never activated and the row is never fanned out to it; the
+   * query compiler runs the view grouped by the join's keys and joins its
+   * rows back on them (`JoinQueryExpr`).
+   */
+  private joinQuery(fs: FieldSpace, join: JoinFieldDef & SourceDef): ExprValue {
+    const name = this.array.refString;
+    if (join.join !== 'many') {
+      return this.loggedErrorExpr(
+        'join-query-not-many',
+        `'${name}' is a join_${join.join}; only a join_many can be queried with ->`
+      );
+    }
+    if (join.type === 'composite') {
+      return this.loggedErrorExpr(
+        'join-query-not-supported',
+        `'${name}' joins a composite source, which cannot be queried with -> yet`
+      );
+    }
+    const keys = joinKeys(join.onExpression, activeName(join));
+    if (typeof keys === 'string') {
+      return this.loggedErrorExpr(
+        'join-query-key',
+        `'${name}' cannot be queried with ->: ${keys}`
+      );
+    }
+    const {
+      join: _join,
+      matrixOperation: _matrixOperation,
+      onExpression: _onExpression,
+      accessModifier: _accessModifier,
+      ...source
+    } = join;
+    const {pipeline: written, outputStruct} = this.view.pipelineComp(
+      new ArrayElementSpace(source, fs, name, `the fields of '${name}'`)
+    );
+    const pipeline = expandedPipeline(
+      source,
+      written.map(s => namedMeasures(s, source))
+    );
+    // The row's side of each key, in the terms of the row the arrow is
+    // written in: the join's `on:` names fields from the source which
+    // declares the join.
+    const joinPath = this.array.fieldReference.path;
+    const rowKeys = keys.map(k => prefixPaths(k.row, joinPath.slice(0, -1)));
+    const value: JoinQueryExpr = {
+      node: 'joinQuery',
+      kids: {rowKeys},
+      path: joinPath,
+      joinedKeys: keys.map(k => k.joined),
+      pipeline,
+    };
+    // The row's query reads the row's side of the keys and nothing of the
+    // join. The query on the join is finished IR, whose givens are those of
+    // a query.
+    const reads = mkRefSummary({
+      fieldUsage: rowKeys.flatMap(k =>
+        [...exprWalk(k)].flatMap(e =>
+          e.node === 'field' ? [{path: e.path, ...(e.at && {at: e.at})}] : []
+        )
+      ),
+      givenUsage: computeQueryGivenUsage(pipeline),
+    });
+    // A value of the row, reading the row's side of the keys.
+    const rowValue = (dataType: ExprValue): ExprValue => ({
+      ...dataType,
+      value,
+      expressionType: 'scalar',
+      evalSpace: 'input',
+      refSummary: reads,
+    });
+
+    const [result] = outputStruct.fields;
+    const [segment] = pipeline;
+    if (arrayQueryReturnsValue(pipeline) && result !== undefined) {
+      if (!TD.isAtomic(result)) {
+        return this.loggedErrorExpr(
+          'array-query-not-scalar',
+          `Internal error in the translator: the aggregate \`${result.name}\` of a query on a join is a ${result.type}, not a value`
+        );
+      }
+      if (
+        isQuerySegment(segment) &&
+        (segment.expandedUngroupings ?? []).length > 0
+      ) {
+        return this.loggedErrorExpr(
+          'join-query-not-supported',
+          `all() and exclude() in a query on '${name}' are not supported yet`
+        );
+      }
+      return rowValue(
+        computedExprValue({value, dataType: TD.atomicDef(result), from: []})
+      );
+    }
+    return this.loggedErrorExpr(
+      'join-query-not-supported',
+      `A query on '${name}' must be one stage of \`aggregate:\` with one field, for now`
+    );
+  }
 }
 
 /**
@@ -196,9 +325,10 @@ export class ExprArrayQuery extends ExpressionDef {
  */
 class ArrayElementSpace extends StaticSourceSpace {
   constructor(
-    elements: NestSourceDef,
+    elements: SourceDef,
     private readonly row: FieldSpace,
-    private readonly arrayName: string
+    private readonly arrayName: string,
+    private readonly sees: string
   ) {
     super(elements, 'public');
   }
@@ -218,7 +348,7 @@ class ArrayElementSpace extends StaticSourceSpace {
         : 'a field of the row';
     return {
       error: {
-        message: `'${head.refString}' is ${what}; the query after '${this.arrayName} ->' sees only the fields of its elements`,
+        message: `'${head.refString}' is ${what}; the query after '${this.arrayName} ->' sees only ${this.sees}`,
         code: 'field-not-found',
         at: head,
       },
@@ -229,7 +359,7 @@ class ArrayElementSpace extends StaticSourceSpace {
 
 /** The pipeline with each stage's usage expanded against its input. */
 function expandedPipeline(
-  elements: NestSourceDef,
+  elements: SourceDef,
   pipeline: PipeSegment[]
 ): PipeSegment[] {
   const expanded: PipeSegment[] = [];
@@ -276,4 +406,104 @@ function readsThroughArray(
       u.path.length > arrayPath.length &&
       isElementField(u.path[arrayPath.length])
   );
+}
+
+/**
+ * The keys of a join whose `on:` is equalities joined by `and`, each with a
+ * field of the joined source, `joinName`, on one side (`joined`, its path in
+ * the joined source) and an expression which reads nothing of it on the
+ * other (`row`). Otherwise why there are none.
+ */
+function joinKeys(
+  on: Expr | undefined,
+  joinName: string
+): {joined: string[]; row: Expr}[] | string {
+  if (on === undefined) {
+    return 'it has no on: to take its key from';
+  }
+  const unparen = (e: Expr): Expr => (e.node === '()' ? unparen(e.e) : e);
+  const conditions: Expr[] = [];
+  const split = (e: Expr) => {
+    const c = unparen(e);
+    if (c.node === 'and') {
+      split(c.kids.left);
+      split(c.kids.right);
+    } else {
+      conditions.push(c);
+    }
+  };
+  split(on);
+  const readsJoin = (e: Expr) =>
+    [...exprWalk(e)].some(n => n.node === 'field' && n.path[0] === joinName);
+  const keys: {joined: string[]; row: Expr}[] = [];
+  for (const c of conditions) {
+    if (c.node !== '=') {
+      return 'its on: must be equalities joined by and';
+    }
+    const sides = [unparen(c.kids.left), unparen(c.kids.right)];
+    const j = sides.findIndex(
+      s => s.node === 'field' && s.path[0] === joinName && s.path.length > 1
+    );
+    const joined = sides[j];
+    const row = sides[1 - j];
+    if (j < 0 || joined.node !== 'field' || readsJoin(row)) {
+      return `each equality in its on: must have a field of '${joinName}' on one side, and nothing of '${joinName}' on the other`;
+    }
+    keys.push({joined: joined.path.slice(1), row});
+  }
+  return keys;
+}
+
+/** `e`, with `prefix` in front of the path of each field it names. */
+function prefixPaths(e: Expr, prefix: string[]): Expr {
+  if (prefix.length === 0) return e;
+  if (e.node === 'field') return {...e, path: [...prefix, ...e.path]};
+  if (exprHasKids(e)) {
+    const kids: Record<string, Expr | Expr[]> = {};
+    for (const [k, kid] of Object.entries(e.kids)) {
+      kids[k] = Array.isArray(kid)
+        ? kid.map(x => prefixPaths(x, prefix))
+        : prefixPaths(kid, prefix);
+    }
+    return {...e, kids} as Expr;
+  }
+  if (exprHasE(e)) return {...e, e: prefixPaths(e.e, prefix)} as Expr;
+  return e;
+}
+
+/**
+ * `segment`, with a measure of `source` named alone in `aggregate:`
+ * (`aggregate: order_count`) written as a field computed from it
+ * (`order_count is order_count`), which says that it is an aggregate.
+ */
+function namedMeasures(segment: PipeSegment, source: SourceDef): PipeSegment {
+  if (!isQuerySegment(segment) || segment.type !== 'reduce') return segment;
+  const queryFields = segment.queryFields.map((f): QueryFieldDef => {
+    if (f.type !== 'fieldref') return f;
+    const def = fieldAt(source, f.path);
+    if (
+      def === undefined ||
+      !TD.isAtomic(def) ||
+      !expressionIsAggregate(def.expressionType)
+    ) {
+      return f;
+    }
+    const name = f.path[f.path.length - 1];
+    return {
+      ...TD.atomicDef(def),
+      name,
+      expressionType: def.expressionType,
+      e: {node: 'field', path: f.path, ...(f.at && {at: f.at})},
+      ...(f.at && {location: f.at}),
+    } as QueryFieldDef;
+  });
+  return {...segment, queryFields};
+}
+
+/** The field at `path` in `source`, through its joins. */
+function fieldAt(source: SourceDef, path: string[]): FieldDef | undefined {
+  const [head, ...rest] = path;
+  const f = source.fields.find(x => activeName(x) === head);
+  if (f === undefined || rest.length === 0) return f;
+  return isSourceDef(f) ? fieldAt(f, rest) : undefined;
 }

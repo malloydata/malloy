@@ -14,6 +14,7 @@ import {
 } from './malloy_types';
 import type {
   ArrayQueryExpr,
+  JoinQueryExpr,
   Expr,
   FilterMatchExpr,
   FunctionCallNode,
@@ -175,6 +176,8 @@ function compileExpr<T extends Expr>(
         ).join('');
       case 'arrayQuery':
         return generateArrayQueryFragment(resultSet, context, expr);
+      case 'joinQuery':
+        return generateJoinQueryFragment(resultSet, context, expr);
       case 'aggregate': {
         let agg = '';
         if (expr.function === 'sum') {
@@ -1249,6 +1252,27 @@ function generateArrayQueryFragment(
     expr.pipeline,
     array.node === 'field' ? array.at : undefined
   );
+}
+
+// `join -> { ... }` on a join_many, which the query compiler writes: a
+// query on the joined source grouped by the join's keys, joined back to the
+// row on them.
+function generateJoinQueryFragment(
+  resultSet: FieldInstanceResult,
+  context: QueryStruct,
+  expr: JoinQueryExpr
+): string {
+  const join = context.getFieldByName(expr.path);
+  const compile = resultSet.root().compileJoinQuery;
+  const rowKeys = expr.kids.rowKeys.map(k => k.sql);
+  if (
+    !(join instanceof QueryFieldStruct) ||
+    compile === undefined ||
+    rowKeys.some(k => k === undefined)
+  ) {
+    throw new Error('Internal Error: a query on a join needs a named join');
+  }
+  return compile(join.queryStruct, rowKeys as string[], expr);
 }
 
 function generateDistinctKeySQL(

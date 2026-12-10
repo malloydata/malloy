@@ -7,6 +7,7 @@ import type {QueryInfo} from '../dialect';
 import type {QueryStruct} from './query_node';
 import type {
   DocumentLocation,
+  JoinQueryExpr,
   Expr,
   OrderBy,
   PipeSegment,
@@ -597,6 +598,17 @@ export class FieldInstanceResultRoot extends FieldInstanceResult {
     arraySQL: string,
     pipeline: PipeSegment[],
     at: DocumentLocation | undefined
+  ) => string;
+
+  /**
+   * SQL for `join -> { ... }` (a `joinQuery` node) in this query, with the
+   * join and the SQL of the row's side of its keys: the query compiler
+   * fills it in, as for `compileArrayQuery`.
+   */
+  compileJoinQuery?: (
+    join: QueryStruct,
+    rowKeys: string[],
+    expr: JoinQueryExpr
   ) => string;
 
   constructor(turtleDef: TurtleDef) {
