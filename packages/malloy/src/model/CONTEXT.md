@@ -500,17 +500,19 @@ Rules that hold across files:
   rows both times, so a `limit:` breaks ties on its dimensions after its
   `order_by:` (`tieBreakFields`), and only there, since every column it adds is
   read and sorted:
-  - a nest's `limit:` where the nest holds a tail query (`generateSQLHavingLimit`);
+  - a `limit:`, the query's own or a nest's, of a result that holds a tail query
+    (`generateSQLHavingLimit`);
   - every `limit:` of a query computed twice, its own and its nests': a stage with
     a later stage that holds a tail query, or a source or join of a query that
     holds one or is itself computed twice (`readTwice`, `holdsTailQuery`,
-    `limitsBreakTies`).
+    `computedTwice`).
 
   Not covered: the SQL a persisted source's build ID is computed from
   (`isolatedQueryCompiler`), which the build compiles as a top-level query, and a
   Malloy query in a SQL source's `%{ }`, which shares that compiler; a nested
   `select:` with `limit:` in a query computed twice, which slices its array in its
-  `order_by:` alone; and a source that differs between reads for another reason
+  `order_by:` alone; dimensions an ORDER BY can't sort (records, arrays, JSON);
+  and a source that differs between reads for another reason
   (a random function, `sample:`, SQL). Nothing reports these.
 - Some nests can run in place but not as a tail query: `nestStrategy` refuses, on
   these dialects, a `select:` first stage with a stage after it, an `index:` stage

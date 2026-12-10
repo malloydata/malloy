@@ -1155,11 +1155,11 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
-// A nest's limit: in a query another query reads breaks ties too: here a
+// A nest's limit: in a query a tail query reads twice breaks ties too: the
 // tail query reads the source twice, and both reads have to keep the same
 // rows of the nest for a row's total and its nest's to agree.
 test.when(testDatabase.dialect.supportsNesting)(
-  "a nest's limit in a query another query reads breaks ties",
+  "a nest's limit in a query a tail query reads twice breaks ties",
   async () => {
     const testModel = wrapTestModel(
       testDatabase,
@@ -1195,8 +1195,8 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
-// A nest of only aggregates is a record. Postgres's record of a group set
-// with no rows took two arguments per aggregate, and allows 100.
+// A nest of only aggregates is a record, with more aggregates than a SQL
+// function takes arguments.
 test.when(testDatabase.dialect.supportsNesting)(
   'a nest of 51 aggregates',
   async () => {

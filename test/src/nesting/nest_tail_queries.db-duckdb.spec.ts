@@ -738,6 +738,31 @@ test('a limited select: between stages adds no order of its own', async () => {
     );
     expect(sql).toMatch(/ORDER BY "big" desc/i);
     expect(sql).not.toMatch(/"big" desc[^)]*"destination"/i);
+
+    // Read twice by a tail query, the same select: breaks ties.
+    const read = await runQuery(
+      testModel.model,
+      `
+      query: q is flights -> {
+        group_by: carrier
+        nest: n is {
+          group_by: destination
+          aggregate: c is count()
+        } -> {
+          select: big is c > 10, destination
+          order_by: big desc
+          limit: 2
+        } -> {
+          aggregate: k is count()
+        }
+      }
+      run: q -> {
+        group_by: carrier
+        nest: t is { group_by: carrier } -> { select: carrier }
+      }
+    `
+    );
+    expect(read.sql).toMatch(/"big" desc[^)]*"destination" asc/i);
   } finally {
     dialect.supportsPipelinesInViews = saved;
   }

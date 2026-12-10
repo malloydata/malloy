@@ -438,7 +438,7 @@ export class QueryQuery extends QueryField {
    * a query this one is a source or join of. Its `limit:`s, its own and its
    * nests', then break ties, so both reads keep the same rows.
    */
-  private limitsBreakTies(): boolean {
+  private computedTwice(): boolean {
     return (
       this.readTwice ||
       holdsTailQuery(this.fieldDef.pipeline.slice(1), this.parent.dialect)
@@ -1152,18 +1152,16 @@ export class QueryQuery extends QueryField {
           return tableName;
         }
 
-        // Not in the manifest: run its SQL, which this query reads, twice
-        // where this stage is computed twice or runs a tail query.
+        // Not in the manifest: compile it inline. Its rows are computed
+        // twice where this stage's are, or where this stage holds a tail
+        // query.
         const ret = this.compileQueryToStages(
           qs.structDef.query,
           qs.prepareResultOptions,
           stageWriter,
           qs.parent !== undefined,
-          this.limitsBreakTies() ||
-            holdsTailQuery(
-              this.fieldDef.pipeline.slice(0, 1),
-              this.parent.dialect
-            )
+          this.readTwice ||
+            holdsTailQuery(this.fieldDef.pipeline, this.parent.dialect)
         );
         return ret.lastStageName;
       }
@@ -1738,7 +1736,7 @@ export class QueryQuery extends QueryField {
       arrayJoins = this.collectArrayJoins(rootJoin);
     }
 
-    const breakTies = queryDef.limit !== undefined && this.limitsBreakTies();
+    const breakTies = queryDef.limit !== undefined && this.computedTwice();
     if (
       this.firstSegment.type === 'project' &&
       !queryDef.orderBy &&
@@ -2302,20 +2300,19 @@ export class QueryQuery extends QueryField {
 
           // A limit's dimensions break ties after its order_by: where its
           // rows are computed twice, so both computations keep the same
-          // rows: where this result holds a tail query, which reads the
-          // stream once for its first stage's rows and once for their
-          // parents, and where this stage's rows are computed twice
-          // (limitsBreakTies). Rows are unique on their dimensions within the
-          // partition.
-          const readTwice =
-            this.limitsBreakTies() ||
+          // rows. That is where this stage's rows are computed twice, and
+          // where this result holds a tail query, which reads the stream
+          // once for its first stage's rows and once for their parents.
+          // Rows are unique on their dimensions within the partition.
+          const breaksTies =
+            this.computedTwice() ||
             result.selectStructs(
               [],
               r =>
                 r !== result &&
                 runsAsTailQuery(r.turtleDef, this.parent.dialect)
             ).length > 0;
-          const tieBreak = readTwice ? tieBreakFields(result) : [];
+          const tieBreak = breaksTies ? tieBreakFields(result) : [];
           for (const name of tieBreak) {
             if (!ordered.has(name)) {
               obSQL.push(
@@ -3463,7 +3460,7 @@ export class QueryQuery extends QueryField {
       true,
       this.structRefToQueryStruct
     );
-    query.readTwice = this.limitsBreakTies();
+    query.readTwice = this.computedTwice();
     return query.generateSQLFromPipeline(stageWriter);
   }
 
@@ -3509,7 +3506,7 @@ export class QueryQuery extends QueryField {
       });
       // Where this stage's rows are computed twice, its other fields break
       // ties, so both computations keep the same rows.
-      if (this.limitsBreakTies()) {
+      if (this.computedTwice()) {
         const keyNames = new Set(keys.map(k => k.name));
         for (const f of fields) {
           if (
