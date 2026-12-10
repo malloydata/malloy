@@ -33,19 +33,6 @@ export const SQLSERVER_MALLOY_STANDARD_OVERLOADS: OverrideMap = {
     to_precision: {sql: 'ROUND(${value}, ${precision})'},
   },
   atan2: {function: 'ATN2'},
-  // AVG answers in its operand's type, as sqlAvg says
-  avg_moving: {
-    preceding: {
-      sql: 'AVG(CAST(${value} AS FLOAT(53)))',
-      needsWindowOrderBy: true,
-      between: {preceding: 'preceding', following: 0},
-    },
-    following: {
-      sql: 'AVG(CAST(${value} AS FLOAT(53)))',
-      needsWindowOrderBy: true,
-      between: {preceding: 'preceding', following: 'following'},
-    },
-  },
   trim: {characters: {sql: 'TRIM(${trim_characters} FROM ${value})'}},
   starts_with: {
     sql: `LEFT(\${value}, ${len('${prefix}')}) = \${prefix}`,

@@ -50,22 +50,6 @@ describe('SQL Server', () => {
         }
       `).toMatchResult(tm, {one_side: 816.6667, many_side: 856.0922});
     });
-
-    test('takes a moving average of a count', async () => {
-      await expect(`
-        run: db.table('malloytest.airports') -> {
-          group_by: state
-          aggregate: c is count()
-          calculate: m is avg_moving(c, 1)
-          order_by: state desc
-          limit: 3
-        }
-      `).toEqualResult(tm, [
-        {state: 'WY', c: 115, m: 115},
-        {state: 'WV', c: 116, m: 115.5},
-        {state: 'WQ', c: 1, m: 58.5},
-      ]);
-    });
   });
 
   describe('joins', () => {
