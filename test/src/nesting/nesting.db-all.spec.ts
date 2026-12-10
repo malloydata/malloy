@@ -1103,85 +1103,54 @@ test.when(
   ]);
 });
 
-// A query another query reads keeps the same rows under its limit: its
-// dimensions break ties after its order_by:. Ava and Madison both have 3;
-// Ava sorts first.
-test('a limit on a query another query reads breaks ties', async () => {
-  const testModel = wrapTestModel(
-    testDatabase,
-    `
-      query: fewest is db.table('malloytest.state_facts') -> {
-        group_by: popular_name
-        aggregate: c is count()
-        order_by: c
-        limit: 1
-      }
-      query: fewest_nested is db.table('malloytest.state_facts') -> {
-        group_by: popular_name
-        aggregate: c is count()
-        nest: states is { group_by: state }
-        order_by: c
-        limit: 1
-      }
-    `
-  );
-  await expect('run: fewest -> { select: popular_name }').toEqualResult(
-    testModel,
-    [{popular_name: 'Ava'}]
-  );
-  // A query with a nest applies its limit: before its last ORDER BY.
-  await expect('run: fewest_nested -> { select: popular_name }').toEqualResult(
-    testModel,
-    [{popular_name: 'Ava'}]
-  );
-  await expect(`
-    run: db.table('malloytest.state_facts') -> {
-      group_by: popular_name
-      aggregate: c is count()
-      order_by: c
-      limit: 1
-    } -> {
-      select: popular_name
-    }
-  `).toEqualResult(testModel, [{popular_name: 'Ava'}]);
-});
-
 // The 500 routes with the fewest flights cut through a tie. A nest's tail
-// query reads its source twice; both reads have to keep the same routes for
-// a row's count and its nest's total to agree.
+// query reads its source twice, and that reaches back through whatever
+// feeds it: a source query, an earlier stage, a joined query. Both reads
+// have to keep the same routes for a row's count and its nest's total to
+// agree.
 test.when(testDatabase.dialect.supportsNesting)(
   'a nest over a query whose limit cuts a tie agrees with its row',
   async () => {
+    const quiet = `
+      db.table('malloytest.flights') -> {
+        group_by: origin, destination
+        aggregate: flights is count()
+        order_by: flights
+        limit: 500
+      }
+    `;
     const testModel = wrapTestModel(
       testDatabase,
       `
-        query: quiet is db.table('malloytest.flights') -> {
-          group_by: origin, destination
-          aggregate: flights is count()
-          order_by: flights
-          limit: 500
+        query: quiet is ${quiet}
+        source: flights_with_quiet is db.table('malloytest.flights') extend {
+          join_one: q is quiet
+            on q.origin = origin and q.destination = destination
+          where: q.flights is not null
         }
       `
     );
-    const {data} = await runQuery(
-      testModel.model,
-      `
-        run: quiet -> {
-          group_by: origin
-          aggregate: routes is count()
-          nest: n is {
-            group_by: destination
-            aggregate: c is count()
-          } -> {
-            aggregate: total is c.sum()
-          }
-          order_by: routes desc, origin
-          limit: 6
-        }
-      `
-    );
-    for (const row of data) {
-      expect(row['n']).toEqual({total: row['routes']});
+    const byOrigin = `
+      group_by: origin
+      aggregate: routes is count()
+      nest: n is {
+        group_by: destination
+        aggregate: c is count()
+      } -> {
+        aggregate: total is c.sum()
+      }
+      order_by: routes desc, origin
+      limit: 6
+    `;
+    for (const query of [
+      `run: quiet -> { ${byOrigin} }`,
+      `run: ${quiet} -> { ${byOrigin} }`,
+      `run: flights_with_quiet -> { ${byOrigin} }`,
+    ]) {
+      const {data} = await runQuery(testModel.model, query);
+      for (const row of data) {
+        expect(row['n']).toEqual({total: row['routes']});
+      }
     }
   }
 );

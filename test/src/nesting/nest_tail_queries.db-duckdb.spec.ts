@@ -711,13 +711,9 @@ describe('a tail query gives what in place gives', () => {
   });
 });
 
-// A nest's limit: which holds a tail query breaks ties on the nest's
-// dimensions, since the stream is read twice and both reads have to keep the
-// same rows. A tie that two reads break differently can't be forced on a
-// local engine, so this checks the SQL.
-// A limited select: between stages feeds the next stage, so its other
-// fields break ties after its order_by:.
-test('a limited select: between stages breaks ties', async () => {
+// Run in a tail query, a limited select: between stages breaks ties on its
+// other fields only where its rows are computed twice: here they aren't.
+test('a limited select: between stages adds no order of its own', async () => {
   const dialect = testDatabase.dialect;
   const saved = dialect.supportsPipelinesInViews;
   dialect.supportsPipelinesInViews = false;
@@ -740,30 +736,87 @@ test('a limited select: between stages breaks ties', async () => {
       }
     `
     );
-    expect(sql).toMatch(/ORDER BY "big" desc[^,]*,"destination" asc/i);
+    expect(sql).toMatch(/ORDER BY "big" desc/i);
+    expect(sql).not.toMatch(/"big" desc[^)]*"destination"/i);
   } finally {
     dialect.supportsPipelinesInViews = saved;
   }
 });
 
-// A select: with no order_by: breaks ties only on fields the dialect can
-// sort (BigQuery can't sort JSON), not on the default order's first field.
-test('a limited select: another query reads orders only by sortable fields', async () => {
-  const {sql} = await runQuery(
-    testModel.model,
-    `
-    run: db.sql("""
-      select '{}'::JSON as j, state from malloytest.state_facts
-    """) -> {
-      select: j, state
-      limit: 2
-    } -> {
-      select: state
+// A query's limit: breaks ties only where a query that reads it runs a tail
+// query, which computes it twice. A tie that two reads break differently
+// can't be forced on a local engine, so these check the SQL.
+test("a source's limit breaks ties only where a tail query reads it", async () => {
+  const source = `
+    db.table('malloytest.state_facts') -> {
+      group_by: popular_name
+      aggregate: c is count()
+      order_by: c
+      limit: 1
     }
-  `
+  `;
+  const tieBreak = /ORDER BY 2 asc[^,\n]*,1 asc/i;
+  const plain = await runQuery(
+    testModel.model,
+    `run: ${source} -> { select: popular_name }`
   );
-  expect(sql).toMatch(/ORDER BY 2 asc/i);
-  expect(sql).not.toMatch(/ORDER BY 1 /i);
+  expect(plain.sql).not.toMatch(tieBreak);
+  const dialect = testDatabase.dialect;
+  const saved = dialect.supportsPipelinesInViews;
+  dialect.supportsPipelinesInViews = false;
+  try {
+    const tailed = await runQuery(
+      testModel.model,
+      `
+      run: ${source} -> {
+        group_by: popular_name
+        nest: n is {
+          group_by: c
+          aggregate: k is count()
+        } -> {
+          aggregate: t is k.sum()
+        }
+      }
+    `
+    );
+    expect(tailed.sql).toMatch(tieBreak);
+  } finally {
+    dialect.supportsPipelinesInViews = saved;
+  }
+});
+
+// Where it breaks ties, a select: with no order_by: orders only by fields
+// the dialect can sort (BigQuery can't sort JSON), not by the default
+// order's first field.
+test('a select: read twice orders only by sortable fields', async () => {
+  const dialect = testDatabase.dialect;
+  const saved = dialect.supportsPipelinesInViews;
+  dialect.supportsPipelinesInViews = false;
+  try {
+    const {sql} = await runQuery(
+      testModel.model,
+      `
+      run: db.sql("""
+        select '{}'::JSON as j, state from malloytest.state_facts
+      """) -> {
+        select: j, state
+        limit: 2
+      } -> {
+        group_by: state
+        nest: n is {
+          group_by: state
+          aggregate: k is count()
+        } -> {
+          aggregate: t is k.sum()
+        }
+      }
+    `
+    );
+    expect(sql).toMatch(/ORDER BY 2 asc[^\n]*\s+LIMIT 2/i);
+    expect(sql).not.toMatch(/ORDER BY 1 [^\n]*\s+LIMIT 2/i);
+  } finally {
+    dialect.supportsPipelinesInViews = saved;
+  }
 });
 
 // A first stage field is a column of the tail query's rows by its stored
@@ -796,6 +849,10 @@ test('a key avoids the stored name of a renamed first stage field', async () => 
   }
 });
 
+// A nest's limit: which holds a tail query breaks ties on the nest's
+// dimensions, since the stream is read twice and both reads have to keep the
+// same rows. A tie that two reads break differently can't be forced on a
+// local engine, so this checks the SQL.
 test('a limit breaks ties where it holds a tail query, and only there', async () => {
   const query = `
     run: flights -> {

@@ -494,23 +494,24 @@ it, keeping K (`selectOverRows`).
 Rules that hold across files:
 
 - The stream is read twice, for R and in the `UNION ALL`, and an engine that
-  computes a CTE once per reference computes it twice. Whatever picks rows has to
-  pick the same rows both times, so a `limit:` breaks ties on its dimensions after
-  its `order_by:` (`tieBreakFields`):
+  computes a CTE once per reference computes it twice, with everything that feeds
+  it: the query's source and joined queries, the earlier stages of its pipeline,
+  and their own sources in turn. Whatever picks rows there has to pick the same
+  rows both times, so a `limit:` breaks ties on its dimensions after its
+  `order_by:` (`tieBreakFields`), and only there, since every column it adds is
+  read and sorted:
   - a nest's `limit:` where the nest holds a tail query (`generateSQLHavingLimit`);
-  - every `limit:` of a query that another query reads, its own and its nests': a
-    source or a join run as SQL, or a stage with a stage after it
-    (`readByAnotherQuery`, `limitsBreakTies`, read by `genereateSQLOrderBy` and
-    `generateSQLHavingLimit`);
-  - a limited `select:` stage between a tail query's stages (`selectOverRows`).
+  - every `limit:` of a query computed twice, its own and its nests': a stage with
+    a later stage that holds a tail query, or a source or join of a query that
+    holds one or is itself computed twice (`readTwice`, `holdsTailQuery`,
+    `limitsBreakTies`).
 
   Not covered: the SQL a persisted source's build ID is computed from
-  (`isolatedQueryCompiler`), whose own `limit:` has no tie-break because the build
-  compiles it as a top-level query, and a Malloy query in a SQL source's `%{ }`,
-  which shares that compiler; a nested `select:` with `limit:` in a query another
-  query reads, which slices its array in its `order_by:` alone; and a source that
-  differs between reads for another reason (a random function, `sample:`, SQL).
-  Nothing reports these.
+  (`isolatedQueryCompiler`), which the build compiles as a top-level query, and a
+  Malloy query in a SQL source's `%{ }`, which shares that compiler; a nested
+  `select:` with `limit:` in a query computed twice, which slices its array in its
+  `order_by:` alone; and a source that differs between reads for another reason
+  (a random function, `sample:`, SQL). Nothing reports these.
 - Some nests can run in place but not as a tail query: `nestStrategy` refuses, on
   these dialects, a `select:` first stage with a stage after it, an `index:` stage
   after the first, and `calculate:` in a `select:` stage.
