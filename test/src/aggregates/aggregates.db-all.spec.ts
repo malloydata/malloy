@@ -1073,6 +1073,158 @@ it('ungrouped top level', async () => {
       }`).toMatchResult(testModel, {births_per_100k: 9742});
 });
 
+it('all() and exclude() with fields work in a source measure', async () => {
+  const testModel = wrapTestModel(testDatabase, '');
+  await expect(`
+      run: db.table('malloytest.state_facts') extend {
+        measure: total_births is births.sum()
+        measure: src_all is total_births / all(total_births, popular_name)
+        measure: src_excl is total_births / exclude(total_births, state)
+      } -> {
+        group_by: popular_name, state
+        aggregate:
+          src_all
+          src_excl
+          q_all is total_births / all(total_births, popular_name)
+      } -> {
+        aggregate:
+          row_count is count()
+          below_one is count() { where: q_all < 1 }
+          all_wrong is count() { where: src_all != q_all }
+          excl_wrong is count() { where: src_excl != q_all }
+      }`).toMatchResult(testModel, {
+    row_count: 51,
+    below_one: 51,
+    all_wrong: 0,
+    excl_wrong: 0,
+  });
+});
+
+test.when(testDatabase.dialect.supportsNesting)(
+  'all() and exclude() with fields work in a source measure used in a nest',
+  async () => {
+    const testModel = wrapTestModel(testDatabase, '');
+    await expect(`
+      run: db.table('malloytest.state_facts') extend {
+        measure: total_births is births.sum()
+        measure: src_all is total_births / all(total_births, popular_name)
+        measure: src_excl is total_births / exclude(total_births, state)
+      } -> {
+        group_by: initial is substr(state, 1, 1)
+        nest: n is {
+          group_by: popular_name, state
+          aggregate:
+            src_all
+            src_excl
+            q_all is total_births / all(total_births, popular_name)
+        }
+      } -> {
+        aggregate:
+          row_count is n.count()
+          below_one is n.count() { where: n.q_all < 1 }
+          all_wrong is n.count() { where: n.src_all != n.q_all }
+          excl_wrong is n.count() { where: n.src_excl != n.q_all }
+      }`).toMatchResult(testModel, {
+      row_count: 51,
+      below_one: 27,
+      all_wrong: 0,
+      excl_wrong: 0,
+    });
+  }
+);
+
+it('a having: on a source measure that uses all() with a field', async () => {
+  const testModel = wrapTestModel(testDatabase, '');
+  // 20 is what the same all() written in the having: keeps
+  await expect(`
+      run: db.table('malloytest.state_facts') extend {
+        measure: total_births is births.sum()
+        measure: src_all is total_births / all(total_births, popular_name)
+      } -> {
+        group_by: popular_name, state
+        aggregate: total_births
+        having: src_all > 0.1
+      } -> {
+        aggregate: row_count is count()
+      }`).toMatchResult(testModel, {row_count: 20});
+});
+
+it('an output name that matches a source measure is not the measure', async () => {
+  const testModel = wrapTestModel(testDatabase, '');
+  // The output src_excl is a plain sum. having: and calculate: must read it,
+  // not the source measure and its exclude() on a field this query lacks.
+  await expect(`
+      run: db.table('malloytest.state_facts') extend {
+        measure: total_births is births.sum()
+        measure: src_excl is total_births / exclude(total_births, state)
+      } -> {
+        group_by: popular_name
+        aggregate: src_excl is total_births
+        calculate: prev is lag(src_excl)
+        having: src_excl > 10000000
+      } -> {
+        aggregate:
+          row_count is count()
+          with_prev is count() { where: prev is not null }
+      }`).toMatchResult(testModel, {row_count: 5, with_prev: 4});
+});
+
+it('a measure from a join that uses all() with a field', async () => {
+  const testModel = wrapTestModel(testDatabase, '');
+  await expect(`
+      source: facts is db.table('malloytest.state_facts') extend {
+        measure: total_births is births.sum()
+        measure: src_all is total_births / all(total_births, popular_name)
+      }
+      run: db.table('malloytest.state_facts') extend {
+        join_one: f is facts on state = f.state
+      } -> {
+        group_by: popular_name, state
+        aggregate:
+          src_all is f.src_all
+          q_all is f.total_births / all(f.total_births, popular_name)
+      } -> {
+        aggregate:
+          row_count is count()
+          below_one is count() { where: q_all < 1 }
+          all_wrong is count() { where: src_all != q_all }
+      }`).toMatchResult(testModel, {
+    row_count: 51,
+    below_one: 51,
+    all_wrong: 0,
+  });
+});
+
+test.when(testDatabase.dialect.supportsNesting)(
+  'a query extend: measure built on a source measure with all(), used in a nest',
+  async () => {
+    const testModel = wrapTestModel(testDatabase, '');
+    await expect(`
+      run: db.table('malloytest.state_facts') extend {
+        measure: total_births is births.sum()
+        measure: src_all is total_births / all(total_births, popular_name)
+      } -> {
+        extend: { measure: ext_all is src_all * 1 }
+        group_by: popular_name
+        nest: n is {
+          group_by: popular_name, state
+          aggregate:
+            ext_all
+            q_all is total_births / all(total_births, popular_name)
+        }
+      } -> {
+        aggregate:
+          row_count is n.count()
+          below_one is n.count() { where: n.q_all < 1 }
+          all_wrong is n.count() { where: n.ext_all != n.q_all }
+      }`).toMatchResult(testModel, {
+      row_count: 51,
+      below_one: 51,
+      all_wrong: 0,
+    });
+  }
+);
+
 test.when(testDatabase.dialect.supportsNesting)(
   'ungrouped top level with nested',
   async () => {

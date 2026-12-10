@@ -137,6 +137,13 @@ The translator defines the interface for transforming AST into IR.
   `aggregateOperandSpace(fs)`, the query's input, in every clause. That is
   what puts a `having:` on the output outside an aggregate and on the source
   inside one; a new aggregate form that skips it reads output fields instead.
+- `all()` and `exclude()` name output fields: all() of this query, exclude()
+  also of a query it is nested in (`findUngroupedField`). In a query, the
+  names are checked where they are written. In a source measure they are kept
+  as written, and checked where a query names the measure
+  (`checkMeasureUngroupings`), since only then is there an output to check.
+  An index has no output for them to name, so it refuses such a measure as
+  its weight.
 
 #### Steps
 
