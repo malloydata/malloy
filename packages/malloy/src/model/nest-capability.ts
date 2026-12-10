@@ -66,7 +66,7 @@ export function nestStrategy(
   if (!inPlace && !dialect.supportsTailQueries && hasSuccessor) {
     return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
   }
-  const tailQueries = !inPlace;
+  const tailQueries = !inPlace && dialect.supportsTailQueries;
   if (
     tailQueries &&
     isFirstStage &&

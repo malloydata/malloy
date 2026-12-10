@@ -86,4 +86,14 @@ describe('nest tail queries', () => {
       )
     );
   });
+
+  test('a one-stage nest is not held to tail query rules where none run', () => {
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> {
+        group_by: astr
+        nest: n is { select: ai; calculate: r is row_number() }
+      }
+    `).toTranslate();
+  });
 });
