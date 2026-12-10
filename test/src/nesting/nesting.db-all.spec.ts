@@ -1186,6 +1186,46 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
+// A nest's limit: in a query another query reads breaks ties too: here a
+// tail query reads the source twice, and both reads have to keep the same
+// rows of the nest for a row's total and its nest's to agree.
+test.when(testDatabase.dialect.supportsNesting)(
+  "a nest's limit in a query another query reads breaks ties",
+  async () => {
+    const testModel = wrapTestModel(
+      testDatabase,
+      `
+        query: fewest_routes is db.table('malloytest.flights') -> {
+          group_by: carrier, origin
+          nest: top is {
+            group_by: tail_num, distance
+            aggregate: c is count()
+            order_by: c
+            limit: 3
+          }
+        }
+      `
+    );
+    const {data} = await runQuery(
+      testModel.model,
+      `
+        run: fewest_routes -> {
+          group_by: carrier, origin
+          aggregate: total is top.distance.sum()
+          nest: x is {
+            group_by: top.tail_num, top.distance
+          } -> {
+            aggregate: t is distance.sum()
+          }
+        }
+      `
+    );
+    for (const row of data) {
+      expect(row['x']).toEqual({t: row['total']});
+    }
+  }
+);
+
 // A nest of only aggregates is a record. Postgres's record of a group set
 // with no rows took two arguments per aggregate, and allows 100.
 test.when(testDatabase.dialect.supportsNesting)(

@@ -171,8 +171,7 @@ export class PostgresDialect extends PostgresBase {
     fieldList: DialectFieldList
   ): string {
     const fields = this.mapFields(fieldList);
-    // A row of NULLs, as the record above is a row: a function call would
-    // take two arguments per field, and Postgres allows 100.
+    // A row of NULLs, for a nest with no rows.
     const nullValues = fieldList
       .map(f => `NULL as ${this.sqlQuoteIdentifier(f.rawName)}`)
       .join(', ');

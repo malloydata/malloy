@@ -7,6 +7,7 @@ import type {Dialect} from '../dialect/dialect';
 import type {PipeSegment, TurtleDef} from './malloy_types';
 import {
   expressionIsAnalytic,
+  hasExpression,
   isProjectSegment,
   isQuerySegment,
 } from './malloy_types';
@@ -69,7 +70,7 @@ export function nestStrategy(
     return {kind: 'unsupported', reason: 'nested-multi-stage-unsupported'};
   }
   // A tail query runs its later stages as grouped or select: stages.
-  if (tailQueries && !isFirstStage && !isQuerySegment(segment)) {
+  if (tailQueries && !isFirstStage && segment.type === 'index') {
     return {kind: 'unsupported', reason: 'nested-index-stage-unsupported'};
   }
   if (isProjectSegment(segment)) {
@@ -103,6 +104,25 @@ export function nestStrategy(
 }
 
 /**
+ * The first stage of a nest's pipeline that the dialect can't emit, and
+ * why, or undefined. The translator reports it; the compiler refuses IR that
+ * didn't pass through the translator.
+ */
+export function unsupportedStage(
+  pipeline: PipeSegment[],
+  dialect: Dialect
+): NestUnsupported | undefined {
+  for (const [i, segment] of pipeline.entries()) {
+    const strategy = nestStrategy(segment, dialect, {
+      hasSuccessor: i < pipeline.length - 1,
+      isFirstStage: i === 0,
+    });
+    if (strategy.kind === 'unsupported') return strategy.reason;
+  }
+  return undefined;
+}
+
+/**
  * A stage with `calculate:`: a `select:` stage like that can't run in a tail
  * query (see `nestStrategy`).
  */
@@ -110,7 +130,10 @@ function hasCalculate(segment: PipeSegment): boolean {
   return (
     isQuerySegment(segment) &&
     segment.queryFields.some(
-      f => 'expressionType' in f && expressionIsAnalytic(f.expressionType)
+      f =>
+        f.type !== 'fieldref' &&
+        hasExpression(f) &&
+        expressionIsAnalytic(f.expressionType)
     )
   );
 }

@@ -488,24 +488,32 @@ group set in the stream, each carrying the dimensions K of every result the nest
 in. `R -> {group_by: K; nest: __tail is P2 -> … -> Pk}` is compiled like any query,
 a tail of more than one stage in turn; its rows go back into the stream in place of
 R by `UNION ALL` (`spliceTailRows`), and the pass that aggregates the nest takes each
-parent's `__tail` (`tailQuerySQL`). A later `select:` stage runs over the rows before
+parent's `__tail` (`tailValueSQL`). A later `select:` stage runs over the rows before
 it, keeping K (`selectOverRows`).
 
 Rules that hold across files:
 
 - The stream is read twice, for R and in the `UNION ALL`, and an engine that
   computes a CTE once per reference computes it twice. Whatever picks rows has to
-  pick the same rows both times. A nest's `limit:` breaks ties on its dimensions
-  where the nest holds a tail query (`generateSQLHavingLimit`). A query's `limit:`
-  breaks ties on its dimensions where another query reads it: as a source or a
-  join run as SQL, or a stage with a stage after it (`readByAnotherQuery`, read by
-  `genereateSQLOrderBy` and `generateSQLHavingLimit`). The SQL a persisted
-  source's build ID is computed from (`isolatedQueryCompiler`) leaves its own
-  `limit:` without one, because the build compiles it as a top-level query. A source that differs between reads for another reason
-  (a random function, `sample:`, SQL) is not covered, and nothing reports it.
+  pick the same rows both times, so a `limit:` breaks ties on its dimensions after
+  its `order_by:` (`tieBreakFields`):
+  - a nest's `limit:` where the nest holds a tail query (`generateSQLHavingLimit`);
+  - every `limit:` of a query that another query reads, its own and its nests': a
+    source or a join run as SQL, or a stage with a stage after it
+    (`readByAnotherQuery`, `limitsBreakTies`, read by `genereateSQLOrderBy` and
+    `generateSQLHavingLimit`);
+  - a limited `select:` stage between a tail query's stages (`selectOverRows`).
+
+  Not covered: the SQL a persisted source's build ID is computed from
+  (`isolatedQueryCompiler`), whose own `limit:` has no tie-break because the build
+  compiles it as a top-level query, and a Malloy query in a SQL source's `%{ }`,
+  which shares that compiler; a nested `select:` with `limit:` in a query another
+  query reads, which slices its array in its `order_by:` alone; and a source that
+  differs between reads for another reason (a random function, `sample:`, SQL).
+  Nothing reports these.
 - Some nests can run in place but not as a tail query: `nestStrategy` refuses, on
-  these dialects, a `select:` first stage with a stage after it, and `calculate:`
-  in a `select:` stage.
+  these dialects, a `select:` first stage with a stage after it, an `index:` stage
+  after the first, and `calculate:` in a `select:` stage.
 - A tail query's segments are built in `query_query.ts` (`tailQuerySegment`,
   `selectOverRows`), not by the translator: a field the translator adds to a
   `QuerySegment` (usage summaries, joins, ungroupings) has to be carried there

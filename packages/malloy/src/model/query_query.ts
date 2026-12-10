@@ -98,7 +98,11 @@ import type * as Malloy from '@malloydata/malloy-interfaces';
 import type {CompileQueryCallback} from './sql_compiled';
 import {getCompiledSQL, persistedTableFor} from './sql_compiled';
 import {MalloyCompileError} from './malloy_compile_error';
-import {nestStrategy, runsAsTailQuery} from './nest-capability';
+import {
+  nestStrategy,
+  runsAsTailQuery,
+  unsupportedStage,
+} from './nest-capability';
 
 function pathToCol(path: string[]): string {
   return path.map(el => encodeURIComponent(el)).join('/');
@@ -408,18 +412,21 @@ export class QueryQuery extends QueryField {
   stageWriter: StageWriter | undefined;
   isJoinedSubquery: boolean; // this query is a joined subquery.
   // Another query reads this query's output: it is a source or a join run
-  // as SQL, or a stage of a pipeline with a stage after it. Its `limit:`
-  // then breaks ties, so every read of it keeps the same rows.
+  // as SQL, or a stage of a pipeline with a stage after it.
   readByAnotherQuery = false;
 
-  /** Is this stage's output read by another query, or by the next stage? */
-  private outputReadByAnotherQuery(): boolean {
+  /**
+   * Do this stage's `limit:`s, its own and its nests', break ties? They do
+   * where another query, or the next stage, reads its rows, so every read
+   * of them keeps the same rows.
+   */
+  private limitsBreakTies(): boolean {
     return this.readByAnotherQuery || this.fieldDef.pipeline.length > 1;
   }
   // For each nest whose later stages ran as a tail query, the SQL which takes
   // that query's value in the stage which aggregates the nest
   // (generateTailQueries sets it, generateTurtleSQL reads it).
-  private tailQuerySQL = new Map<FieldInstanceResult, string>();
+  private tailValueSQL = new Map<FieldInstanceResult, string>();
   // circularity breaker, we pass a lambda in to look up struct names, so
   // query_query doesn't have to include query_model because query_model
   // needs to include query_query. don't love this solution
@@ -1124,8 +1131,7 @@ export class QueryQuery extends QueryField {
           return tableName;
         }
 
-        // Not in manifest - compile normally, as a query another query
-        // reads, persisted or not.
+        // Not in the manifest: run its SQL, which this query reads.
         const ret = this.compileQueryToStages(
           qs.structDef.query,
           qs.prepareResultOptions,
@@ -1706,8 +1712,7 @@ export class QueryQuery extends QueryField {
       arrayJoins = this.collectArrayJoins(rootJoin);
     }
 
-    const breakTies =
-      queryDef.limit !== undefined && this.outputReadByAnotherQuery();
+    const breakTies = queryDef.limit !== undefined && this.limitsBreakTies();
     if (
       this.firstSegment.type === 'project' &&
       !queryDef.orderBy &&
@@ -2269,22 +2274,21 @@ export class QueryQuery extends QueryField {
             );
           }
 
-          // A tail query reads the stream twice, once for its first stage's
-          // rows and once for their parents. Where this result holds one,
-          // its own dimensions break ties: its rows are unique on them within
-          // the partition, so both reads keep the same rows.
-          // So does this query's own limit: where another query reads it.
+          // A limit's dimensions break ties after its order_by: where its
+          // rows are read twice, so both reads keep the same rows: where
+          // this result holds a tail query, which reads the stream once for
+          // its first stage's rows and once for their parents, and where
+          // another query reads this query's rows. Rows are unique on their
+          // dimensions within the partition.
           const readTwice =
+            this.limitsBreakTies() ||
             result.selectStructs(
               [],
               r =>
                 r !== result &&
                 runsAsTailQuery(r.turtleDef, this.parent.dialect)
             ).length > 0;
-          const readByAnother =
-            result === this.rootResult && this.outputReadByAnotherQuery();
-          const tieBreak =
-            readTwice || readByAnother ? tieBreakFields(result) : [];
+          const tieBreak = readTwice ? tieBreakFields(result) : [];
           for (const name of tieBreak) {
             if (!ordered.has(name)) {
               obSQL.push(
@@ -2791,7 +2795,7 @@ export class QueryQuery extends QueryField {
     omitGroupSetFilter = false
   ): string {
     // A nest whose later stages ran as a tail query takes that query's value.
-    const tail = this.tailQuerySQL.get(resultStruct);
+    const tail = this.tailValueSQL.get(resultStruct);
     if (tail !== undefined) return tail;
     // How to emit this nest's first stage — and the last line of defense before
     // broken SQL for IR that didn't pass through the translator (cached,
@@ -3520,7 +3524,8 @@ export class QueryQuery extends QueryField {
   /**
    * The columns of the stream which identify a row of `nest`'s parent (the
    * dimensions of every result `nest` is in), as the keys K of a tail query,
-   * named so that no stage of `nest` defines the same name.
+   * named so that no stage of `nest` defines the same name. They partition
+   * the parent's rows as `generateSQLHavingLimit`'s partitions do.
    */
   private tailKeys(nest: FieldInstanceResult, taken: Set<string>) {
     const quote = (name: string) =>
@@ -3603,7 +3608,7 @@ export class QueryQuery extends QueryField {
    * as a query of its first stage's rows, and returns the stream with that
    * query's rows in place of them (see "Tail queries" in CONTEXT.md). Call
    * it just before the stage which aggregates `depth`, which then takes
-   * each such nest's `tailQuerySQL`.
+   * each such nest's `tailValueSQL`.
    */
   generateTailQueries(
     depth: number,
@@ -3620,21 +3625,14 @@ export class QueryQuery extends QueryField {
         runsAsTailQuery(r.turtleDef, dialect)
     );
     for (const nest of nests) {
-      // IR that didn't pass through the translator: the same check, for
-      // every stage, that the translator makes.
-      const {pipeline} = nest.turtleDef;
-      for (const [i, stage] of pipeline.entries()) {
-        const strategy = nestStrategy(stage, dialect, {
-          hasSuccessor: i < pipeline.length - 1,
-          isFirstStage: i === 0,
-        });
-        if (strategy.kind === 'unsupported') {
-          throw new MalloyCompileError(
-            `dialect '${dialect.name}' cannot emit this nested query (${strategy.reason})`,
-            strategy.reason,
-            nest.turtleDef.location
-          );
-        }
+      // IR that didn't pass through the translator.
+      const unsupported = unsupportedStage(nest.turtleDef.pipeline, dialect);
+      if (unsupported !== undefined) {
+        throw new MalloyCompileError(
+          `dialect '${dialect.name}' cannot emit this nested query (${unsupported})`,
+          unsupported,
+          nest.turtleDef.location
+        );
       }
       const groupSet = nest.groupSet;
       const firstStage = this.getResultStructDef(nest, false);
@@ -3722,13 +3720,13 @@ export class QueryQuery extends QueryField {
       // record of its aggregates over no rows.
       const tailValue = dialect.sqlAnyValue(groupSet, tailColumn);
       if (tailType.type === 'array') {
-        this.tailQuerySQL.set(nest, dialect.sqlArrayOrEmpty(tailValue));
+        this.tailValueSQL.set(nest, dialect.sqlArrayOrEmpty(tailValue));
       } else {
         const noRows = stageWriter.addStage(
           `SELECT * FROM ${rows.name} WHERE 1=0\n`
         );
         const emptyTailStage = compileTail({...rows, name: noRows}, []);
-        this.tailQuerySQL.set(
+        this.tailValueSQL.set(
           nest,
           `COALESCE(${tailValue}, (SELECT ${quote(tailName)} FROM ${emptyTailStage}))`
         );
