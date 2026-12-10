@@ -26,6 +26,7 @@ import {
   activeName,
   arrayValueNotOneAggregate,
   expressionIsAggregate,
+  mkFieldDef,
   fieldUsageFrom,
   isQuerySegment,
   mapFieldUsage,
@@ -37,6 +38,7 @@ import {
   mergeRefSummaries,
 } from '../../composite-source-utils';
 import {exprWalk} from '../../../model/utils';
+import {errorFor} from '../ast-utils';
 import {ErrorFactory} from '../error-factory';
 import {StaticSourceSpace} from '../field-space/static-space';
 import {JoinSpaceField} from '../field-space/join-space-field';
@@ -47,6 +49,7 @@ import type {ExprValue} from '../types/expr-value';
 import {computedExprValue} from '../types/expr-value';
 import type {FieldName, FieldSpace} from '../types/field-space';
 import type {LookupError} from '../types/lookup-result';
+import type {SpaceEntry} from '../types/space-entry';
 import {ExpressionDef} from '../types/expression-def';
 import type {View} from '../view-elements/view';
 import type {ExprIdReference} from './expr-id-reference';
@@ -88,9 +91,9 @@ export class ExprArrayQuery extends ExpressionDef {
     const arrayDef =
       entry instanceof StructSpaceFieldBase ? entry.fieldDef() : undefined;
     if (arrayDef !== undefined && isSourceDef(arrayDef)) {
-      const join = queriedJoin(this.array, entry);
+      const join = queriedJoin(this.array, entry, '->');
       return isJoinError(join)
-        ? this.loggedErrorExpr(join.code, join.message)
+        ? joinErrorValue(this, join)
         : this.joinQuery(fs, join);
     }
     const dialect = fs.dialectObj();
@@ -227,7 +230,9 @@ export class ExprArrayQuery extends ExpressionDef {
     );
     const pipeline = expandedPipeline(
       source,
-      written.map(s => namedMeasures(s, source))
+      // A measure is named in the first stage; a later stage reads the one
+      // before it.
+      written.map((s, i) => (i === 0 ? namedMeasures(s, source) : s))
     );
     const value = joinQueryNode(join, pipeline, false);
 
@@ -314,9 +319,9 @@ export class ExprExists extends ExpressionDef {
         `'${name}' is not a join_many; exists takes a join_many`
       );
     }
-    const join = queriedJoin(this.join, entry);
+    const join = queriedJoin(this.join, entry, 'exists');
     if (isJoinError(join)) {
-      return this.loggedErrorExpr(join.code, join.message);
+      return joinErrorValue(this, join);
     }
     const space = new ArrayElementSpace(
       join.source,
@@ -382,10 +387,19 @@ interface QueriedJoin {
 interface JoinError {
   code: 'join-query-not-many' | 'join-query-not-supported' | 'join-query-key';
   message: string;
+  // The join's own `on:` already reported it.
+  reported?: true;
 }
 
 function isJoinError(j: QueriedJoin | JoinError): j is JoinError {
   return 'code' in j;
+}
+
+/** The error value of `error`, logged at `at` unless already reported. */
+function joinErrorValue(at: ExpressionDef, error: JoinError): ExprValue {
+  return error.reported
+    ? errorFor(error.message)
+    : at.loggedErrorExpr(error.code, error.message);
 }
 
 /**
@@ -395,9 +409,11 @@ function isJoinError(j: QueriedJoin | JoinError): j is JoinError {
  */
 function queriedJoin(
   ref: ExprIdReference,
-  entry: unknown
+  entry: SpaceEntry,
+  how: '->' | 'exists'
 ): QueriedJoin | JoinError {
   const name = ref.refString;
+  const queried = how === '->' ? 'queried with ->' : 'tested with exists';
   // A join of the source being defined has its `on:` only from here.
   const join =
     entry instanceof JoinSpaceField
@@ -408,26 +424,34 @@ function queriedJoin(
   if (join === undefined || !isSourceDef(join)) {
     return {
       code: 'join-query-not-supported',
-      message: `'${name}' cannot be queried with ->`,
+      message: `'${name}' cannot be ${queried}`,
     };
   }
   if (join.join !== 'many') {
     return {
       code: 'join-query-not-many',
-      message: `'${name}' is a join_${join.join}; only a join_many can be queried with ->`,
+      message: `'${name}' is a join_${join.join}; only a join_many can be ${queried}`,
     };
   }
   if (join.type === 'composite') {
     return {
       code: 'join-query-not-supported',
-      message: `'${name}' joins a composite source, which cannot be queried with -> yet`,
+      message: `'${name}' joins a composite source, which cannot be ${queried} yet`,
     };
   }
-  const keys = joinKeys(join.onExpression, activeName(join));
+  const on = join.onExpression;
+  if (on !== undefined && [...exprWalk(on)].some(e => e.node === 'error')) {
+    return {
+      code: 'join-query-key',
+      message: `the on: of '${name}' has an error`,
+      reported: true,
+    };
+  }
+  const keys = joinKeys(on, activeName(join));
   if (typeof keys === 'string') {
     return {
       code: 'join-query-key',
-      message: `'${name}' cannot be queried with ->: ${keys}`,
+      message: `'${name}' cannot be ${queried}: ${keys}`,
     };
   }
   const {
@@ -633,6 +657,7 @@ function prefixPaths(e: Expr, prefix: string[]): Expr {
         ? kid.map(x => prefixPaths(x, prefix))
         : prefixPaths(kid, prefix);
     }
+    // Rebuilding a node of the union generically, as `exprMap` does.
     return {...e, kids} as Expr;
   }
   if (exprHasE(e)) return {...e, e: prefixPaths(e.e, prefix)} as Expr;
@@ -658,12 +683,11 @@ function namedMeasures(segment: PipeSegment, source: SourceDef): PipeSegment {
     }
     const name = f.path[f.path.length - 1];
     return {
-      ...TD.atomicDef(def),
-      name,
+      ...mkFieldDef(TD.atomicDef(def), name),
       expressionType: def.expressionType,
       e: {node: 'field', path: f.path, ...(f.at && {at: f.at})},
       ...(f.at && {location: f.at}),
-    } as QueryFieldDef;
+    };
   });
   return {...segment, queryFields};
 }

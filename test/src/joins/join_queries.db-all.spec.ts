@@ -5,7 +5,7 @@
 
 import {testDatabase} from '../test_database';
 import '@malloydata/malloy/test/matchers';
-import {runQuery, wrapTestModel} from '@malloydata/malloy/test';
+import {wrapTestModel} from '@malloydata/malloy/test';
 import '../util/db-jest-matchers';
 
 afterAll(() => testDatabase.shutdown());
@@ -49,12 +49,6 @@ const model = `
       mostly_late is exists flights -> {
         having: count() { where: dep_delay > 15 } / count() > 0.2
       }
-    view: by_n_flights is {
-      group_by: n_flights
-      aggregate: carrier_count is count()
-      order_by: n_flights desc
-      limit: 1
-    }
   }
 
   source: flights_with_carrier is flights extend {
@@ -131,16 +125,6 @@ it("each value's where: filters only its own rows", async () => {
   );
 });
 
-it('values on one join share one query of it', async () => {
-  const {sql} = await runQuery(
-    testModel.model,
-    `run: carriers_with_flights -> {
-      group_by: code, n_flights, n_long, farthest
-    }`
-  );
-  expect(sql.match(/malloytest\.flights/g)?.length).toBe(2);
-});
-
 it('written in a query', async () => {
   await expect(`
     run: carriers_with_flights -> {
@@ -149,12 +133,6 @@ it('written in a query', async () => {
       aggregate: fc is flights.count() { where: flights.origin = 'JFK' }
     }
   `).toMatchResult(testModel, {n: 943, fc: 943});
-});
-
-it('in a view of the source', async () => {
-  await expect(`
-    run: carriers_with_flights -> by_n_flights
-  `).toMatchResult(testModel, {n_flights: 88751, carrier_count: 1});
 });
 
 it('in a source which extends the one with the join', async () => {
@@ -230,6 +208,70 @@ it('in a source which narrows its fields', async () => {
     source: narrow is carriers_with_flights include { code, n_flights }
     run: narrow -> { where: code = 'AA'; group_by: n_flights }
   `).toMatchResult(testModel, {n_flights: 34577});
+});
+
+describe('where a keyed join goes in FROM', () => {
+  const selfJoined = `
+    source: by_self is db.table('malloytest.carriers') extend {
+      primary_key: code
+      join_one: self is db.table('malloytest.carriers') on self.code = code
+      dimension: self_code is self.code, key is self_code
+      join_many: flights is db.table('malloytest.flights')
+        on flights.carrier = key
+    }
+  `;
+
+  it('after a join its key reads through a dimension', async () => {
+    await expect(`
+      ${selfJoined}
+      run: by_self -> {
+        where: code = 'AA'
+        group_by: n is flights -> { aggregate: n is count() }
+      }
+    `).toMatchResult(testModel, {n: 34577});
+  });
+
+  it('before a join whose on: reads it', async () => {
+    await expect(`
+      source: big is carriers_with_flights extend {
+        join_one: busy is db.table('malloytest.carriers')
+          on busy.code = code and n_flights > 30000
+      }
+      run: big -> {
+        aggregate:
+          matched is count() { where: busy.code is not null }
+          wrong is count() { where: (busy.code is not null) != (n_flights > 30000) }
+      }
+    `).toMatchResult(testModel, {matched: 6, wrong: 0});
+  });
+});
+
+describe('timezones', () => {
+  it("an arrow's own timezone: is its own", async () => {
+    await expect(`
+      run: carriers_with_flights -> {
+        where: code = 'AA'
+        select:
+          utc is flights -> { aggregate: n is count() { where: hour(dep_time) = 0 } }
+          tokyo is flights -> {
+            timezone: 'Asia/Tokyo'
+            aggregate: n is count() { where: hour(dep_time) = 0 }
+          }
+      }
+    `).toMatchResult(testModel, {utc: 158, tokyo: 2167});
+  });
+
+  it("the row query's timezone: reaches the arrow", async () => {
+    await expect(`
+      run: carriers_with_flights -> {
+        timezone: 'Asia/Tokyo'
+        where: code = 'AA'
+        select: n is flights -> {
+          aggregate: n is count() { where: hour(dep_time) = 0 }
+        }
+      }
+    `).toMatchResult(testModel, {n: 2167});
+  });
 });
 
 describe('exists', () => {

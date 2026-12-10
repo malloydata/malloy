@@ -1268,11 +1268,17 @@ function generateJoinQueryFragment(
   if (
     !(join instanceof QueryFieldStruct) ||
     compile === undefined ||
-    rowKeys.some(k => k === undefined)
+    !rowKeys.every((k): k is string => k !== undefined)
   ) {
     throw new Error('Internal Error: a query on a join needs a named join');
   }
-  return compile(join.queryStruct, rowKeys as string[], expr);
+  return compile({
+    join: join.queryStruct,
+    context,
+    rowKeys,
+    expr,
+    resultSet,
+  });
 }
 
 function generateDistinctKeySQL(

@@ -47,6 +47,18 @@ type InstanceFieldUsage =
   | {type: 'where'}
   | {type: 'dependant'};
 
+/**
+ * A query on a join, `expr`, read in `context` by `resultSet`: `join` is
+ * the join it queries and `rowKeys` the SQL of the row's side of its keys.
+ */
+export interface JoinQueryRead {
+  join: QueryStruct;
+  context: QueryStruct;
+  rowKeys: string[];
+  expr: JoinQueryExpr;
+  resultSet: FieldInstanceResult;
+}
+
 export class FieldInstanceField implements FieldInstance {
   type: FieldInstanceType = 'field';
   additionalGroupSets: number[] = [];
@@ -601,15 +613,10 @@ export class FieldInstanceResultRoot extends FieldInstanceResult {
   ) => string;
 
   /**
-   * SQL for `join -> { ... }` (a `joinQuery` node) in this query, with the
-   * join and the SQL of the row's side of its keys: the query compiler
-   * fills it in, as for `compileArrayQuery`.
+   * SQL for `join -> { ... }` (a `joinQuery` node) in this query: the query
+   * compiler fills it in, as for `compileArrayQuery`.
    */
-  compileJoinQuery?: (
-    join: QueryStruct,
-    rowKeys: string[],
-    expr: JoinQueryExpr
-  ) => string;
+  compileJoinQuery?: (read: JoinQueryRead) => string;
 
   constructor(turtleDef: TurtleDef) {
     super(turtleDef, undefined);

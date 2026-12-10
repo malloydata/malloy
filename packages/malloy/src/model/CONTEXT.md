@@ -511,8 +511,9 @@ Rules that hold across files:
   (`isolatedQueryCompiler`), which the build compiles as a top-level query, and a
   Malloy query in a SQL source's `%{ }`, which shares that compiler; a nested
   `select:` with `limit:` in a query computed twice, which slices its array in its
-  `order_by:` alone; dimensions an ORDER BY can't sort (records, arrays, JSON);
-  and a source that differs between reads for another reason
+  `order_by:` alone; dimensions an ORDER BY can't sort (records, arrays, JSON),
+  and the order of ties inside an array dimension, such as the rows of a query
+  on a join; and a source that differs between reads for another reason
   (a random function, `sample:`, SQL). Nothing reports these.
 - Some nests can run in place but not as a tail query: `nestStrategy` refuses, on
   these dialects, a `select:` first stage with a stage after it, an `index:` stage
@@ -524,6 +525,34 @@ Rules that hold across files:
 
 `test/src/nesting/nest_tail_queries.spec.ts` runs each query in place and
 with DuckDB's `supportsPipelinesInViews` off, and compares the results.
+
+**Queries on a join.** `join -> { ... }` and `exists join -> { ... }` on a
+`join_many` are a `joinQuery` node, whose value is a value of the row. A stage
+that compiles one gets a column of a keyed query: a query on the joined source
+grouped by the join's keys, from its `on:` (`joinQuerySQL`, `JoinQueryJoin`).
+One-value queries on the same join of the same row, in one timezone, are
+columns of one keyed query; `exists` and queries that give rows have their own.
+
+Rules that hold across files:
+
+- The join itself is never activated: the node's field usage is the row's side
+  of the keys (`kids.rowKeys`), so the row is not fanned out to the join.
+- Keyed queries are joined only when the stage's FROM is written (`fromSQL`),
+  after every expression of the stage is compiled; a stage that compiles no
+  `joinQuery` node gets the FROM it would have without them. `generateSQLJoins`
+  generates the FROM as clauses, each with the structs it brings into scope
+  (`FromClause`). A keyed join goes right after the clause that brings in the
+  last struct its row keys read, through the dimensions they name
+  (`structsRead`). A clause that reads a keyed join placed at or after it is
+  refused: a joined source's `where:` that reads a query on a join keyed through
+  that source, or an unnest of a query's rows whose key reads a join of the same
+  source, since a source's arrays are joined before its other joins.
+- The keyed query's segments are built in `query_query.ts` (`keyedStage`, and
+  `tailQuerySegment` for rows), as a tail query's are: a field the translator
+  adds to a `QuerySegment` has to be carried there too. Its timezone is the
+  query's own `timezone:`, else that of the result which reads it.
+- A keyed query is a join of the stage, so its rows are computed twice where a
+  joined query's are (`readTwice`).
 
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is

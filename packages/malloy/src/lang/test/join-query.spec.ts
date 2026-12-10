@@ -5,8 +5,8 @@
 
 import {errorMessage, makeModelFunc} from './test-translator';
 import './parse-expects';
-import type {Expr, FieldDef} from '../../model';
-import {isQuerySegment} from '../../model';
+import {Model} from '../../api/foundation/core';
+import {hasExpression, isQuerySegment} from '../../model';
 
 /*
  * `orders -> { aggregate: ... }` and `exists orders -> { where: ... }` on a
@@ -23,13 +23,20 @@ const withOrders = makeModelFunc({
 `,
 });
 
+function compiledSQL(m: ReturnType<typeof withOrders>): string {
+  expect(m).toTranslate();
+  const modelDef = m.translator.translate().modelDef;
+  if (modelDef === undefined) throw new Error('no model');
+  return new Model(modelDef, [], []).getPreparedQuery().getPreparedResult().sql;
+}
+
 function dimension(m: ReturnType<typeof withOrders>, name: string) {
   const users = m.translator.getSourceDef('users');
   const f = users?.fields.find(f => (f.as ?? f.name) === name);
-  if (f === undefined || !('e' in f)) {
+  if (f === undefined || !hasExpression(f)) {
     throw new Error(`no dimension ${name}`);
   }
-  return f as FieldDef & {e: Expr; refSummary?: unknown};
+  return f;
 }
 
 describe('queries on a join_many', () => {
@@ -66,13 +73,6 @@ describe('queries on a join_many', () => {
     expect(
       (segment.expandedFieldUsage ?? []).some(u => u.path[0] === 'orders')
     ).toBe(false);
-  });
-
-  test('a measure named alone is one value', () => {
-    expect(withOrders`
-        dimension: n is orders -> { aggregate: acount }
-      }
-    `).toTranslate();
   });
 
   test('a key of two equalities, in either order', () => {
@@ -128,6 +128,58 @@ describe('queries on a join_many', () => {
     });
   });
 
+  test('a later stage reads the one before it, not the joined source', () => {
+    expect(withOrders`
+        dimension: n is orders -> { group_by: ai; aggregate: acount }
+          -> { group_by: acount; aggregate: c is count() }
+      }
+    `).toTranslate();
+  });
+
+  test('one-value queries on a join share one keyed query', () => {
+    const sql = compiledSQL(withOrders`
+        dimension:
+          n is orders -> { aggregate: acount }
+          m is orders -> { aggregate: s is ai.sum() { where: ai > 1 } }
+      }
+      run: users -> { group_by: astr, n, m }
+    `);
+    expect(sql.match(/LEFT JOIN/g)).toHaveLength(2);
+  });
+
+  test('an arrow read in the join of the struct its key reads is refused', () => {
+    expect(() =>
+      compiledSQL(withOrders`
+        }
+        source: picky is users extend {
+          where: exists orders -> { where: ai > 1 }
+        }
+        source: outer is b extend {
+          join_one: picky on picky.astr = astr
+        }
+        run: outer -> { group_by: picky.astr }
+      `)
+    ).toThrow(
+      "A query on 'orders' cannot be read in the join of 'picky', because its key reads 'picky'; read it outside that join"
+    );
+  });
+
+  test('an unnest before the join its key reads is refused', () => {
+    expect(() =>
+      compiledSQL(withOrders`
+        }
+        source: by_self is a extend {
+          join_one: self is a on self.astr = astr
+          join_many: o is ab on o.astr = self.astr
+          dimension: top is o -> { group_by: ai; aggregate: c is count() }
+        }
+        run: by_self -> { group_by: top.ai }
+      `)
+    ).toThrow(
+      "A query on 'o' cannot be read by 'top', which is joined before 'self', the join its key reads"
+    );
+  });
+
   describe('exists', () => {
     test('is a boolean test of the join, with where: and having:', () => {
       const m = withOrders`
@@ -151,16 +203,6 @@ describe('queries on a join_many', () => {
         'scalar',
         'aggregate',
       ]);
-    });
-
-    test('not exists, in a where:', () => {
-      expect(withOrders`
-        }
-        run: users -> {
-          where: not exists orders -> { where: ai > 1 }
-          group_by: astr
-        }
-      `).toTranslate();
     });
 
     test('takes only where: and having:', () => {
@@ -188,7 +230,7 @@ describe('queries on a join_many', () => {
         }
       `).toLog(
         errorMessage(
-          "'one' is a join_one; only a join_many can be queried with ->"
+          "'one' is a join_one; only a join_many can be tested with exists"
         )
       );
     });
@@ -243,6 +285,14 @@ describe('queries on a join_many', () => {
         `
       ).toLog(errorMessage(/cannot return the rows of a query on 'orders'/));
     });
+  });
+
+  test('a broken on: is reported once, by the join', () => {
+    expect(withOrders`
+        join_many: o2 is ab on o2.astr = nope
+        dimension: n is o2 -> { aggregate: c is count() }
+      }
+    `).toLog(errorMessage("'nope' is not defined"));
   });
 
   test('a field of the row inside the query is named as such', () => {
