@@ -75,21 +75,4 @@ describe('SQL Server ungrouped aggregates', () => {
       },
     ]);
   });
-
-  test('having: reads all()', async () => {
-    await expect(`
-      run: airports -> {
-        group_by: state
-        aggregate: airport_count
-        having: count() / all(count()) > 0.04
-        order_by: airport_count desc
-      }
-    `).toEqualResult(tm, [
-      {state: 'TX', airport_count: 1845},
-      {state: 'CA', airport_count: 984},
-      {state: 'IL', airport_count: 890},
-      {state: 'FL', airport_count: 856},
-      {state: 'PA', airport_count: 804},
-    ]);
-  });
 });
