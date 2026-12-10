@@ -26,6 +26,46 @@ describe('SQL Server', () => {
         }
       `).toMatchResult(tm, {state_count: 51});
     });
+
+    // AVG answers in its operand's type, so these would truncate to integers
+    test('averages an integer column', async () => {
+      await expect(`
+        run: db.table('malloytest.airports') -> {
+          aggregate:
+            a is round(elevation.avg(), 4)
+            b is round(avg(elevation), 4)
+        }
+      `).toMatchResult(tm, {a: 1143.2904, b: 1143.2904});
+    });
+
+    test('averages an integer column across a join', async () => {
+      await expect(`
+        run: db.table('malloytest.state_facts') extend {
+          join_many: a is db.table('malloytest.airports') on a.state = state
+        } -> {
+          where: state = 'CA' | 'NY' | 'IL'
+          aggregate:
+            one_side is round(airport_count.avg(), 4)
+            many_side is round(a.elevation.avg(), 4)
+        }
+      `).toMatchResult(tm, {one_side: 816.6667, many_side: 856.0922});
+    });
+
+    test('takes a moving average of a count', async () => {
+      await expect(`
+        run: db.table('malloytest.airports') -> {
+          group_by: state
+          aggregate: c is count()
+          calculate: m is avg_moving(c, 1)
+          order_by: state desc
+          limit: 3
+        }
+      `).toEqualResult(tm, [
+        {state: 'WY', c: 115, m: 115},
+        {state: 'WV', c: 116, m: 115.5},
+        {state: 'WQ', c: 1, m: 58.5},
+      ]);
+    });
   });
 
   describe('joins', () => {
