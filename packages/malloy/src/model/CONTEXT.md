@@ -247,7 +247,7 @@ read by the compiler:
 | `expandedFieldUsage` | every field the segment reaches, transitively, source-rooted |
 | `activeJoins` | the joins needed, topologically sorted (dependencies first), each marked `inner` when the segment's filters require a match |
 | `expandedGivenUsage` | every `GivenID` reachable from the segment |
-| `expandedUngroupings` | `all:`/`exclude:` ungroupings, path-adjusted through nests |
+| `expandedUngroupings` | the `all()`/`exclude()` of every level, each recorded once, at the level of the query or nest that names the measure; a nest's are added to its parent under the nest's name |
 
 Per query, `computeQueryGivenUsage(pipeline)` is the dedup'd union of every
 segment's `expandedGivenUsage`; there is no equivalent roll-up for field usage,

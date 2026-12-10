@@ -367,13 +367,17 @@ export function getExpandedSegment(
     // Single walk through query fields
     const updatedQueryFields = segment.queryFields.map(field => {
       if (field.type === 'fieldref') {
-        // Just return it - field usage already in segment.fieldUsage
+        collectedUngroupings.push(
+          ...ungroupingsOfReference(field.path, fields)
+        );
         return field;
       } else if (field.type === 'turtle') {
         if (field.pipeline.length === 0) return field;
         // Process entire turtle pipeline
         const updatedPipeline: PipeSegment[] = [];
-        let turtleInput = inputSource; // First stage sees parent's input
+        // The first stage reads the parent's input, with the fields of
+        // the parent's `extend:`, which a nest can name.
+        let turtleInput: SourceDef = {...inputSource, fields};
 
         for (const stage of field.pipeline) {
           const processedStage = getExpandedSegment(stage, turtleInput);
@@ -393,7 +397,8 @@ export function getExpandedSegment(
         }
         return {...field, pipeline: updatedPipeline};
       } else {
-        // Regular fields - only collect ungroupings
+        // An expression already carries the all() and exclude() of every
+        // measure it names, resolved in the space it was written in.
         collectedUngroupings.push(...(field.ungroupings || []));
         return field;
       }
@@ -431,16 +436,34 @@ export function getExpandedSegment(
   ];
   const expanded = expandRefUsage(seed, fields, alwaysJoinNames, filters);
 
-  // Merge ungroupings from direct collection and field expansion
-  const allUngroupings = [...collectedUngroupings, ...expanded.ungroupings];
-
   return {
     ...updatedSegment,
     expandedFieldUsage: expanded.fieldUsage,
     expandedGivenUsage: expanded.givenUsage,
     activeJoins: expanded.activeJoins,
-    expandedUngroupings: allUngroupings,
+    expandedUngroupings: collectedUngroupings,
   };
+}
+
+/**
+ * The all() and exclude() that naming a field brings into a query level:
+ * the ones in the field's own definition, which already include those of
+ * any measure it is built from. An expression that names the field carries
+ * the same list in its `ungroupings`, so a bare reference and an expression
+ * agree.
+ */
+function ungroupingsOfReference(
+  path: string[],
+  fields: FieldDef[]
+): AggregateUngrouping[] {
+  let def: FieldDef;
+  try {
+    def = lookup(path, fields);
+  } catch {
+    // The translator has already reported a name that doesn't resolve.
+    return [];
+  }
+  return isAtomic(def) ? (def.ungroupings ?? []) : [];
 }
 
 interface JoinDependency {
@@ -524,13 +547,11 @@ function expandRefUsage(
   givenUsage: GivenUsage;
   missingFields: FieldUsage;
   activeJoins: ActiveJoin[];
-  ungroupings: AggregateUngrouping[];
 } {
   const seen: Record<string, FieldUsageEntry> = {};
   const missingFields: FieldUsage = [];
   const toProcess: FieldUsage = [];
   const activeJoinGraph: Record<string, JoinDependency> = {};
-  const ungroupings: AggregateUngrouping[] = [];
   const givenUsage: GivenUsage = [];
   const seenGivens = new Set<GivenID>();
   function addGivens(items: GivenUsage): void {
@@ -661,10 +682,6 @@ function expandRefUsage(
           toProcess.push(inPlace);
         }
       }
-
-      if (def.ungroupings) {
-        ungroupings.push(...joinedUngroupings(refPath, def.ungroupings));
-      }
     }
 
     // Track the joins along the path.  A path which ends at a join and carries
@@ -696,7 +713,6 @@ function expandRefUsage(
     givenUsage,
     missingFields,
     activeJoins,
-    ungroupings,
   };
 }
 
