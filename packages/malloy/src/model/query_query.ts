@@ -3642,7 +3642,7 @@ export class QueryQuery extends QueryField {
       // The internal names (the keys, `__tail`) are none of the names the
       // nest's stages define.
       const taken = new Set([
-        ...firstStageFields.map(activeName),
+        ...firstStageFields.flatMap(f => [activeName(f), f.name]),
         ...nest.turtleDef.pipeline.slice(1).flatMap(stageNames),
       ]);
       const parentKeys = this.tailKeys(nest, taken);

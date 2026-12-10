@@ -766,6 +766,36 @@ test('a limited select: another query reads orders only by sortable fields', asy
   expect(sql).not.toMatch(/ORDER BY 1 /i);
 });
 
+// A first stage field is a column of the tail query's rows by its stored
+// name, which a key's name has to avoid as well as its output name.
+test('a key avoids the stored name of a renamed first stage field', async () => {
+  const dialect = testDatabase.dialect;
+  const saved = dialect.supportsPipelinesInViews;
+  dialect.supportsPipelinesInViews = false;
+  try {
+    const {sql} = await runQuery(
+      testModel.model,
+      `
+      run: db.sql("""
+        select {'a': state} as __k0, popular_name, births
+        from malloytest.state_facts
+      """) extend { rename: renamed is __k0 } -> {
+        group_by: popular_name
+        nest: n is {
+          group_by: renamed
+          aggregate: b is births.sum()
+        } -> {
+          aggregate: k is count()
+        }
+      }
+    `
+    );
+    expect(sql).not.toMatch(/as "__k0", [^\n]*as "__k0"/);
+  } finally {
+    dialect.supportsPipelinesInViews = saved;
+  }
+});
+
 test('a limit breaks ties where it holds a tail query, and only there', async () => {
   const query = `
     run: flights -> {
