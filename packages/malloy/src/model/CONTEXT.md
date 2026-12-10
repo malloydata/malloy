@@ -522,7 +522,7 @@ Rules that hold across files:
   `QuerySegment` (usage summaries, joins, ungroupings) has to be carried there
   too, or it is lost on these dialects only.
 
-`test/src/nesting/nest_tail_queries.db-duckdb.spec.ts` runs each query in place and
+`test/src/nesting/nest_tail_queries.spec.ts` runs each query in place and
 with DuckDB's `supportsPipelinesInViews` off, and compares the results.
 
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
