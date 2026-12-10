@@ -947,7 +947,11 @@ export class QueryQuery extends QueryField {
             case 'sql native':
             case 'record':
             case 'array': {
-              fields.push({...fOut, ...common});
+              // The stage writes the column under its output name, so a
+              // renamed field is read by that name in the next stage.
+              const fd = {...fOut, name, ...common};
+              delete fd.as;
+              fields.push(fd);
               break;
             }
             default:
