@@ -18,8 +18,6 @@ import type {
 } from '../../../model/malloy_types';
 import {
   TD,
-  exprHasE,
-  exprHasKids,
   isSourceDef,
   arrayQueryOnlyAggregates,
   arrayQueryReturnsValue,
@@ -443,6 +441,12 @@ function queriedJoin(
       message: `'${name}' cannot be ${queried}`,
     };
   }
+  if (ref.fieldReference.path.length > 1) {
+    return {
+      code: 'join-query-not-supported',
+      message: `'${name}' is reached through a join; for now only a join_many of the source itself can be ${queried}`,
+    };
+  }
   if (join.join !== 'many') {
     return {
       code: 'join-query-not-many',
@@ -495,13 +499,9 @@ function joinQueryNode(
   pipeline: PipeSegment[],
   exists: boolean
 ): JoinQueryExpr {
-  // The row's side of each key, in the terms of the row the query is
-  // written in: the join's `on:` names fields from the source which
-  // declares the join.
-  const prefix = join.path.slice(0, -1);
   return {
     node: 'joinQuery',
-    kids: {rowKeys: join.keys.map(k => prefixPaths(k.row, prefix))},
+    kids: {rowKeys: join.keys.map(k => k.row)},
     path: join.path,
     joinedKeys: join.keys.map(k => k.joined),
     pipeline,
@@ -669,31 +669,6 @@ function joinKeys(
     keys.push({joined: joined.path.slice(1), row});
   }
   return keys;
-}
-
-/** `e`, with `prefix` in front of the path of each field it names. */
-function prefixPaths(e: Expr, prefix: string[]): Expr {
-  if (prefix.length === 0) return e;
-  if (e.node === 'field') return {...e, path: [...prefix, ...e.path]};
-  if (e.node === 'joinQuery') {
-    return {
-      ...e,
-      path: [...prefix, ...e.path],
-      kids: {rowKeys: e.kids.rowKeys.map(k => prefixPaths(k, prefix))},
-    };
-  }
-  if (exprHasKids(e)) {
-    const kids: Record<string, Expr | Expr[]> = {};
-    for (const [k, kid] of Object.entries(e.kids)) {
-      kids[k] = Array.isArray(kid)
-        ? kid.map(x => prefixPaths(x, prefix))
-        : prefixPaths(kid, prefix);
-    }
-    // Rebuilding a node of the union generically, as `exprMap` does.
-    return {...e, kids} as Expr;
-  }
-  if (exprHasE(e)) return {...e, e: prefixPaths(e.e, prefix)} as Expr;
-  return e;
 }
 
 /**

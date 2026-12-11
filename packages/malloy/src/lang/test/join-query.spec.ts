@@ -106,25 +106,6 @@ describe('queries on a join_many', () => {
     });
   });
 
-  test('on a join reached through a join_one, the row keys are on its path', () => {
-    const m = withOrders`
-      }
-      source: wrapped is b extend {
-        join_one: u is users on u.astr = astr
-        dimension: n is u.orders -> { aggregate: c is count() }
-      }
-    `;
-    expect(m).toTranslate();
-    const wrapped = m.translator.getSourceDef('wrapped');
-    const n = wrapped?.fields.find(f => f.name === 'n');
-    expect(n).toMatchObject({
-      e: {
-        path: ['u', 'orders'],
-        kids: {rowKeys: [{node: 'field', path: ['u', 'astr']}]},
-      },
-    });
-  });
-
   test('rows: any other query is an array of records', () => {
     const m = withOrders`
         dimension: top is orders -> {
@@ -161,23 +142,6 @@ describe('queries on a join_many', () => {
       run: users -> { group_by: astr, n, m }
     `);
     expect(sql.match(/LEFT JOIN/g)).toHaveLength(2);
-  });
-
-  test('an arrow read in the join of the struct its key reads is refused', () => {
-    expect(() =>
-      compiledSQL(withOrders`
-        }
-        source: picky is users extend {
-          where: exists orders -> { where: ai > 1 }
-        }
-        source: outer is b extend {
-          join_one: picky on picky.astr = astr
-        }
-        run: outer -> { group_by: picky.astr }
-      `)
-    ).toThrow(
-      "A query on 'orders' cannot be read in the join of 'picky', because its key reads 'picky'; read it outside that join"
-    );
   });
 
   test('an unnest before the join its key reads is refused', () => {
@@ -230,30 +194,41 @@ describe('queries on a join_many', () => {
     expect(sql.match(/LEFT JOIN/g)).toHaveLength(1);
   });
 
-  test("a query on a join in another join's on:, reached through a path", () => {
-    expect(() =>
-      compiledSQL(withOrders`
-        }
-        source: mid is a extend {
-          join_many: other is ab on other.astr = astr
-          join_many: o2 is ab
-            on o2.ai = other -> { aggregate: c is count() }
-        }
-        source: outer is b extend {
-          join_one: u is mid on u.astr = astr
-          dimension: n is u.o2 -> { aggregate: c is count() }
-        }
-        run: outer -> { group_by: n }
-      `)
-    ).not.toThrow();
-  });
-
   test('an on: which is not boolean is reported once', () => {
     expect(withOrders`
         join_many: o2 is ab on o2.astr
         dimension: n is o2 -> { aggregate: c is count() }
       }
     `).toLog(errorMessage('join conditions must be boolean expressions'));
+  });
+
+  test('read through a join is refused, for now', () => {
+    expect(() =>
+      compiledSQL(withOrders`
+          dimension: n is orders -> { aggregate: c is count() }
+        }
+        source: outer is b extend {
+          join_one: u is users on u.astr = astr
+        }
+        run: outer -> { group_by: u.n }
+      `)
+    ).toThrow(
+      "A query on 'orders' is read through the join 'u'; for now it can be read only in a query on the source which declares 'orders'"
+    );
+  });
+
+  test('a join_many reached through a join is refused, for now', () => {
+    expect(withOrders`
+        }
+        source: outer is b extend {
+          join_one: u is users on u.astr = astr
+          dimension: n is u.orders -> { aggregate: c is count() }
+        }
+    `).toLog(
+      errorMessage(
+        "'u.orders' is reached through a join; for now only a join_many of the source itself can be queried with ->"
+      )
+    );
   });
 
   describe('exists', () => {

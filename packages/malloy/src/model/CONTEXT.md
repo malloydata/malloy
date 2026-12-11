@@ -526,6 +526,10 @@ Rules that hold across files:
 
 - The join itself is never activated: the node's field usage is the row's side
   of the keys (`kids.rowKeys`), so the row is not fanned out to the join.
+- For now a query on a join is read only in a query on the source which
+  declares the join: one read through a join of the query's source is refused
+  (`joinQuerySQL`), and the translator refuses one on a join reached through a
+  path.
 - Keyed queries are joined only when the stage's FROM is written (`fromSQL`),
   after every expression of the stage is compiled; a stage that compiles no
   `joinQuery` node gets the FROM it would have without them. `generateSQLJoins`
@@ -533,9 +537,9 @@ Rules that hold across files:
   (`FromClause`). A keyed join goes right after the clause that brings in the
   last struct its row keys read, through the dimensions they name
   (`structsRead`). A clause that reads a keyed join placed at or after it is
-  refused: a joined source's `where:` that reads a query on a join keyed through
-  that source, or an unnest of a query's rows whose key reads a join of the same
-  source, since a source's arrays are joined before its other joins.
+  refused: an unnest of a query's rows whose key reads a join of the same
+  source, since a source's arrays are joined before its other joins, or a join
+  whose `on:` reads a query keyed through that join.
 - The keyed query's segments are built in `query_query.ts` (`keyedStage`, and
   `tailQuerySegment` for rows), as a tail query's are: a field the translator
   adds to a `QuerySegment` has to be carried there too. Its timezone is the

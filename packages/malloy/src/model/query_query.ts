@@ -3504,6 +3504,15 @@ export class QueryQuery extends QueryField {
         this.fieldDef.location
       );
     }
+    // For now a query on a join is read only in the source which joins it,
+    // not through a join of the query's source.
+    if (q.context !== this.parent) {
+      throw new MalloyCompileError(
+        `A query on '${expr.path.join('.')}' is read through the join '${activeName(q.context.structDef)}'; for now it can be read only in a query on the source which declares '${expr.path.join('.')}'`,
+        'join-query-not-supported',
+        this.fieldDef.location
+      );
+    }
     const quote = (n: string) => this.parent.dialect.sqlQuoteIdentifier(n);
     const [stage] = expr.pipeline;
     if (!isQuerySegment(stage)) {
