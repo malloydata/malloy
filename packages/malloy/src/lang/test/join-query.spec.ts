@@ -271,6 +271,25 @@ describe('queries on a join_many', () => {
       `).toLog(errorMessage(/have nothing to ungroup in a query on 'orders'/));
     });
 
+    test('rows of more than one stage on a dialect which nests only one', () => {
+      expect(
+        makeModelFunc({
+          prefix: `
+          ##! experimental.array_queries
+          source: users is _presto_.table('aTable') extend {
+            join_many: orders is _presto_.table('aTable') on orders.astr = astr
+        `,
+        })`
+            dimension: n is orders -> { group_by: ai } -> { select: ai }
+          }
+        `
+      ).toLog(
+        errorMessage(
+          "The presto dialect cannot return the rows of a query on 'orders' with more than one stage"
+        )
+      );
+    });
+
     test('rows on a dialect without nesting', () => {
       expect(
         makeModelFunc({

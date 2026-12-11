@@ -9,12 +9,13 @@ import './parse-expects';
 /*
  * A nest of more than one stage whose first stage is grouped runs its later
  * stages as a query of its first stage's rows (`runsAsTailQuery`) where the
- * dialect cannot run them in place.
+ * dialect cannot run them in place but `supportsTailQueries` (Snowflake), and
+ * is refused where it does neither (Presto).
  */
 describe('nest tail queries', () => {
-  test('a grouped first stage runs on a dialect which cannot nest pipelines', () => {
+  test('a grouped first stage runs as a tail query', () => {
     expect(model`
-      source: p is _presto_.table('aTable')
+      source: p is _snowflake_.table('aTable')
       run: p -> {
         group_by: astr
         nest: n is {
@@ -26,16 +27,16 @@ describe('nest tail queries', () => {
     `).toTranslate();
   });
 
-  test('a select: stage with a stage after it runs there, but not first', () => {
+  test('a select: stage with a stage after it runs in a tail query, but not first', () => {
     expect(model`
-      source: p is _presto_.table('aTable')
+      source: p is _snowflake_.table('aTable')
       run: p -> {
         group_by: astr
         nest: n is { group_by: ai } -> { select: ai; limit: 2 } -> { select: ai }
       }
     `).toTranslate();
     expect(model`
-      source: p is _presto_.table('aTable')
+      source: p is _snowflake_.table('aTable')
       run: p -> { group_by: astr; nest: n is { select: ai } -> { select: ai } }
     `).toLog(
       errorMessage(
@@ -43,7 +44,7 @@ describe('nest tail queries', () => {
       )
     );
     expect(model`
-      source: p is _presto_.table('aTable')
+      source: p is _snowflake_.table('aTable')
       run: p -> { group_by: astr; nest: n is { index: astr } -> { select: fieldName } }
     `).toLog(
       errorMessage(
@@ -52,9 +53,9 @@ describe('nest tail queries', () => {
     );
   });
 
-  test('an index: stage after the first is refused there', () => {
+  test('an index: stage after the first is refused in a tail query', () => {
     expect(model`
-      source: p is _presto_.table('aTable')
+      source: p is _snowflake_.table('aTable')
       run: p -> { group_by: astr; nest: n is { group_by: ai } -> { index: ai } }
     `).toLog(
       errorMessage(
@@ -63,9 +64,9 @@ describe('nest tail queries', () => {
     );
   });
 
-  test('calculate: in a nested select: is refused there', () => {
+  test('calculate: in a nested select: is refused in a tail query', () => {
     expect(model`
-      source: p is _presto_.table('aTable')
+      source: p is _snowflake_.table('aTable')
       run: p -> {
         group_by: astr
         nest: n is { group_by: ai } -> { select: ai; calculate: r is row_number() }
@@ -73,5 +74,36 @@ describe('nest tail queries', () => {
     `).toLog(
       errorMessage(/does not support 'calculate:' in a nested 'select:'/)
     );
+  });
+
+  test('a multi-stage nest is refused where the dialect runs no tail queries', () => {
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> { group_by: astr; nest: n is { group_by: ai } -> { select: ai } }
+    `).toLog(
+      errorMessage(
+        /does not support a multi-stage pipeline \('->'\) in a nested query/
+      )
+    );
+  });
+
+  test('a one-stage nest is not held to tail query rules where none run', () => {
+    expect(model`
+      source: p is _presto_.table('aTable')
+      run: p -> {
+        group_by: astr
+        nest: n is { select: ai; calculate: r is row_number() }
+      }
+    `).toTranslate();
+  });
+
+  test('a one-stage nested select: with calculate: is not in a tail query', () => {
+    expect(model`
+      source: p is _snowflake_.table('aTable')
+      run: p -> {
+        group_by: astr
+        nest: n is { select: ai; calculate: r is row_number() }
+      }
+    `).toTranslate();
   });
 });

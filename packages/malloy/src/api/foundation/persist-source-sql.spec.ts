@@ -94,33 +94,4 @@ describe('PersistSource build key matches serve-time manifest lookup', () => {
 
     expect(routedSQL(model, 'db_rollup', '_db_')).toContain(MATERIALIZED);
   });
-
-  // Read by a tail query (Presto runs a multi-stage nest as one), a query's
-  // limit: breaks ties when it runs inline, but the SQL its build ID is
-  // computed from has no tie-break, as the build's SQL has none, so the built
-  // table is still found.
-  test('a persist source with a limit: routes to the materialized table', () => {
-    const model = modelOf(`
-      ##! experimental.persistence
-      #@ persist
-      source: db_top is _presto_.table('aTable') -> {
-        group_by: astr, ai
-        aggregate: n is count()
-        order_by: n desc
-        limit: 3
-      }
-      run: db_top -> {
-        group_by: astr
-        nest: t is { group_by: ai } -> { select: ai }
-      }
-    `);
-
-    expect(persistSourceNamed(model, 'db_top').getSQL()).not.toContain(
-      '"astr" ASC'
-    );
-    expect(model.getPreparedQuery().getPreparedResult().sql).toMatch(
-      /ORDER BY "n" desc,\s*"astr" ASC,\s*"ai" ASC/
-    );
-    expect(routedSQL(model, 'db_top', '_presto_')).toContain(MATERIALIZED);
-  });
 });

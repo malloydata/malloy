@@ -372,14 +372,6 @@ const rowsModel = `
         group_by: origin
         aggregate: pct is count() / all(count())
       }
-      busiest is flights -> {
-        group_by: destination
-        aggregate: c is count()
-      } -> {
-        select: destination, c
-        order_by: c desc
-        limit: 1
-      }
       long_routes is flights -> {
         where: distance > 2500
         group_by: origin, destination
@@ -390,6 +382,11 @@ const rowsModel = `
 `;
 const rowsTestModel = wrapTestModel(testDatabase, rowsModel);
 const nests = testDatabase.dialect.supportsNesting;
+// A rows query of more than one stage is a multi-stage nest.
+const stages =
+  nests &&
+  (testDatabase.dialect.supportsPipelinesInViews ||
+    testDatabase.dialect.supportsTailQueries);
 
 describe('rows', () => {
   test.when(nests)('per row of the source, ordered and limited', async () => {
@@ -426,9 +423,18 @@ describe('rows', () => {
     );
   });
 
-  test.when(nests)('more than one stage', async () => {
+  test.when(stages)('more than one stage', async () => {
     await expect(`
-      run: carriers -> {
+      run: carriers extend {
+        dimension: busiest is flights -> {
+          group_by: destination
+          aggregate: c is count()
+        } -> {
+          select: destination, c
+          order_by: c desc
+          limit: 1
+        }
+      } -> {
         where: code = 'AA'
         select: code, busiest
       }

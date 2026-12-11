@@ -312,10 +312,12 @@ it('properly quotes nested field names', async () => {
 // A nest's output field names are the user's, so every place a stage
 // declares or reads them has to quote them -- including the row type a
 // multi-stage nest builds to carry its first stage into its second.
-test.when(testDatabase.dialect.supportsNesting)(
-  'properly quotes nested field names through a second stage',
-  async () => {
-    await expect(`
+test.when(
+  testDatabase.dialect.supportsNesting &&
+    (testDatabase.dialect.supportsPipelinesInViews ||
+      testDatabase.dialect.supportsTailQueries)
+)('properly quotes nested field names through a second stage', async () => {
+  await expect(`
       run: db.table('malloytest.state_facts') -> {
         where: state = 'CA'
         group_by: popular_name
@@ -327,7 +329,6 @@ test.when(testDatabase.dialect.supportsNesting)(
           aggregate: t is n.sum()
         }
       }`).toMatchResult(testModel, {
-      counted: [{'order': 'CA', 't': 1}],
-    });
-  }
-);
+    counted: [{'order': 'CA', 't': 1}],
+  });
+});

@@ -43,7 +43,6 @@ import type {
   PrepareResultOptions,
 } from './malloy_types';
 import {
-  canOrderBy,
   isRawSegment,
   isSourceDef,
   isQuerySegment,
@@ -340,36 +339,6 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
   return found;
 }
 
-/**
- * The output fields of `result` which break ties under its `limit:`: its
- * dimensions (every output field of a `select:`) that an ORDER BY can sort.
- * Rows are unique on its dimensions, or the same where they aren't.
- */
-function tieBreakFields(result: FieldInstanceResult): string[] {
-  return result.fieldNames(
-    fi =>
-      fi.fieldUsage.type === 'result' &&
-      isScalarField(fi.f) &&
-      canOrderBy(fi.f.fieldDef.type)
-  );
-}
-
-/**
- * Does a stage of `pipeline`, at any depth of nesting, hold a nest whose
- * later stages run as a tail query? Such a stage reads its input twice.
- */
-function holdsTailQuery(pipeline: PipeSegment[], dialect: Dialect): boolean {
-  return pipeline.some(
-    segment =>
-      isQuerySegment(segment) &&
-      segment.queryFields.some(
-        f =>
-          f.type === 'turtle' &&
-          (runsAsTailQuery(f, dialect) || holdsTailQuery(f.pipeline, dialect))
-      )
-  );
-}
-
 /** A grouped stage of the group-set stream, and its columns, quoted. */
 interface Stream {
   stage: string;
@@ -527,23 +496,6 @@ export class QueryQuery extends QueryField {
   resultStage: string | undefined;
   stageWriter: StageWriter | undefined;
   isJoinedSubquery: boolean; // this query is a joined subquery.
-  // A query which runs a tail query reads this query's rows, directly or
-  // through other queries, so an engine can compute them twice (see "Tail
-  // queries" in CONTEXT.md).
-  readTwice = false;
-
-  /**
-   * Are this stage's rows computed twice? They are where a query that reads
-   * them runs a tail query: a later stage of this pipeline, or (`readTwice`)
-   * a query this one is a source or join of. Its `limit:`s, its own and its
-   * nests', then break ties, so both reads keep the same rows.
-   */
-  private computedTwice(): boolean {
-    return (
-      this.readTwice ||
-      holdsTailQuery(this.fieldDef.pipeline.slice(1), this.parent.dialect)
-    );
-  }
   // For each nest whose later stages ran as a tail query, the SQL which takes
   // that query's value in the stage which aggregates the nest
   // (generateTailQueries sets it, generateTurtleSQL reads it).
@@ -1262,16 +1214,12 @@ export class QueryQuery extends QueryField {
           return tableName;
         }
 
-        // Not in the manifest: compile it inline. Its rows are computed
-        // twice where this stage's are, or where this stage holds a tail
-        // query.
+        // Not in manifest - compile normally
         const ret = this.compileQueryToStages(
           qs.structDef.query,
           qs.prepareResultOptions,
           stageWriter,
-          qs.parent !== undefined,
-          this.readTwice ||
-            holdsTailQuery(this.fieldDef.pipeline, this.parent.dialect)
+          qs.parent !== undefined
         );
         return ret.lastStageName;
       }
@@ -1286,13 +1234,10 @@ export class QueryQuery extends QueryField {
    * A compile callback which writes to its own StageWriter rather than the
    * one this query is building, so the SQL comes back as a string. Both the
    * manifest lookup and inline expansion need a source's SQL in that form.
-   * Its query's `limit:` breaks no ties: a persisted source's build ID is
-   * computed from this SQL, and the build compiles the query without them.
    */
   protected isolatedQueryCompiler(): CompileQueryCallback {
     return (query, opts) =>
-      this.compileQueryToStages(query, opts ?? {}, undefined, false, false)
-        .sql!;
+      this.compileQueryToStages(query, opts ?? {}, undefined, false).sql!;
   }
 
   /**
@@ -1304,16 +1249,13 @@ export class QueryQuery extends QueryField {
    * @param stageWriter If provided, stages are added to this writer and lastStageName is returned.
    *                    If undefined, a new isolated writer is created and full SQL is returned.
    * @param isJoinedSubquery Whether this is a joined subquery
-   * @param readTwice Whether the query's rows are computed twice
-   *   (`QueryQuery.readTwice`)
    * @returns { lastStageName, stageWriter, sql } - sql is only set if stageWriter was undefined
    */
   compileQueryToStages(
     query: Query,
     prepareResultOptions: PrepareResultOptions,
     stageWriter: StageWriter | undefined,
-    isJoinedSubquery: boolean,
-    readTwice: boolean
+    isJoinedSubquery: boolean
   ): {lastStageName: string; stageWriter: StageWriter; sql?: string} {
     const turtleDef: TurtleDefPlusFilters = {
       type: 'turtle',
@@ -1362,7 +1304,6 @@ export class QueryQuery extends QueryField {
       this.structRefToQueryStruct
     );
 
-    q.readTwice = readTwice;
     const ret = q.generateSQLFromPipeline(writer);
 
     return {
@@ -1877,12 +1818,7 @@ export class QueryQuery extends QueryField {
       arrayJoins = this.collectArrayJoins(rootJoin);
     }
 
-    const breakTies = queryDef.limit !== undefined && this.computedTwice();
-    if (
-      this.firstSegment.type === 'project' &&
-      !queryDef.orderBy &&
-      !breakTies
-    ) {
+    if (this.firstSegment.type === 'project' && !queryDef.orderBy) {
       // For project without explicit ordering, we still need array ordinality
       // ordering if the dialect requires it
       if (arrayJoins.length === 0) {
@@ -1909,25 +1845,7 @@ export class QueryQuery extends QueryField {
       return [];
     }
 
-    // A select: with no order_by: has no order of its own; where it breaks
-    // ties, only fields the dialect can sort order it.
-    const defaultOrder =
-      breakTies && this.firstSegment.type === 'project'
-        ? []
-        : resultStruct.calculateDefaultOrderBy();
-    const orderBy = [...(queryDef.orderBy || defaultOrder)];
-    if (breakTies) {
-      const ordered = new Set(
-        orderBy.map(f =>
-          typeof f.field === 'string'
-            ? f.field
-            : resultStruct.getFieldByNumber(f.field).name
-        )
-      );
-      for (const name of tieBreakFields(resultStruct)) {
-        if (!ordered.has(name)) orderBy.push({field: name});
-      }
-    }
+    const orderBy = queryDef.orderBy || resultStruct.calculateDefaultOrderBy();
     const o: string[] = [];
     for (const f of orderBy) {
       if (typeof f.field === 'string') {
@@ -2416,7 +2334,6 @@ export class QueryQuery extends QueryField {
         if (limit) {
           limitValues[result.groupSet] = limit;
           const obSQL: string[] = [];
-          const ordered = new Set<string>();
           let orderingField;
           const orderByDef =
             (result.firstSegment as QuerySegment).orderBy ||
@@ -2432,7 +2349,6 @@ export class QueryQuery extends QueryField {
             } else {
               orderingField = result.getFieldByNumber(ordering.field);
             }
-            ordered.add(orderingField.name);
             obSQL.push(
               ' ' +
                 this.parent.dialect.sqlQuoteIdentifier(
@@ -2440,29 +2356,6 @@ export class QueryQuery extends QueryField {
                 ) +
                 ` ${ordering.dir || 'ASC'}`
             );
-          }
-
-          // A limit's dimensions break ties after its order_by: where its
-          // rows are computed twice, so both computations keep the same
-          // rows. That is where this stage's rows are computed twice, and
-          // where this result holds a tail query, which reads the stream
-          // once for its first stage's rows and once for their parents.
-          // Rows are unique on their dimensions within the partition.
-          const breaksTies =
-            this.computedTwice() ||
-            result.selectStructs(
-              [],
-              r =>
-                r !== result &&
-                runsAsTailQuery(r.turtleDef, this.parent.dialect)
-            ).length > 0;
-          const tieBreak = breaksTies ? tieBreakFields(result) : [];
-          for (const name of tieBreak) {
-            if (!ordered.has(name)) {
-              obSQL.push(
-                ` ${this.parent.dialect.sqlQuoteIdentifier(`${name}__${result.groupSet}`)} ASC`
-              );
-            }
           }
 
           // partition for a row number is the parent if it exists.
@@ -3792,10 +3685,6 @@ export class QueryQuery extends QueryField {
     this.joinQueriesWritten = true;
     const dialect = this.parent.dialect;
     const quote = (n: string) => dialect.sqlQuoteIdentifier(n);
-    // A join of this stage, so its rows are computed twice where a joined
-    // query's are.
-    const readTwice =
-      this.readTwice || holdsTailQuery(this.fieldDef.pipeline, dialect);
     return this.joinQueries.map(jq => {
       const joinDef = jq.join.structDef;
       if (!isJoinedSource(joinDef)) {
@@ -3823,8 +3712,7 @@ export class QueryQuery extends QueryField {
         };
       });
       const compile = (name: string, segment: QuerySegment) =>
-        this.compileOverRows(name, segment, source, stageWriter, readTwice)
-          .lastStageName;
+        this.compileOverRows(name, segment, source, stageWriter).lastStageName;
       const on = jq.keys
         .map((k, i) => `${jq.alias}.${quote(k)} = (${jq.rowKeys[i]})`)
         .join(' AND ');
@@ -3954,16 +3842,12 @@ export class QueryQuery extends QueryField {
     return this.genereateSQLCombineTurtles(stageWriter, stream.stage);
   }
 
-  /**
-   * `segment`, compiled as a query of `source`'s rows, which are computed
-   * twice where `readTwice`. Returns its last stage.
-   */
+  /** `segment`, compiled as a query of `source`'s rows. */
   private compileOverRows(
     name: string,
     segment: QuerySegment,
     source: SourceDef,
-    stageWriter: StageWriter,
-    readTwice = this.computedTwice()
+    stageWriter: StageWriter
   ) {
     const query = QueryQuery.makeQuery(
       {type: 'turtle', name, pipeline: [segment]},
@@ -3979,7 +3863,6 @@ export class QueryQuery extends QueryField {
       true,
       this.structRefToQueryStruct
     );
-    query.readTwice = readTwice;
     return query.generateSQLFromPipeline(stageWriter);
   }
 
@@ -4023,26 +3906,13 @@ export class QueryQuery extends QueryField {
         }
         return {name: f.name, dir: o.dir ?? 'asc'};
       });
-      // Where this stage's rows are computed twice, its other fields break
-      // ties, so both computations keep the same rows.
-      if (this.computedTwice()) {
-        const keyNames = new Set(keys.map(k => k.name));
-        for (const f of fields) {
-          if (
-            !keyNames.has(f.name) &&
-            canOrderBy(f.type) &&
-            !order.some(o => o.name === f.name)
-          ) {
-            order.push({name: f.name, dir: 'asc'});
-          }
-        }
-      }
       const over = [
         keys.length > 0
           ? `PARTITION BY ${keys.map(k => quote(k.name)).join(', ')}`
           : '',
-        // Databricks requires a window to be ordered; with no field it can
-        // sort, NULL orders it (a number would be a column position on MySQL).
+        // Snowflake requires ROW_NUMBER's window to be ordered; with no
+        // order_by:, NULL orders it (a number would be a column position on
+        // MySQL).
         dialect.sqlOrderBy(
           order.length > 0
             ? order.map(o => `${quote(o.name)} ${o.dir}`)
@@ -4358,7 +4228,7 @@ export class QueryQuery extends QueryField {
         type: 'finalize',
       };
       pipeline.shift();
-      for (const [i, transform] of pipeline.entries()) {
+      for (const transform of pipeline) {
         const parentArg = this.parent.parent
           ? {struct: this.parent.parent}
           : {model: this.parent.getModel()};
@@ -4375,9 +4245,6 @@ export class QueryQuery extends QueryField {
           this.isJoinedSubquery,
           this.structRefToQueryStruct
         );
-        q.readTwice =
-          this.readTwice ||
-          holdsTailQuery(pipeline.slice(i + 1), this.parent.dialect);
         q.prepare(stageWriter);
         lastStageName = q.generateSQL(stageWriter);
         outputStruct = q.getResultStructDef();

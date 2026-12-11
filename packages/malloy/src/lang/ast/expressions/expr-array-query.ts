@@ -38,6 +38,7 @@ import {
   mergeRefSummaries,
 } from '../../composite-source-utils';
 import {exprWalk} from '../../../model/utils';
+import {unsupportedStage} from '../../../model/nest-capability';
 import {errorFor} from '../ast-utils';
 import {ErrorFactory} from '../error-factory';
 import {StaticSourceSpace} from '../field-space/static-space';
@@ -271,11 +272,18 @@ export class ExprArrayQuery extends ExpressionDef {
         `A query on '${name}' gives one value from one stage of \`aggregate:\` with one field, or rows from a last stage with \`group_by:\` or \`select:\``
       );
     }
+    // The rows are a nest of the keyed query, so the dialect has to be able
+    // to nest this pipeline.
     const dialect = fs.dialectObj();
-    if (dialect !== undefined && !dialect.supportsNesting) {
+    const unsupported = dialect && unsupportedStage(pipeline, dialect);
+    if (dialect && unsupported) {
       return this.loggedErrorExpr(
         'join-query-not-supported',
-        `The ${dialect.name} dialect cannot return the rows of a query on '${name}'; one stage of \`aggregate:\` with one field gives a value`
+        unsupported === 'nesting-unsupported'
+          ? `The ${dialect.name} dialect cannot return the rows of a query on '${name}'; one stage of \`aggregate:\` with one field gives a value`
+          : unsupported === 'nested-multi-stage-unsupported'
+            ? `The ${dialect.name} dialect cannot return the rows of a query on '${name}' with more than one stage`
+            : `The ${dialect.name} dialect cannot return the rows of this query on '${name}' (${unsupported})`
       );
     }
     return joinQueryValue(value, {

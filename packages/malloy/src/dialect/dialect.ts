@@ -363,11 +363,16 @@ export abstract class Dialect {
   }
 
   // Can a nest's later stages run in place, as a correlated subquery over
-  // its first stage's array? Where they can't, a nest whose first stage is
-  // grouped runs them as a query of its first stage's rows
-  // (`runsAsTailQuery`), and a nest whose first stage is a `select:` with a
-  // stage after it is refused.
+  // its first stage's array? Where they can't, they run as a tail query if
+  // `supportsTailQueries`, and the nest is refused if not.
   supportsPipelinesInViews = true;
+
+  // Where `supportsPipelinesInViews` is false, can a nest whose first stage
+  // is grouped run its later stages as a query of its first stage's rows
+  // (`runsAsTailQuery`)? A tail query reads its stream twice, so the engine
+  // has to compute a CTE that is read twice only once, or a `limit:` that
+  // cuts a tie keeps different rows in each read. Off by default.
+  supportsTailQueries = false;
 
   // Can the dialect apply a `limit:` to a nested `select:` (a projection
   // nest)? A projection has no group-by keys to ROW_NUMBER-shave on, so the
@@ -719,12 +724,13 @@ export abstract class Dialect {
   }
 
   /**
-   * `arraySQL`, with an empty array where it is NULL. Every dialect with
-   * `supportsNesting` implements it.
+   * `arraySQL`, with an empty array where it is NULL. Every dialect which runs
+   * multi-stage nests (`supportsPipelinesInViews` or `supportsTailQueries`)
+   * implements it.
    */
   sqlArrayOrEmpty(_arraySQL: string): string {
     throw new Error(
-      `Internal Error: the ${this.name} dialect has supportsNesting but does not implement sqlArrayOrEmpty`
+      `Internal Error: the ${this.name} dialect runs multi-stage nests but does not implement sqlArrayOrEmpty`
     );
   }
 

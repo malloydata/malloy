@@ -13,9 +13,9 @@ afterAll(() => testDatabase.shutdown());
 /*
  * A nest of more than one stage runs its later stages as a query of its first
  * stage's rows (`runsAsTailQuery`) on a dialect without
- * `supportsPipelinesInViews`. DuckDB runs them in place, and runs tail queries
- * with that flag off, so each query here runs both ways and the results must
- * be the same.
+ * `supportsPipelinesInViews` which `supportsTailQueries`. DuckDB runs them in
+ * place, and runs tail queries with those flags flipped (`asTailQueries`), so
+ * each query here runs both ways and the results must be the same.
  */
 const model = `
   source: flights is db.table('malloytest.flights') extend {
@@ -44,19 +44,25 @@ function rows(data: unknown): string {
   );
 }
 
+// Runs `fn` with DuckDB set to run multi-stage nests as tail queries.
+async function asTailQueries<T>(fn: () => Promise<T>): Promise<T> {
+  const dialect = testDatabase.dialect;
+  const saved = [dialect.supportsPipelinesInViews, dialect.supportsTailQueries];
+  dialect.supportsPipelinesInViews = false;
+  dialect.supportsTailQueries = true;
+  try {
+    return await fn();
+  } finally {
+    [dialect.supportsPipelinesInViews, dialect.supportsTailQueries] = saved;
+  }
+}
+
 async function bothWays(query: string) {
   const inPlace = await runQuery(testModel.model, query);
-  const dialect = testDatabase.dialect;
-  const saved = dialect.supportsPipelinesInViews;
-  dialect.supportsPipelinesInViews = false;
-  try {
-    const tailed = await runQuery(testModel.model, query);
-    // It does run as a tail query.
-    expect(tailed.sql).toContain('__tail');
-    expect(rows(tailed.data)).toEqual(rows(inPlace.data));
-  } finally {
-    dialect.supportsPipelinesInViews = saved;
-  }
+  const tailed = await asTailQueries(() => runQuery(testModel.model, query));
+  // It does run as a tail query.
+  expect(tailed.sql).toContain('__tail');
+  expect(rows(tailed.data)).toEqual(rows(inPlace.data));
 }
 
 describe('a tail query gives what in place gives', () => {
@@ -711,200 +717,23 @@ describe('a tail query gives what in place gives', () => {
   });
 });
 
-// Run in a tail query, a limited select: between stages breaks ties on its
-// other fields only where its rows are computed twice: here they aren't.
-test('a limited select: between stages adds no order of its own', async () => {
-  const dialect = testDatabase.dialect;
-  const saved = dialect.supportsPipelinesInViews;
-  dialect.supportsPipelinesInViews = false;
-  try {
-    const {sql} = await runQuery(
-      testModel.model,
-      `
-      run: flights -> {
-        group_by: carrier
-        nest: n is {
-          group_by: destination
-          aggregate: c is count()
-        } -> {
-          select: big is c > 10, destination
-          order_by: big desc
-          limit: 2
-        } -> {
-          aggregate: k is count()
-        }
-      }
-    `
-    );
-    expect(sql).toMatch(/ORDER BY "big" desc/i);
-    expect(sql).not.toMatch(/"big" desc[^)]*"destination"/i);
-
-    // Read twice by a tail query, the same select: breaks ties.
-    const read = await runQuery(
-      testModel.model,
-      `
-      query: q is flights -> {
-        group_by: carrier
-        nest: n is {
-          group_by: destination
-          aggregate: c is count()
-        } -> {
-          select: big is c > 10, destination
-          order_by: big desc
-          limit: 2
-        } -> {
-          aggregate: k is count()
-        }
-      }
-      run: q -> {
-        group_by: carrier
-        nest: t is { group_by: carrier } -> { select: carrier }
-      }
-    `
-    );
-    expect(read.sql).toMatch(/"big" desc[^)]*"destination" asc/i);
-  } finally {
-    dialect.supportsPipelinesInViews = saved;
-  }
-});
-
-// A query's limit: breaks ties only where a query that reads it runs a tail
-// query, which computes it twice. A tie that two reads break differently
-// can't be forced on a local engine, so these check the SQL.
-test("a source's limit breaks ties only where a tail query reads it", async () => {
-  const source = `
-    db.table('malloytest.state_facts') -> {
-      group_by: popular_name
-      aggregate: c is count()
-      order_by: c
-      limit: 1
-    }
-  `;
-  const tieBreak = /ORDER BY 2 asc[^,\n]*,1 asc/i;
-  const plain = await runQuery(
-    testModel.model,
-    `run: ${source} -> { select: popular_name }`
-  );
-  expect(plain.sql).not.toMatch(tieBreak);
-  const dialect = testDatabase.dialect;
-  const saved = dialect.supportsPipelinesInViews;
-  dialect.supportsPipelinesInViews = false;
-  try {
-    const tailed = await runQuery(
-      testModel.model,
-      `
-      run: ${source} -> {
-        group_by: popular_name
-        nest: n is {
-          group_by: c
-          aggregate: k is count()
-        } -> {
-          aggregate: t is k.sum()
-        }
-      }
-    `
-    );
-    expect(tailed.sql).toMatch(tieBreak);
-  } finally {
-    dialect.supportsPipelinesInViews = saved;
-  }
-});
-
-// Where it breaks ties, a select: with no order_by: orders only by fields
-// the dialect can sort (BigQuery can't sort JSON), not by the default
-// order's first field.
-test('a select: read twice orders only by sortable fields', async () => {
-  const dialect = testDatabase.dialect;
-  const saved = dialect.supportsPipelinesInViews;
-  dialect.supportsPipelinesInViews = false;
-  try {
-    const {sql} = await runQuery(
-      testModel.model,
-      `
-      run: db.sql("""
-        select '{}'::JSON as j, state from malloytest.state_facts
-      """) -> {
-        select: j, state
-        limit: 2
-      } -> {
-        group_by: state
-        nest: n is {
-          group_by: state
-          aggregate: k is count()
-        } -> {
-          aggregate: t is k.sum()
-        }
-      }
-    `
-    );
-    expect(sql).toMatch(/ORDER BY 2 asc[^\n]*\s+LIMIT 2/i);
-    expect(sql).not.toMatch(/ORDER BY 1 [^\n]*\s+LIMIT 2/i);
-  } finally {
-    dialect.supportsPipelinesInViews = saved;
-  }
-});
-
 // A first stage field is a column of the tail query's rows by its stored
 // name, which a key's name has to avoid as well as its output name.
 test('a key avoids the stored name of a renamed first stage field', async () => {
-  const dialect = testDatabase.dialect;
-  const saved = dialect.supportsPipelinesInViews;
-  dialect.supportsPipelinesInViews = false;
-  try {
-    const {sql} = await runQuery(
-      testModel.model,
-      `
-      run: db.sql("""
-        select {'a': state} as __k0, popular_name, births
-        from malloytest.state_facts
-      """) extend { rename: renamed is __k0 } -> {
-        group_by: popular_name
-        nest: n is {
-          group_by: renamed
-          aggregate: b is births.sum()
-        } -> {
-          aggregate: k is count()
-        }
+  await bothWays(`
+    run: db.sql("""
+      select {'a': state} as __k0, popular_name, births
+      from malloytest.state_facts
+    """) extend { rename: renamed is __k0 } -> {
+      group_by: popular_name
+      nest: n is {
+        group_by: renamed
+        aggregate: b is births.sum()
+      } -> {
+        aggregate: k is count()
       }
-    `
-    );
-    expect(sql).not.toMatch(/as "__k0", [^\n]*as "__k0"/);
-  } finally {
-    dialect.supportsPipelinesInViews = saved;
-  }
-});
-
-// A nest's limit: which holds a tail query breaks ties on the nest's
-// dimensions, since the stream is read twice and both reads have to keep the
-// same rows. A tie that two reads break differently can't be forced on a
-// local engine, so this checks the SQL.
-test('a limit breaks ties where it holds a tail query, and only there', async () => {
-  const query = `
-    run: flights -> {
-      nest: least is {
-        group_by: carrier
-        aggregate: c is count()
-        order_by: c
-        limit: 1
-        nest: n is {
-          group_by: destination
-          aggregate: x is count()
-        } -> {
-          aggregate: s is x.sum()
-        }
-      }
+      order_by: popular_name
+      limit: 5
     }
-  `;
-  const tieBreak = /"c__\d+" asc, "carrier__\d+" asc/i;
-  const inPlace = await runQuery(testModel.model, query);
-  expect(inPlace.sql).not.toMatch(tieBreak);
-  const dialect = testDatabase.dialect;
-  const saved = dialect.supportsPipelinesInViews;
-  dialect.supportsPipelinesInViews = false;
-  try {
-    const tailed = await runQuery(testModel.model, query);
-    expect(tailed.sql).toMatch(tieBreak);
-  } finally {
-    dialect.supportsPipelinesInViews = saved;
-  }
+  `);
 });
