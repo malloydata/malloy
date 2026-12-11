@@ -51,6 +51,10 @@ const model = `
       }
   }
 
+
+  source: flights_with_carrier is flights extend {
+    join_one: carrier_info is carriers_with_flights on carrier = carrier_info.code
+  }
 `;
 const testModel = wrapTestModel(testDatabase, model);
 
@@ -142,6 +146,16 @@ it('in a source which extends the one with the join', async () => {
       group_by: nearest, n_flights
     }
   `).toMatchResult(testModel, {nearest: 75, n_flights: 34577});
+});
+
+it('read through a join_one', async () => {
+  await expect(`
+    run: flights_with_carrier -> {
+      where: carrier = 'AA'
+      group_by: carrier_info.n_flights
+      aggregate: flight_count
+    }
+  `).toMatchResult(testModel, {n_flights: 34577, flight_count: 34577});
 });
 
 it('a key of two columns, and a row whose key is null', async () => {

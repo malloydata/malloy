@@ -202,18 +202,20 @@ describe('queries on a join_many', () => {
     `).toLog(errorMessage('join conditions must be boolean expressions'));
   });
 
-  test('read through a join is refused, for now', () => {
+  test('an arrow read in the join of the struct its key reads is refused', () => {
     expect(() =>
       compiledSQL(withOrders`
-          dimension: n is orders -> { aggregate: c is count() }
+        }
+        source: picky is users extend {
+          where: exists orders -> { where: ai > 1 }
         }
         source: outer is b extend {
-          join_one: u is users on u.astr = astr
+          join_one: picky on picky.astr = astr
         }
-        run: outer -> { group_by: u.n }
+        run: outer -> { group_by: picky.astr }
       `)
     ).toThrow(
-      "A query on 'orders' is read through the join 'u'; for now it can be read only in a query on the source which declares 'orders'"
+      "A query on 'orders' cannot be read in the join of 'picky', because its key reads 'picky'; read it outside that join"
     );
   });
 
