@@ -3,8 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-import type {Job} from '@google-cloud/bigquery';
-import {getQueryResultsUntilComplete} from './bigquery_connection';
+import type {Job, QueryResultsOptions} from '@google-cloud/bigquery';
+import {
+  BigQueryConnection,
+  getQueryResultsUntilComplete,
+} from './bigquery_connection';
 
 // The BigQuery client's callback overload yields (err, rows, nextQuery,
 // apiResponse). Helpers build the three outcomes the client can produce.
@@ -14,7 +17,7 @@ type Cb = (
   nextQuery: unknown,
   resp: unknown
 ) => void;
-type Step = (cb: Cb) => void;
+type Step = (cb: Cb, options: QueryResultsOptions) => void;
 
 // Still running: the client passes a synthetic "did not complete" error AND an
 // apiResponse with jobComplete === false. Our code keys off the boolean.
@@ -23,9 +26,22 @@ const stillRunning: Step = cb =>
     jobComplete: false,
   });
 const complete =
-  (rows: unknown[] = [{n: 1}]): Step =>
-  cb =>
-    cb(null, rows, null, {jobComplete: true});
+  (
+    rows: unknown[] = [{n: 1}],
+    response: {
+      totalRows?: string;
+      totalBytesProcessed?: string;
+      pageToken?: string;
+      schema?: {fields: {name: string; type: string}[]};
+    } = {}
+  ): Step =>
+  (cb, {startIndex: _startIndex, ...options}) =>
+    cb(
+      null,
+      rows,
+      response.pageToken ? {...options, pageToken: response.pageToken} : null,
+      {jobComplete: true, ...response}
+    );
 const transient =
   (message: string): Step =>
   cb =>
@@ -41,10 +57,10 @@ function scriptedJob(steps: Step[]): {
   cancel: jest.Mock;
 } {
   let i = 0;
-  const getQueryResults = jest.fn((_options: unknown, cb: Cb) => {
+  const getQueryResults = jest.fn((options: QueryResultsOptions, cb: Cb) => {
     const step = steps[Math.min(i, steps.length - 1)];
     i++;
-    step(cb);
+    step(cb, options);
   });
   const cancel = jest.fn(async () => [{}]);
   return {
@@ -102,9 +118,9 @@ describe('getQueryResultsUntilComplete', () => {
     let t = 0;
     const wait = jest.fn(async (_ms: number) => {});
     const {job} = scriptedJob([
-      cb => {
+      (cb, options) => {
         t += 2000; // poll blocked 2s, longer than the 1s floor
-        stillRunning(cb);
+        stillRunning(cb, options);
       },
       complete(),
     ]);
@@ -141,9 +157,9 @@ describe('getQueryResultsUntilComplete', () => {
     let t = 0;
     const now = () => t;
     const {job, getQueryResults, cancel} = scriptedJob([
-      cb => {
+      (cb, options) => {
         t += 100_000; // each poll advances the clock 100s
-        stillRunning(cb);
+        stillRunning(cb, options);
       },
     ]);
     await expect(
@@ -210,5 +226,336 @@ describe('getQueryResultsUntilComplete', () => {
       })
     ).rejects.toThrow(/aborted/);
     expect(getQueryResults).not.toHaveBeenCalled();
+  });
+});
+
+function connectionWithJob(steps: Step[], timeoutMs?: string) {
+  const {job, getQueryResults, cancel} = scriptedJob(steps);
+  const conn = new BigQueryConnection('bq', undefined, {timeoutMs});
+  (conn as unknown as {bigQuery: unknown}).bigQuery = {
+    createQueryJob: async () => [job],
+  };
+  return {conn, getQueryResults, cancel};
+}
+
+describe('buffered BigQuery results', () => {
+  it('reads both pages and keeps the first completed response metadata', async () => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 1}, {n: 2}], {
+        pageToken: 'p2',
+        totalRows: '4',
+        totalBytesProcessed: '42',
+        schema: {fields: [{name: 'n', type: 'INTEGER'}]},
+      }),
+      complete([{n: 3}, {n: 4}]),
+    ]);
+    const {data, schema} = await conn.runSQLBlockAndFetchResultSchema({
+      type: 'sql_select',
+      name: 'numbers',
+      connection: 'bq',
+      dialect: 'standardsql',
+      selectStr: 'SELECT n',
+      fields: [],
+    });
+    expect(data).toEqual({
+      rows: [{n: 1}, {n: 2}, {n: 3}, {n: 4}],
+      totalRows: 4,
+      runStats: {queryCostBytes: 42},
+    });
+    expect(schema.fields).toEqual([
+      {name: 'n', type: 'number', numberType: 'bigint'},
+    ]);
+    expect(getQueryResults).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares the row limit across pages and uses the offset only on the first request', async () => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 3}, {n: 4}], {pageToken: 'p2', totalRows: '8'}),
+      complete([{n: 5}], {pageToken: 'p3'}),
+    ]);
+    const result = await conn.runSQL('SELECT n', {rowLimit: 3}, 2);
+    expect(result.rows).toEqual([{n: 3}, {n: 4}, {n: 5}]);
+    expect(result.totalRows).toBe(8);
+    expect(getQueryResults).toHaveBeenCalledTimes(2);
+    const [[first], [second]] = getQueryResults.mock.calls;
+    expect(first).toMatchObject({startIndex: '2', maxResults: 3});
+    expect(second).toMatchObject({
+      autoPaginate: false,
+      pageToken: 'p2',
+      maxResults: 1,
+    });
+    expect(second).not.toHaveProperty('startIndex');
+    expect(second.wrapIntegers).toBe(first.wrapIntegers);
+  });
+
+  it.each([
+    {rowIndex: 4, rows: [{n: 5}]},
+    {rowIndex: 5, rows: []},
+  ])(
+    'accepts the available rows from offset $rowIndex',
+    async ({rowIndex, rows}) => {
+      const {conn} = connectionWithJob([complete(rows, {totalRows: '5'})]);
+      await expect(
+        conn.runSQL('SELECT n', {rowLimit: 3}, rowIndex)
+      ).resolves.toMatchObject({
+        rows,
+        totalRows: 5,
+      });
+    }
+  );
+
+  it('keeps the total with a zero row limit without fetching a continuation', async () => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 1}], {pageToken: 'p2', totalRows: '4'}),
+    ]);
+    const result = await conn.runSQL('SELECT n', {rowLimit: 0});
+    expect(result.rows).toEqual([]);
+    expect(result.totalRows).toBe(4);
+    expect(getQueryResults).toHaveBeenCalledTimes(1);
+    expect(getQueryResults.mock.calls[0][0]).toMatchObject({maxResults: 0});
+  });
+
+  it('subtracts the offset before rounding a large BigQuery total', async () => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 1}], {pageToken: 'p2', totalRows: '9007199254740993'}),
+      complete([{n: 2}]),
+    ]);
+    const result = await conn.runSQL(
+      'SELECT n',
+      {rowLimit: 2},
+      Number.MAX_SAFE_INTEGER
+    );
+    expect(result.rows).toEqual([{n: 1}, {n: 2}]);
+    expect(getQueryResults.mock.calls[1][0]).toMatchObject({maxResults: 1});
+  });
+
+  it('throws when the final page leaves the result short of the requested rows', async () => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 1}, {n: 2}], {pageToken: 'p2', totalRows: '4'}),
+      complete([{n: 3}]),
+    ]);
+    await expect(conn.runSQL('SELECT n')).rejects.toThrow(
+      /expected 4 rows.*received 3/i
+    );
+    expect(getQueryResults).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    {page: 'a page with rows', rows: [{n: 3}]},
+    {page: 'an empty page', rows: []},
+  ])('rejects a repeated token from $page', async ({rows}) => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 1}, {n: 2}], {pageToken: 'p2', totalRows: '4'}),
+      complete(rows, {pageToken: 'p2'}),
+      complete([{n: 3}, {n: 4}]),
+    ]);
+    await expect(conn.runSQL('SELECT n', {rowLimit: 4})).rejects.toThrow(
+      /repeated page token/i
+    );
+    expect(getQueryResults).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a token that points to an earlier page even at the row limit', async () => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 1}], {pageToken: 'p2', totalRows: '3'}),
+      complete([{n: 2}], {pageToken: 'p3'}),
+      complete([{n: 3}], {pageToken: 'p2'}),
+    ]);
+    await expect(conn.runSQL('SELECT n', {rowLimit: 3})).rejects.toThrow(
+      /repeated page token/i
+    );
+    expect(getQueryResults).toHaveBeenCalledTimes(3);
+  });
+
+  it('continues through an empty page with a new token', async () => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 1}], {pageToken: 'p2', totalRows: '2'}),
+      complete([], {pageToken: 'p3'}),
+      complete([{n: 2}]),
+    ]);
+    await expect(conn.runSQL('SELECT n')).resolves.toMatchObject({
+      rows: [{n: 1}, {n: 2}],
+      totalRows: 2,
+    });
+    expect(getQueryResults).toHaveBeenCalledTimes(3);
+    expect(getQueryResults.mock.calls[2][0]).toMatchObject({
+      pageToken: 'p3',
+      maxResults: 1,
+    });
+  });
+
+  it('reports a total first supplied on a later page and applies it at an offset', async () => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 3}], {pageToken: 'p2'}),
+      complete([{n: 4}, {n: 5}], {pageToken: 'p3', totalRows: '4'}),
+    ]);
+    await expect(
+      conn.runSQL('SELECT n', {rowLimit: 5}, 2)
+    ).resolves.toMatchObject({
+      rows: [{n: 3}, {n: 4}],
+      totalRows: 4,
+    });
+    expect(getQueryResults).toHaveBeenCalledTimes(2);
+  });
+
+  it('throws on a short read when the final page is the first to give a total', async () => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 1}], {pageToken: 'p2'}),
+      complete([{n: 2}], {totalRows: '4'}),
+    ]);
+    await expect(conn.runSQL('SELECT n', {rowLimit: 4})).rejects.toThrow(
+      /expected 4 rows.*received 2/i
+    );
+    expect(getQueryResults).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['2', '4'],
+    ['4', '2'],
+  ])('rejects conflicting totals of %s and %s', async (first, second) => {
+    const {conn} = connectionWithJob([
+      complete([{n: 1}], {totalRows: first, pageToken: 'p2'}),
+      complete([{n: 2}], {totalRows: second}),
+    ]);
+    await expect(conn.runSQL('SELECT n')).rejects.toThrow(
+      /inconsistent totalRows/i
+    );
+  });
+
+  it('infers a missing total from the offset and the exhausted pages', async () => {
+    const {conn} = connectionWithJob([
+      complete([{n: 3}], {pageToken: 'p2'}),
+      complete([{n: 4}]),
+    ]);
+    await expect(
+      conn.runSQL('SELECT n', {rowLimit: 5}, 2)
+    ).resolves.toMatchObject({
+      rows: [{n: 3}, {n: 4}],
+      totalRows: 4,
+    });
+  });
+
+  it('rejects a missing total when the row limit leaves pages unread', async () => {
+    const {conn, getQueryResults} = connectionWithJob([
+      complete([{n: 1}], {pageToken: 'p2'}),
+      complete([{n: 2}], {pageToken: 'p3'}),
+    ]);
+    await expect(conn.runSQL('SELECT n', {rowLimit: 2})).rejects.toThrow(
+      /missing totalRows/i
+    );
+    expect(getQueryResults).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a missing total for an empty read at a positive offset', async () => {
+    const {conn} = connectionWithJob([complete([])]);
+    await expect(conn.runSQL('SELECT n', {rowLimit: 3}, 5)).rejects.toThrow(
+      /missing totalRows/i
+    );
+  });
+
+  it('cancels the job on an abort between pages', async () => {
+    const controller = new AbortController();
+    const firstPage = complete([{n: 1}], {pageToken: 'p2', totalRows: '2'});
+    const {conn, getQueryResults, cancel} = connectionWithJob([
+      (cb, options) => {
+        firstPage(cb, options);
+        controller.abort();
+      },
+    ]);
+    await expect(
+      conn.runSQL('SELECT n', {abortSignal: controller.signal})
+    ).rejects.toThrow(/aborted/);
+    expect(getQueryResults).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels the job while a continuation is in flight', async () => {
+    const controller = new AbortController();
+    const {conn, getQueryResults, cancel} = connectionWithJob([
+      complete([{n: 1}], {pageToken: 'p2', totalRows: '2'}),
+      () => controller.abort(),
+    ]);
+    await expect(
+      conn.runSQL('SELECT n', {abortSignal: controller.signal})
+    ).rejects.toThrow(/aborted/);
+    expect(getQueryResults).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('times out a pending continuation using the budget left after the first page', async () => {
+    jest.useFakeTimers();
+    try {
+      const firstPage = complete([{n: 1}], {pageToken: 'p2', totalRows: '2'});
+      const {conn, getQueryResults, cancel} = connectionWithJob(
+        [
+          (cb, options) => setTimeout(() => firstPage(cb, options), 40),
+          pending,
+        ],
+        '100'
+      );
+      let error: unknown;
+      void conn.runSQL('SELECT n').catch(reason => {
+        error = reason;
+      });
+      await jest.advanceTimersByTimeAsync(100);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toMatch(/configured timeout of 100ms/);
+      expect(getQueryResults).toHaveBeenCalledTimes(2);
+      expect(getQueryResults.mock.calls[0][0]).toMatchObject({timeoutMs: 100});
+      expect(getQueryResults.mock.calls[1][0]).toMatchObject({timeoutMs: 60});
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('honors a pending request deadline beyond the maximum timer delay', async () => {
+    jest.useFakeTimers();
+    try {
+      const timeoutMs = 2_147_483_648;
+      const {conn, getQueryResults, cancel} = connectionWithJob(
+        [pending],
+        String(timeoutMs)
+      );
+      let error: unknown;
+      void conn.runSQL('SELECT n').catch(reason => {
+        error = reason;
+      });
+      await jest.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(error).toBeUndefined();
+      expect(getQueryResults).toHaveBeenCalledTimes(1);
+      expect(cancel).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(String(error)).toContain(`configured timeout of ${timeoutMs}ms`);
+      expect(getQueryResults).toHaveBeenCalledTimes(1);
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('cancels once when the caller aborts as a continuation times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const {conn, cancel} = connectionWithJob(
+        [complete([{n: 1}], {pageToken: 'p2', totalRows: '2'}), pending],
+        '50'
+      );
+      cancel.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        controller.abort();
+        throw new Error('cancel failed');
+      });
+      const result = expect(
+        conn.runSQL('SELECT n', {abortSignal: controller.signal})
+      ).rejects.toThrow(/configured timeout of 50ms/);
+      await jest.advanceTimersByTimeAsync(50);
+      await result;
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

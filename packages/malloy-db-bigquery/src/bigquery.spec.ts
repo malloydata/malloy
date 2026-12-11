@@ -19,6 +19,20 @@ describe('db:BigQuery', () => {
     expect(res.rows[0]['t']).toBe(1);
   });
 
+  it('reads a SQL result larger than one page', async () => {
+    // The payload alone exceeds the default jobs.getQueryResults byte cap.
+    const rowCount = 25_000;
+    const res = await bq.runSQL(
+      `SELECT n, REPEAT('x', 1024) AS payload
+       FROM UNNEST(GENERATE_ARRAY(1, ${rowCount})) AS n
+       ORDER BY n`,
+      {rowLimit: rowCount}
+    );
+    expect(res.totalRows).toBe(rowCount);
+    expect(res.rows).toHaveLength(rowCount);
+    expect(res.rows[rowCount - 1]['n']).toBe(rowCount);
+  });
+
   it('costs a SQL query', async () => {
     const res = await bq.estimateQueryCost(
       'SELECT * FROM malloydata-org.malloytest.airports'

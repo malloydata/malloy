@@ -306,6 +306,13 @@ const GET_QUERY_RESULTS_POLL_MS = 1000 * 60 * 2;
  */
 const GET_QUERY_RESULTS_MIN_POLL_INTERVAL_MS = 1000;
 
+// Node.js resets delays above this limit to 1 ms.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+interface PollTimedOut {
+  kind: 'timedOut';
+}
+
 /** The result of a single getQueryResults poll. */
 type PollOutcome =
   | {
@@ -318,6 +325,7 @@ type PollOutcome =
     }
   | {kind: 'stillRunning'}
   | {kind: 'aborted'}
+  | PollTimedOut
   | {kind: 'error'; error: unknown};
 
 /**
@@ -328,44 +336,54 @@ type PollOutcome =
  * `jobComplete === false`; we key off that boolean, which does not drift across
  * client releases the way the message can.
  *
- * `autoPaginate: false` is forced, not optional: getQueryResults is
- * paginator-wrapped, and at the default the paginator hands the callback the
- * error alone, dropping the apiResponse read here — so every still-running poll
- * would be misread as a fetch error. It does not change what a completed fetch
- * returns.
+ * Force `autoPaginate: false` to retain the apiResponse on still-running polls.
+ * Each completed call gives the caller one page and the continuation options.
  *
- * Resolves promptly if `abortSignal` fires, so a caller's timeout/cancel is not
- * left blocked behind BigQuery's server-side wait.
+ * The client deadline and abort signal also apply while the request is in
+ * flight. BigQuery's timeoutMs controls only the server's wait for the job.
  */
 function pollQueryResults(
   job: Pick<Job, 'getQueryResults'>,
   options: QueryResultsOptions,
+  timeUntilDeadline: () => number,
   abortSignal?: AbortSignal
 ): Promise<PollOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   return new Promise<PollOutcome>(resolve => {
-    let settled = false;
-    const settle = (outcome: PollOutcome) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      abortSignal?.removeEventListener('abort', onAbort);
-      resolve(outcome);
-    };
-    const onAbort = () => settle({kind: 'aborted'});
+    onAbort = () => resolve({kind: 'aborted'});
     if (abortSignal?.aborted) {
-      settle({kind: 'aborted'});
+      onAbort();
       return;
     }
-    abortSignal?.addEventListener('abort', onAbort);
+    abortSignal?.addEventListener('abort', onAbort, {once: true});
+    const remainingMs = timeUntilDeadline();
+    if (remainingMs <= 0) {
+      resolve({kind: 'timedOut'});
+      return;
+    }
+    if (Number.isFinite(remainingMs)) {
+      const scheduleTimeout = (ms: number) => {
+        const delayMs = Math.min(Math.ceil(ms), MAX_TIMER_DELAY_MS);
+        timer = setTimeout(() => {
+          const timeLeft = timeUntilDeadline();
+          if (timeLeft > 0) {
+            scheduleTimeout(timeLeft);
+          } else {
+            resolve({kind: 'timedOut'});
+          }
+        }, delayMs);
+      };
+      scheduleTimeout(remainingMs);
+    }
     const pollOptions = {...options, autoPaginate: false};
     job.getQueryResults(pollOptions, (err, rows, nextQuery, apiResponse) => {
       if (apiResponse?.jobComplete === false) {
-        settle({kind: 'stillRunning'});
+        resolve({kind: 'stillRunning'});
       } else if (err) {
-        settle({kind: 'error', error: err});
+        resolve({kind: 'error', error: err});
       } else {
-        settle({
+        resolve({
           kind: 'complete',
           value: [
             rows ?? [],
@@ -375,6 +393,11 @@ function pollQueryResults(
         });
       }
     });
+  }).finally(() => {
+    clearTimeout(timer);
+    if (onAbort) {
+      abortSignal?.removeEventListener('abort', onAbort);
+    }
   });
 }
 
@@ -410,6 +433,12 @@ function delay(ms: number, abortSignal?: AbortSignal): Promise<void> {
   });
 }
 
+interface QueryResultWaitOptions {
+  abortSignal?: AbortSignal;
+  startedAt?: number;
+  cancelJob?: () => void;
+}
+
 /**
  * Fetch a job's query results, polling until the job completes, `deadlineMs`
  * elapses, or the caller aborts. A single getQueryResults call cannot wait out a
@@ -419,16 +448,14 @@ function delay(ms: number, abortSignal?: AbortSignal): Promise<void> {
  * running normally. So for a query that runs longer than one call's server wait
  * we re-issue getQueryResults until it finishes.
  *
- * `deadlineMs` bounds the total wait (the connection's configured timeoutMs).
- * On reaching it we cancel the job before throwing: BigQuery's jobTimeoutMs
- * should already be cancelling it server-side, but if that timeout error has not
- * come back yet, cancelling here stops the job from running (and billing) past
- * the point we stopped waiting. `abortSignal` lets the loop exit promptly on an
- * external cancel (the caller cancels the job in that case). A bounded number of
- * retries absorbs the transient access-denied error BigQuery intermittently
- * returns on first fetch. Between polls a minimum interval is enforced so a poll
- * that returns sooner than requested does not spin the loop. `now` and `wait`
- * are injectable for testing.
+ * `deadlineMs` bounds the total wait from `startedAt`, which buffered reads
+ * share across pages. On expiry we request job cancellation and throw promptly.
+ * `abortSignal` lets the loop exit promptly on an external cancel (the caller
+ * cancels the job in that case). A bounded number of retries absorbs the
+ * transient access-denied error BigQuery intermittently returns on first fetch.
+ * Between polls a minimum interval is enforced so a poll that returns sooner
+ * than requested does not spin the loop. `now` and `wait` are injectable for
+ * testing.
  */
 export async function getQueryResultsUntilComplete(
   job: Pick<Job, 'getQueryResults' | 'cancel'>,
@@ -438,29 +465,25 @@ export async function getQueryResultsUntilComplete(
     abortSignal,
     now = Date.now,
     wait = delay,
-  }: {
-    abortSignal?: AbortSignal;
+    startedAt = now(),
+    cancelJob = () => cancelJobQuietly(job),
+  }: QueryResultWaitOptions & {
     now?: () => number;
     wait?: (ms: number, abortSignal?: AbortSignal) => Promise<void>;
   } = {}
 ): Promise<
   PagedResponse<RowMetadata, Query, bigquery.IGetQueryResultsResponse>
 > {
-  const startedAt = now();
+  const abortMessage = 'BigQuery getQueryResults was aborted.';
+  const timeUntilDeadline = () => deadlineMs - (now() - startedAt);
   let transientRetries = 0;
   for (;;) {
     if (abortSignal?.aborted) {
-      throw new Error(
-        'BigQuery getQueryResults was aborted before the query completed.'
-      );
+      throw new Error(abortMessage);
     }
-    const remainingMs = deadlineMs - (now() - startedAt);
+    const remainingMs = timeUntilDeadline();
     if (remainingMs <= 0) {
-      await cancelJobQuietly(job);
-      throw new Error(
-        `BigQuery query did not complete within the configured timeout of ${deadlineMs}ms. ` +
-          "Raise the connection's timeoutMs to allow longer-running queries."
-      );
+      break;
     }
     // Clamp the per-poll server wait to what's left of the deadline: a short
     // timeout then fails fast, and the overall deadline can't be overshot by a
@@ -474,8 +497,15 @@ export async function getQueryResultsUntilComplete(
     const outcome = await pollQueryResults(
       job,
       {...getQueryResultsOptions, timeoutMs: pollTimeoutMs},
+      timeUntilDeadline,
       abortSignal
     );
+    if (outcome.kind === 'aborted' || abortSignal?.aborted) {
+      throw new Error(abortMessage);
+    }
+    if (outcome.kind === 'timedOut' || timeUntilDeadline() <= 0) {
+      break;
+    }
     switch (outcome.kind) {
       case 'complete':
         return outcome.value;
@@ -489,17 +519,13 @@ export async function getQueryResultsUntilComplete(
         // the transient-retry budget.
         const backoffMs = Math.min(
           GET_QUERY_RESULTS_MIN_POLL_INTERVAL_MS - (now() - polledAt),
-          deadlineMs - (now() - startedAt)
+          timeUntilDeadline()
         );
         if (backoffMs > 0) {
           await wait(backoffMs, abortSignal);
         }
         continue;
       }
-      case 'aborted':
-        throw new Error(
-          'BigQuery getQueryResults was aborted before the query completed.'
-        );
       case 'error':
         // A (possibly transient) fetch error — e.g. the intermittent
         // access-denied BigQuery returns on first fetch. Retry a bounded number
@@ -510,6 +536,11 @@ export async function getQueryResultsUntilComplete(
         throw outcome.error;
     }
   }
+  cancelJob();
+  throw new Error(
+    `Fetching BigQuery query results did not complete within the configured timeout of ${deadlineMs}ms. ` +
+      "Raise the connection's timeoutMs to allow more time for the query and its results."
+  );
 }
 
 // manage access to BQ, control costs, enforce global data/API limits
@@ -676,36 +707,27 @@ export class BigQueryConnection
   }> {
     const {rowLimit, abortSignal} = options;
     const defaultOptions = this.readQueryOptions();
-    const pageSize = rowLimit ?? defaultOptions.rowLimit;
     const perCallLabels = toBigQueryLabels(
       this.queryMetadataBag(options.queryMetadata)
     );
 
-    const queryResultsOptions: QueryResultsOptions = {
-      maxResults: pageSize,
-      startIndex: rowIndex.toString(),
-    };
+    const {rows, totalRows, response} =
+      await this.createBigQueryJobAndGetResults(
+        sqlCommand,
+        perCallLabels ? {labels: perCallLabels} : undefined,
+        {rowLimit: rowLimit ?? defaultOptions.rowLimit, rowIndex},
+        abortSignal
+      );
 
-    const jobResult = await this.createBigQueryJobAndGetResults(
-      sqlCommand,
-      perCallLabels ? {labels: perCallLabels} : undefined,
-      queryResultsOptions,
-      abortSignal
-    );
-
-    const totalRows = +(jobResult[2]?.totalRows ? jobResult[2].totalRows : '0');
-
-    // jobComplete is guaranteed here: getQueryResultsUntilComplete only
-    // returns once BigQuery reports the job complete (it polls otherwise).
-    const queryCostBytes = jobResult[2]?.totalBytesProcessed;
+    const queryCostBytes = response?.totalBytesProcessed;
     const data: MalloyQueryData = {
-      rows: jobResult[0],
+      rows,
       totalRows,
       runStats: {
         queryCostBytes: queryCostBytes ? +queryCostBytes : undefined,
       },
     };
-    const schema = jobResult[2]?.schema;
+    const schema = response?.schema;
 
     return {data, schema};
   }
@@ -827,8 +849,9 @@ export class BigQueryConnection
   }
 
   public async executeSQLRaw(sqlCommand: string): Promise<QueryData> {
-    const result = await this.createBigQueryJobAndGetResults(sqlCommand);
-    return result[0];
+    const job = await this.createBigQueryJob({query: sqlCommand});
+    const [rows] = await this.getBigQueryResults(job);
+    return rows;
   }
 
   public async test(): Promise<void> {
@@ -1112,23 +1135,110 @@ export class BigQueryConnection
 
   private async createBigQueryJobAndGetResults(
     sqlCommand: string,
-    createQueryJobOptions?: Query,
-    getQueryResultsOptions?: QueryResultsOptions,
+    createQueryJobOptions: Query | undefined,
+    {rowLimit, rowIndex}: {rowLimit?: number; rowIndex: number},
     abortSignal?: AbortSignal
-  ): Promise<
-    PagedResponse<RowMetadata, Query, bigquery.IGetQueryResultsResponse>
-  > {
-    const {job, stopCancelOnAbort} = await this.startBigQueryJob(
+  ): Promise<{
+    rows: RowMetadata[];
+    totalRows: number;
+    response: bigquery.IGetQueryResultsResponse | undefined;
+  }> {
+    const {job, cancelJob, stopCancelOnAbort} = await this.startBigQueryJob(
       sqlCommand,
       createQueryJobOptions,
       abortSignal
     );
     try {
-      return await this.getBigQueryResults(
-        job,
-        getQueryResultsOptions,
-        abortSignal
-      );
+      const waitOptions = {
+        timeoutMs: this.resolvedTimeoutMs(),
+        startedAt: Date.now(),
+        abortSignal,
+        cancelJob,
+      };
+      const fetchPage = (options: QueryResultsOptions) =>
+        this.getBigQueryResults(job, options, waitOptions);
+      const [firstRows, firstNextQuery, response] = await fetchPage({
+        maxResults: rowLimit,
+        startIndex: rowIndex.toString(),
+      });
+      let totalRows = response?.totalRows ?? undefined;
+      const targetForTotal = (total: string | undefined) => {
+        // A uint64 total can exceed Number's precision even when only a few
+        // rows remain after the offset.
+        const available =
+          total === undefined
+            ? Infinity
+            : Number(BigInt(total) - BigInt(rowIndex));
+        return Math.min(rowLimit ?? Infinity, Math.max(0, available));
+      };
+      let targetRows = targetForTotal(totalRows);
+      const rows = firstRows.slice(0, targetRows);
+      let fetchedRows = firstRows.length;
+      const seenPageTokens = new Set<string>();
+      let nextQuery = firstNextQuery;
+      while (nextQuery?.pageToken && rows.length < targetRows) {
+        seenPageTokens.add(nextQuery.pageToken);
+        const remainingRows = targetRows - rows.length;
+        // The SDK's continuation drops startIndex and preserves the integer
+        // converter. Replace the previous page's maxResults with our balance.
+        const [pageRows, continuation, pageResponse] = await fetchPage({
+          ...nextQuery,
+          maxResults: Number.isFinite(remainingRows)
+            ? remainingRows
+            : undefined,
+        });
+        const pageToken = continuation?.pageToken;
+        if (pageToken && seenPageTokens.has(pageToken)) {
+          throw new Error(
+            'BigQuery result pagination returned a repeated page token.'
+          );
+        }
+
+        const pageTotalRows = pageResponse?.totalRows ?? undefined;
+        if (
+          totalRows !== undefined &&
+          pageTotalRows !== undefined &&
+          pageTotalRows !== totalRows
+        ) {
+          throw new Error(
+            `BigQuery returned inconsistent totalRows across result pages (${totalRows} and ${pageTotalRows}).`
+          );
+        }
+        if (totalRows === undefined && pageTotalRows !== undefined) {
+          totalRows = pageTotalRows;
+          targetRows = targetForTotal(totalRows);
+          if (rows.length > targetRows) {
+            rows.length = targetRows;
+          }
+        }
+        const count = Math.min(pageRows.length, targetRows - rows.length);
+        fetchedRows += pageRows.length;
+        for (let i = 0; i < count; i++) {
+          rows.push(pageRows[i]);
+        }
+        nextQuery = continuation;
+      }
+      if (totalRows !== undefined && rows.length < targetRows) {
+        throw new Error(
+          `BigQuery result ended early: expected ${targetRows} rows but received ${rows.length}.`
+        );
+      }
+      // Without a reported total, only an exhausted result can give its size.
+      // An empty page at a positive offset could be anywhere past the end.
+      if (
+        totalRows === undefined &&
+        (nextQuery?.pageToken || (rowIndex > 0 && fetchedRows === 0))
+      ) {
+        throw new Error(
+          'BigQuery result is missing totalRows and its size cannot be determined.'
+        );
+      }
+      return {
+        rows,
+        totalRows:
+          totalRows === undefined ? rowIndex + fetchedRows : Number(totalRows),
+        response,
+      };
     } finally {
       stopCancelOnAbort();
     }
@@ -1143,7 +1253,7 @@ export class BigQueryConnection
     sqlCommand: string,
     createQueryJobOptions: Query | undefined,
     abortSignal: AbortSignal | undefined
-  ): Promise<{job: Job; stopCancelOnAbort: () => void}> {
+  ): Promise<{job: Job; cancelJob: () => void; stopCancelOnAbort: () => void}> {
     if (abortSignal?.aborted) {
       throw new Error('BigQuery query was aborted before it started.');
     }
@@ -1151,26 +1261,34 @@ export class BigQueryConnection
       query: sqlCommand,
       ...createQueryJobOptions,
     });
-    const cancel = () => {
-      void cancelJobQuietly(job);
+    let cancelRequested = false;
+    const cancelJob = () => {
+      if (!cancelRequested) {
+        cancelRequested = true;
+        void cancelJobQuietly(job);
+      }
     };
-    abortSignal?.addEventListener('abort', cancel, {once: true});
+    abortSignal?.addEventListener('abort', cancelJob, {once: true});
     // An abort during job creation fired before the listener existed.
     if (abortSignal?.aborted) {
-      cancel();
+      cancelJob();
     }
     return {
       job,
+      cancelJob,
       stopCancelOnAbort: () =>
-        abortSignal?.removeEventListener('abort', cancel),
+        abortSignal?.removeEventListener('abort', cancelJob),
     };
   }
 
   /** Fetch one page of a job's results, waiting for the job to complete. */
   private getBigQueryResults(
     job: Job,
-    getQueryResultsOptions: QueryResultsOptions | undefined,
-    abortSignal: AbortSignal | undefined
+    getQueryResultsOptions?: QueryResultsOptions,
+    {
+      timeoutMs = this.resolvedTimeoutMs(),
+      ...waitOptions
+    }: QueryResultWaitOptions & {timeoutMs?: number} = {}
   ): Promise<
     PagedResponse<RowMetadata, Query, bigquery.IGetQueryResultsResponse>
   > {
@@ -1188,8 +1306,8 @@ export class BigQueryConnection
         },
         ...getQueryResultsOptions,
       },
-      this.resolvedTimeoutMs(),
-      {abortSignal}
+      timeoutMs,
+      waitOptions
     );
   }
 
@@ -1232,7 +1350,7 @@ export class BigQueryConnection
     {rowLimit, abortSignal, queryMetadata, onRunStats}: RunSQLOptions = {}
   ): AsyncIterableIterator<QueryRecord> {
     const labels = toBigQueryLabels(this.queryMetadataBag(queryMetadata));
-    const {job, stopCancelOnAbort} = await this.startBigQueryJob(
+    const {job, cancelJob, stopCancelOnAbort} = await this.startBigQueryJob(
       sqlCommand,
       labels ? {labels} : {},
       abortSignal
@@ -1253,7 +1371,7 @@ export class BigQueryConnection
           page = await this.getBigQueryResults(
             job,
             {pageToken, maxResults: rowLimit},
-            abortSignal
+            {abortSignal, cancelJob}
           );
         } catch (error) {
           if (abortSignal?.aborted) {
