@@ -36,6 +36,7 @@ import type {
   FinalizeSourceDef,
   SourceDef,
   ActiveJoin,
+  JoinQueryExpr,
   OrderBy,
   Expression,
   TurtleDefPlusFilters,
@@ -363,6 +364,10 @@ interface JoinQueryJoin {
   join: QueryStruct;
   rowKeys: string[];
   joinedKeys: string[][];
+  // The arrow's own `timezone:`, else that of the result which reads it,
+  // never the joined source's. It is set on every keyed stage; `makeQuery`
+  // gives the source's timezone only to a stage without `extend:`, and a
+  // keyed stage always extends the source with its keys.
   timezone: string | undefined;
   keys: string[];
   tailName: string;
@@ -383,6 +388,28 @@ interface JoinQueryJoin {
 interface FromClause {
   sql: string;
   structs: QueryStruct[];
+}
+
+/**
+ * What a query on a join computes, as a string: two written in different
+ * places, the same otherwise, have the same definition.
+ */
+function definitionOf(ir: unknown): string {
+  return JSON.stringify(ir, (key, value) =>
+    key === 'at' || key === 'location' ? undefined : value
+  );
+}
+
+/** The stages of a query on a join, every one a query stage. */
+function queryStages(expr: JoinQueryExpr): QuerySegment[] {
+  return expr.pipeline.map(stage => {
+    if (!isQuerySegment(stage)) {
+      throw new Error(
+        `Internal Error: a query on '${expr.path.join('.')}' has a stage of type '${stage.type}'`
+      );
+    }
+    return stage;
+  });
 }
 
 /** The structs of `ji` and of every join below it. */
@@ -3485,11 +3512,11 @@ export class QueryQuery extends QueryField {
       );
     }
     if (expr.exists) {
-      const jq = this.joinQueryFor(q, 'exists', JSON.stringify(expr.pipeline));
+      const jq = this.joinQueryFor(q, 'exists', definitionOf(expr.pipeline));
       return `(${jq.alias}.${quote(jq.keys[0])} IS NOT NULL)`;
     }
     if (!arrayQueryReturnsValue(expr.pipeline)) {
-      const jq = this.joinQueryFor(q, 'rows', JSON.stringify(expr.pipeline));
+      const jq = this.joinQueryFor(q, 'rows', definitionOf(expr.pipeline));
       return this.parent.dialect.sqlArrayOrEmpty(
         `${jq.alias}.${quote(jq.tailName)}`
       );
@@ -3510,7 +3537,7 @@ export class QueryQuery extends QueryField {
     const jq = this.joinQueryFor(
       q,
       'values',
-      stage.extendSource === undefined ? '' : JSON.stringify(expr.pipeline)
+      stage.extendSource === undefined ? '' : definitionOf(expr.pipeline)
     );
     // The stage's `where:` filters its own aggregate, which over the rows of
     // one key is the same value.
@@ -3525,7 +3552,7 @@ export class QueryQuery extends QueryField {
           ? {node: 'filteredExpr', kids: {e: field.e, filterList: where}}
           : field.e,
     };
-    const definition = JSON.stringify(value);
+    const definition = definitionOf(value);
     let column = jq.values.get(definition)?.name;
     if (column === undefined) {
       column = `__v${jq.values.size}`;
@@ -3582,7 +3609,7 @@ export class QueryQuery extends QueryField {
         alias: `__jq${n}`,
         emptyAlias: `__jqe${n}`,
         structsRead: this.structsRead(q.context, expr.kids.rowKeys),
-        stages: kind === 'values' ? [] : expr.pipeline.filter(isQuerySegment),
+        stages: kind === 'values' ? [] : queryStages(expr),
         values: new Map(),
       };
       this.joinQueries.push(jq);

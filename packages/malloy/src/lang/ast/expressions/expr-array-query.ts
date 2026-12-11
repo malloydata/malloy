@@ -43,6 +43,7 @@ import {errorFor} from '../ast-utils';
 import {ErrorFactory} from '../error-factory';
 import {StaticSourceSpace} from '../field-space/static-space';
 import {JoinSpaceField} from '../field-space/join-space-field';
+import {ExpressionJoin} from '../source-properties/join';
 import {Filter} from '../query-properties/filters';
 import type {QOpDesc} from '../query-properties/qop-desc';
 import {StructSpaceFieldBase} from '../field-space/struct-space-field-base';
@@ -260,6 +261,13 @@ export class ExprArrayQuery extends ExpressionDef {
     // Any other query gives rows, an array of records: the query compiler
     // nests it in a query grouped by the keys. A last stage of only
     // `aggregate:` would be a nest of one record.
+    const other = pipeline.find(s => !isQuerySegment(s));
+    if (other !== undefined) {
+      return this.loggedErrorExpr(
+        'join-query-not-supported',
+        `A query on '${name}' takes stages of \`group_by:\`, \`aggregate:\` and \`select:\`, not \`${other.type}:\``
+      );
+    }
     const last = pipeline[pipeline.length - 1];
     if (
       result === undefined ||
@@ -448,7 +456,16 @@ function queriedJoin(
     };
   }
   const on = join.onExpression;
-  if (on !== undefined && [...exprWalk(on)].some(e => e.node === 'error')) {
+  // An `on:` which was written but has no value, or has an error, was
+  // reported where it is written.
+  const written =
+    entry instanceof JoinSpaceField &&
+    entry.join instanceof ExpressionJoin &&
+    entry.join.joinOn !== undefined;
+  if (
+    (on === undefined && written) ||
+    (on !== undefined && [...exprWalk(on)].some(e => e.node === 'error'))
+  ) {
     return {
       code: 'join-query-key',
       message: `the on: of '${name}' has an error`,
@@ -658,6 +675,13 @@ function joinKeys(
 function prefixPaths(e: Expr, prefix: string[]): Expr {
   if (prefix.length === 0) return e;
   if (e.node === 'field') return {...e, path: [...prefix, ...e.path]};
+  if (e.node === 'joinQuery') {
+    return {
+      ...e,
+      path: [...prefix, ...e.path],
+      kids: {rowKeys: e.kids.rowKeys.map(k => prefixPaths(k, prefix))},
+    };
+  }
   if (exprHasKids(e)) {
     const kids: Record<string, Expr | Expr[]> = {};
     for (const [k, kid] of Object.entries(e.kids)) {
@@ -673,7 +697,8 @@ function prefixPaths(e: Expr, prefix: string[]): Expr {
 }
 
 /**
- * `segment`, with a measure of `source` named alone in `aggregate:`
+ * `segment`, with a measure of `source`, or of the stage's own `extend:`,
+ * named alone in `aggregate:`
  * (`aggregate: order_count`) written as a field computed from it
  * (`order_count is order_count`), which says that it is an aggregate.
  */
@@ -681,7 +706,10 @@ function namedMeasures(segment: PipeSegment, source: SourceDef): PipeSegment {
   if (!isQuerySegment(segment) || segment.type !== 'reduce') return segment;
   const queryFields = segment.queryFields.map((f): QueryFieldDef => {
     if (f.type !== 'fieldref') return f;
-    const def = fieldAt(source, f.path);
+    const def = fieldAt(
+      {...source, fields: [...(segment.extendSource ?? []), ...source.fields]},
+      f.path
+    );
     if (
       def === undefined ||
       !TD.isAtomic(def) ||

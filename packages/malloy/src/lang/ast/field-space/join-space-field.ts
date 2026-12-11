@@ -17,7 +17,7 @@ export class JoinSpaceField extends StructSpaceField {
     readonly join: Join,
     forDialect: string,
     forConnection: string,
-    private readonly outer?: FieldSpace
+    private readonly outer: FieldSpace
   ) {
     super(join.getStructDef(parameterSpace), forDialect, forConnection);
   }
@@ -32,9 +32,7 @@ export class JoinSpaceField extends StructSpaceField {
   fieldDefWithOn(): JoinFieldDef {
     if (this.withOn === undefined) {
       const def = {...this.fieldDef()};
-      if (this.outer !== undefined) {
-        this.join.fixupJoinOn(this.outer, def);
-      }
+      this.join.fixupJoinOn(this.outer, def);
       this.withOn = def;
     }
     return this.withOn;

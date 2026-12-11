@@ -1262,15 +1262,24 @@ function generateJoinQueryFragment(
   context: QueryStruct,
   expr: JoinQueryExpr
 ): string {
+  const name = expr.path.join('.');
   const join = context.getFieldByName(expr.path);
+  if (!(join instanceof QueryFieldStruct)) {
+    throw new Error(
+      `Internal Error: '${name}', queried with ->, is not a join`
+    );
+  }
   const compile = resultSet.root().compileJoinQuery;
+  if (compile === undefined) {
+    throw new Error(
+      `Internal Error: the query on '${name}' is compiled outside a query`
+    );
+  }
   const rowKeys = expr.kids.rowKeys.map(k => k.sql);
-  if (
-    !(join instanceof QueryFieldStruct) ||
-    compile === undefined ||
-    !rowKeys.every((k): k is string => k !== undefined)
-  ) {
-    throw new Error('Internal Error: a query on a join needs a named join');
+  if (!rowKeys.every((k): k is string => k !== undefined)) {
+    throw new Error(
+      `Internal Error: a key of the query on '${name}' was not compiled`
+    );
   }
   return compile({
     join: join.queryStruct,

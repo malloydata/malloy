@@ -196,6 +196,66 @@ describe('queries on a join_many', () => {
     );
   });
 
+  test("a measure of the query's own extend: is one value", () => {
+    const m = withOrders`
+        dimension: n is orders -> {
+          extend: { measure: mm is count() }
+          aggregate: mm
+        }
+      }
+    `;
+    expect(m).toTranslate();
+    expect(dimension(m, 'n')).toMatchObject({type: 'number'});
+  });
+
+  test('a stage which is not group_by:, aggregate: or select: is refused', () => {
+    expect(withOrders`
+        dimension: n is orders -> { group_by: astr } -> { index: * }
+      }
+    `).toLog(
+      errorMessage(
+        "A query on 'orders' takes stages of `group_by:`, `aggregate:` and `select:`, not `index:`"
+      )
+    );
+  });
+
+  test('the same query written twice is one keyed query', () => {
+    const sql = compiledSQL(withOrders`
+        dimension:
+          e1 is exists orders -> { where: ai > 1 }
+          e2 is exists orders -> { where: ai > 1 }
+      }
+      run: users -> { group_by: astr, e1, e2 }
+    `);
+    expect(sql.match(/LEFT JOIN/g)).toHaveLength(1);
+  });
+
+  test("a query on a join in another join's on:, reached through a path", () => {
+    expect(() =>
+      compiledSQL(withOrders`
+        }
+        source: mid is a extend {
+          join_many: other is ab on other.astr = astr
+          join_many: o2 is ab
+            on o2.ai = other -> { aggregate: c is count() }
+        }
+        source: outer is b extend {
+          join_one: u is mid on u.astr = astr
+          dimension: n is u.o2 -> { aggregate: c is count() }
+        }
+        run: outer -> { group_by: n }
+      `)
+    ).not.toThrow();
+  });
+
+  test('an on: which is not boolean is reported once', () => {
+    expect(withOrders`
+        join_many: o2 is ab on o2.astr
+        dimension: n is o2 -> { aggregate: c is count() }
+      }
+    `).toLog(errorMessage('join conditions must be boolean expressions'));
+  });
+
   describe('exists', () => {
     test('is a boolean test of the join, with where: and having:', () => {
       const m = withOrders`

@@ -261,6 +261,23 @@ describe('timezones', () => {
     `).toMatchResult(testModel, {utc: 158, tokyo: 2167});
   });
 
+  it("the joined source's own timezone: does not apply", async () => {
+    await expect(`
+      source: in_new_york is db.table('malloytest.carriers') extend {
+        primary_key: code
+        join_many: flights is db.table('malloytest.flights') extend {
+          timezone: 'America/New_York'
+        } on flights.carrier = code
+      }
+      run: in_new_york -> {
+        where: code = 'AA'
+        select: n is flights -> {
+          aggregate: n is count() { where: hour(dep_time) = 0 }
+        }
+      }
+    `).toMatchResult(testModel, {n: 158});
+  });
+
   it("the row query's timezone: reaches the arrow", async () => {
     await expect(`
       run: carriers_with_flights -> {
