@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {CharStreams, CommonTokenStream} from 'antlr4ts';
+import {BailErrorStrategy, CharStreams, CommonTokenStream} from 'antlr4ts';
 import type {ANTLRErrorListener, Token, CodePointCharStream} from 'antlr4ts';
+import {PredictionMode} from 'antlr4ts/atn/PredictionMode';
+import {ParseCancellationException} from 'antlr4ts/misc/ParseCancellationException';
 import type {ParseTree} from 'antlr4ts/tree';
 import {MalloyLexer} from './lib/Malloy/MalloyLexer';
 import {MalloyParser} from './lib/Malloy/MalloyParser';
@@ -70,6 +72,41 @@ export function makeMalloyParser(
   return {inputStream, tokenStream, parser};
 }
 
+/**
+ * ANTLR's two-stage parse. SLL prediction with BailErrorStrategy either
+ * returns the tree LL would or throws; only then reset() and parse again with
+ * the parser's own prediction mode (LL), error strategy and listeners, so
+ * syntax errors are reported exactly as a one-stage parse reports them.
+ * `rule` must end with EOF, as malloyDocument and debugExpr do.
+ */
+function parseInTwoStages(
+  parser: MalloyParser,
+  rule: () => ParseTree
+): ParseTree {
+  const predictionMode = parser.interpreter.getPredictionMode();
+  const errorHandler = parser.errorHandler;
+  const errorListeners = parser.getErrorListeners();
+  parser.interpreter.setPredictionMode(PredictionMode.SLL);
+  parser.errorHandler = new BailErrorStrategy();
+  parser.removeErrorListeners();
+  try {
+    return rule();
+  } catch (e) {
+    if (!(e instanceof ParseCancellationException)) {
+      throw e;
+    }
+  } finally {
+    parser.interpreter.setPredictionMode(predictionMode);
+    parser.errorHandler = errorHandler;
+    for (const listener of errorListeners) {
+      parser.addErrorListener(listener);
+    }
+  }
+  // Back to the first token, with no syntax errors counted.
+  parser.reset();
+  return rule();
+}
+
 export function runMalloyParser(
   code: string,
   sourceURL: string,
@@ -93,8 +130,12 @@ export function runMalloyParser(
     throw new Error(`No such parse rule as ${grammarRule}`);
   }
 
+  // Stage 1 may lex further than LL would, and checkTokenSequenceMatch reads
+  // tokens with get(i), which throws for one not yet lexed: lex them all.
+  tokenStream.fill();
+
   return {
-    root: parseFunc.call(parser) as ParseTree,
+    root: parseInTwoStages(parser, () => parseFunc.call(parser) as ParseTree),
     tokenStream,
     sourceStream: inputStream,
     sourceInfo,
