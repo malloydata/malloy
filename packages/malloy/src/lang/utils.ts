@@ -4,7 +4,7 @@
  */
 
 import type {
-  CodePointCharStream,
+  CharStream,
   CommonTokenStream,
   ParserRuleContext,
   Token,
@@ -142,7 +142,7 @@ export function modernizeTermsForUserText(text: string): string {
 export interface ParseInfo {
   root: ParseTree;
   tokenStream: CommonTokenStream;
-  sourceStream: CodePointCharStream;
+  sourceStream: CharStream;
   sourceURL: string;
   malloyVersion: string;
   sourceInfo: SourceInfo;
