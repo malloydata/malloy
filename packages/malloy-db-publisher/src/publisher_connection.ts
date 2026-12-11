@@ -161,6 +161,7 @@ export class PublisherConnection
         this.name,
         tablePath.split('.')[0],
         tablePath,
+        undefined,
         {
           headers: PublisherConnection.getAuthHeaders(this.accessToken),
         }
