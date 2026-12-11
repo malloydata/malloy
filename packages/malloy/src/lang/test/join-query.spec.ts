@@ -75,6 +75,22 @@ describe('queries on a join_many', () => {
     ).toBe(false);
   });
 
+  test('experimental.row_queries turns it on too', () => {
+    expect(
+      makeModelFunc({
+        prefix: `
+        ##! experimental.row_queries
+        source: users is a extend {
+          join_many: orders is ab on orders.astr = astr
+      `,
+      })`
+          dimension: n is orders -> { aggregate: c is count() }
+          dimension: e is exists orders -> { where: ai > 1 }
+        }
+      `
+    ).toTranslate();
+  });
+
   test('a key of two equalities, in either order', () => {
     const m = withOrders`
         join_many: o2 is ab on astr = o2.astr and o2.ai = ai + 1

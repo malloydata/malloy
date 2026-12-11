@@ -96,6 +96,10 @@ type AnnotatedCtx = ParserRuleContext & {
  * ANTLR visitor pattern parse tree traversal. Generates a Malloy
  * AST from an ANTLR parse tree.
  */
+
+// `array -> { ... }` and queries on a join; `row_queries` turns it on too.
+const ARRAY_QUERIES = ['array_queries', 'row_queries'];
+
 export class MalloyToAST
   extends AbstractParseTreeVisitor<ast.MalloyElement>
   implements MalloyParserVisitor<ast.MalloyElement>
@@ -214,15 +218,23 @@ export class MalloyToAST
     );
   }
 
-  protected inExperiment(experimentId: string, cx: ParserRuleContext): boolean {
+  /**
+   * Is the experiment on? `experimentId` is its name, or its name and the
+   * other names it can be turned on by; an error names the first.
+   */
+  protected inExperiment(
+    experimentId: string | string[],
+    cx: ParserRuleContext
+  ): boolean {
+    const names = Array.isArray(experimentId) ? experimentId : [experimentId];
     const experimental = this.getCompilerFlags().tag('experimental');
     if (
       experimental &&
-      (experimental.bare() || experimental.has(experimentId))
+      (experimental.bare() || names.some(name => experimental.has(name)))
     ) {
       return true;
     }
-    this.contextError(cx, 'experiment-not-enabled', {experimentId});
+    this.contextError(cx, 'experiment-not-enabled', {experimentId: names[0]});
     return false;
   }
 
@@ -1658,7 +1670,7 @@ export class MalloyToAST
   }
 
   visitExprArrayQuery(pcx: parse.ExprArrayQueryContext): ast.ExpressionDef {
-    this.inExperiment('array_queries', pcx);
+    this.inExperiment(ARRAY_QUERIES, pcx);
     const array = this.astAt(
       new ast.ExprIdReference(
         this.getFieldPath(pcx.fieldPath(), ast.ExpressionFieldReference)
@@ -1681,7 +1693,7 @@ export class MalloyToAST
   }
 
   visitExprExists(pcx: parse.ExprExistsContext): ast.ExpressionDef {
-    this.inExperiment('array_queries', pcx);
+    this.inExperiment(ARRAY_QUERIES, pcx);
     const join = this.astAt(
       new ast.ExprIdReference(
         this.getFieldPath(pcx.fieldPath(), ast.ExpressionFieldReference)
