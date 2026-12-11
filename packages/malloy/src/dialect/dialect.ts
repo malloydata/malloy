@@ -612,7 +612,9 @@ export abstract class Dialect {
   // returns an table that is a 0 based array of numbers
   abstract sqlGroupSetTable(groupSetCount: number): string;
 
-  // aggregate function that return the ANY NON NULL value encountered
+  // aggregate function that returns any non-NULL value of `fieldName` in the
+  // rows of `groupSet`. Rows of other group sets must be skipped: a measure
+  // such as `sum(x) ?? 0` is not NULL there.
   abstract sqlAnyValue(groupSet: number, fieldName: string): string;
 
   // can array agg or any_value a struct...

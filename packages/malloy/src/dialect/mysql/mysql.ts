@@ -245,8 +245,8 @@ export class MySQLDialect extends Dialect {
     return `CROSS JOIN (select number - 1 as group_set from JSON_TABLE(cast(concat("[1", repeat(",1", ${groupSetCount}), "]") as JSON),"$[*]" COLUMNS(number FOR ORDINALITY)) group_set) as group_set`;
   }
 
-  sqlAnyValue(_groupSet: number, fieldName: string): string {
-    return `MAX(${fieldName})`;
+  sqlAnyValue(groupSet: number, fieldName: string): string {
+    return `MAX(CASE WHEN group_set=${groupSet} THEN ${fieldName} END)`;
   }
 
   private mapFields(fieldList: DialectFieldList): string {
