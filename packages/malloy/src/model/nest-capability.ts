@@ -33,11 +33,11 @@ export type NestUnsupported =
  * located error. "How do I emit this" and "can I emit this" are one answer, so
  * neither side can drift from the other.
  *
- * It is a *segment* question, not a pipeline one: the compiler compiles the
- * first stage of a pipeline and recurses on the rest, so every stage is asked
- * in turn. Where the stage is matters in two ways: whether a stage comes
- * after it (`hasSuccessor`), and, on a dialect which runs a nest's later
- * stages as a tail query, whether it is the nest's first stage.
+ * It answers for one stage, given where that stage is: whether a stage comes
+ * after it (`hasSuccessor`), and whether it is the nest's first stage
+ * (`isFirstStage`), which matters only on a dialect that runs a nest's later
+ * stages as a tail query. `unsupportedStage` asks it of every stage of a
+ * pipeline.
  *
  * The dialect-free half of this — "is this stage an inline projection?" — is a
  * plain `segment.type === 'project'`, used directly by the structural callers

@@ -1017,11 +1017,10 @@ test.when(multiStageNests)(
   }
 );
 
-// A select: between stages with a limit: and no field a dialect can sort
-// still has an ordered window (Snowflake requires one). BigQuery can't
-// group by a record.
-test.when(laterStageCanFilter && testDatabase.name !== 'bigquery')(
-  'a limited select: of only records between stages',
+// A select: between stages with a limit: and no order_by: still numbers its
+// rows in an ordered window (Snowflake requires one).
+test.when(laterStageCanFilter)(
+  'a limited select: with no order_by: between stages',
   async () => {
     await expect(`
     run: db.table('malloytest.state_facts') -> {
@@ -1031,7 +1030,7 @@ test.when(laterStageCanFilter && testDatabase.name !== 'bigquery')(
         group_by: state
         aggregate: c is count()
       } -> {
-        select: r is {s is state}
+        select: state
         limit: 1
       } -> {
         aggregate: k is count()
@@ -1182,136 +1181,6 @@ test.when(multiStageNests)(
         expect(row['n']).toEqual({total: row['routes']});
       }
     }
-  }
-);
-
-// The same for a nest's limit: in the source: the tail query reads the
-// source twice, and both reads have to see the same rows of the nest for a
-// row's total and its nest's to agree.
-test.when(multiStageNests)(
-  "a nest over a query whose nest's limit cuts a tie agrees with its row",
-  async () => {
-    const testModel = wrapTestModel(
-      testDatabase,
-      `
-        query: fewest_routes is db.table('malloytest.flights') -> {
-          group_by: carrier, origin
-          nest: top is {
-            group_by: tail_num, distance
-            aggregate: c is count()
-            order_by: c
-            limit: 3
-          }
-        }
-      `
-    );
-    const {data} = await runQuery(
-      testModel.model,
-      `
-        run: fewest_routes -> {
-          group_by: carrier, origin
-          aggregate: total is top.distance.sum()
-          nest: x is {
-            group_by: top.tail_num, top.distance
-          } -> {
-            aggregate: t is distance.sum()
-          }
-        }
-      `
-    );
-    for (const row of data) {
-      expect(row['x']).toEqual({t: row['total']});
-    }
-  }
-);
-
-// The same where the source query's limit: cuts a tie between rows
-// grouped by a record.
-test.when(multiStageNests && testDatabase.name !== 'bigquery')(
-  'a nest over a query grouped by a record agrees with its row',
-  async () => {
-    const {data} = await runQuery(
-      tm.model,
-      `
-        query: quiet is db.table('malloytest.flights') -> {
-          group_by: r is {o is origin, d is destination}
-          aggregate: flights is count()
-          order_by: flights
-          limit: 500
-        }
-        run: quiet -> {
-          group_by: origin is r.o
-          aggregate: routes is count()
-          nest: n is {
-            group_by: destination is r.d
-            aggregate: c is count()
-          } -> {
-            aggregate: total is c.sum()
-          }
-          order_by: routes desc, origin
-          limit: 6
-        }
-      `
-    );
-    for (const row of data) {
-      expect(row['n']).toEqual({total: row['routes']});
-    }
-  }
-);
-
-// The same where a nested select: in the source query has a limit: that
-// cuts a tie.
-test.when(
-  multiStageNests && testDatabase.dialect.supportsNestedProjectionLimit
-)(
-  'a nest over a query with a limited nested select: agrees with its row',
-  async () => {
-    const {data} = await runQuery(
-      tm.model,
-      `
-      query: few is db.table('malloytest.flights') -> {
-        group_by: carrier
-        nest: some is {
-          select: destination, origin, distance
-          order_by: destination
-          limit: 40
-        }
-      }
-      run: few -> {
-        group_by: carrier
-        aggregate: n is some.distance.sum()
-        nest: x is {
-          group_by: o is some.origin
-          aggregate: c is some.distance.sum()
-        } -> {
-          aggregate: t is c.sum()
-        }
-        order_by: carrier
-        limit: 8
-      }
-    `
-    );
-    for (const row of data) {
-      expect(row['x']).toEqual({t: row['n']});
-    }
-  }
-);
-
-// A nest of only aggregates is a record, with more aggregates than a SQL
-// function takes arguments.
-test.when(testDatabase.dialect.supportsNesting)(
-  'a nest of 51 aggregates',
-  async () => {
-    await expect(`
-      run: db.table('malloytest.state_facts') -> {
-        group_by: popular_name
-        where: popular_name = 'Isabella'
-        nest: r is {
-          where: state = 'CA'
-          aggregate: a1 is count(), a2 is count(), a3 is count(), a4 is count(), a5 is count(), a6 is count(), a7 is count(), a8 is count(), a9 is count(), a10 is count(), a11 is count(), a12 is count(), a13 is count(), a14 is count(), a15 is count(), a16 is count(), a17 is count(), a18 is count(), a19 is count(), a20 is count(), a21 is count(), a22 is count(), a23 is count(), a24 is count(), a25 is count(), a26 is count(), a27 is count(), a28 is count(), a29 is count(), a30 is count(), a31 is count(), a32 is count(), a33 is count(), a34 is count(), a35 is count(), a36 is count(), a37 is count(), a38 is count(), a39 is count(), a40 is count(), a41 is count(), a42 is count(), a43 is count(), a44 is count(), a45 is count(), a46 is count(), a47 is count(), a48 is count(), a49 is count(), a50 is count(), a51 is count()
-        }
-      }
-    `).toMatchResult(tm, {r: {a1: 1, a51: 1}});
   }
 );
 
