@@ -99,7 +99,7 @@ There are some utility functions for working with expression trees.
     for (const expr of exprWalk(e)) {
 ```
 
-`exprWalk(expr, 'pre' | 'post')` returns an iterator which produces a pre or post order (default pre) walk
+`exprWalk(expr, 'pre' | 'post')` returns an iterator which produces a pre or post order (default post) walk
 of the expression tree one node at a time. `exprWalk` deals with the
 complexities of `ExprE` vs `ExprWithKids` and `kids:` which are
 arrays of `Expr` types.
