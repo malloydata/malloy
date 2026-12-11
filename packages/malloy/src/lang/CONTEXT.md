@@ -40,6 +40,15 @@ around the offending one, and the first case that matches wins. Where the
 tokens cannot tell two mistakes apart (an unnamed `group_by:` arrow, or a stage
 missing its `}`), the message names both.
 
+**Two-stage parse:** `runMalloyParser` parses first with SLL prediction and
+`BailErrorStrategy`, with no error listeners; only if that throws does it
+`reset()` and parse again with LL, `MalloyErrorStrategy` and the listener
+above. Error-reporting code therefore runs only in the LL parse. This depends
+on every start rule given to `runMalloyParser` ending in EOF and on the parser
+grammar having no actions or semantic predicates; keep both true. Valid Malloy
+that SLL cannot predict (`t ? @2001-02-03 for 7 days`) parses twice; avoid
+adding grammar like that.
+
 **Building the parser:**
 When modifying grammar files, regenerate the parser:
 ```bash
