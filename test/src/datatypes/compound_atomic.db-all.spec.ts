@@ -811,6 +811,20 @@ describe('compound atomic datatypes', () => {
         );
       }
     );
+    test.when(canReadCompoundSchema)(
+      'renamed array read by a later stage',
+      async () => {
+        await expect(`
+          source: evens_src is ${evens}
+          run: evens_src extend { rename: arr2 is evens }
+            -> { select: arr2 }
+            -> { select: e is arr2.each }
+        `).toEqualResult(
+          testModel,
+          evensObj.map(e => ({e}))
+        );
+      }
+    );
     test('array can be passed to !function', async () => {
       // Used as a standin for "unknown function user might call"
       const nameOfArrayLenFunction = {
