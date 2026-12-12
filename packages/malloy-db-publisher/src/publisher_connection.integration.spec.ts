@@ -97,7 +97,7 @@ describe.skip('db:Publisher Integration Tests', () => {
     );
     expect(schema.type).toBe('table');
     expect(schema.dialect).toBe('standardsql');
-    expect(schema.tablePath).toBe('{{projectId}}.ecommerce_bq.users');
+    expect(schema.tablePath).toMatch(/\.ecommerce_bq\.users$/);
     expect(schema.fields.length).toBe(14);
     expect(schema.fields[0].name).toBe('id');
     expect(schema.fields[0].type).toBe('number');
@@ -123,7 +123,7 @@ describe.skip('db:Publisher Integration Tests', () => {
     // Verify field values
     expect(schema.type).toBe('table');
     expect(schema.dialect).toBe('standardsql');
-    expect(schema.tablePath).toBe('{{projectId}}.ecommerce_bq.users');
+    expect(schema.tablePath).toMatch(/\.ecommerce_bq\.users$/);
     expect(schema.connection).toBe('bq_demo');
     expect(Array.isArray(schema.fields)).toBe(true);
     expect(schema.fields.length).toBeGreaterThan(0);
@@ -143,7 +143,7 @@ describe.skip('db:Publisher Integration Tests', () => {
       type: 'table',
       name: 'users',
       dialect: 'standardsql',
-      tablePath: '{{projectId}}.ecommerce_bq.users',
+      tablePath: expect.stringMatching(/\.ecommerce_bq\.users$/),
       connection: 'bq_demo',
       fields: expect.arrayContaining([
         expect.objectContaining({
@@ -369,7 +369,9 @@ describe.skip('db:Publisher Integration Tests', () => {
         errorMessage.toLowerCase().includes('status code') ||
         errorMessage.toLowerCase().includes('request failed') ||
         errorMessage.toLowerCase().includes('502') ||
-        errorMessage.toLowerCase().includes('500');
+        errorMessage.toLowerCase().includes('500') ||
+        // Publisher answers a warehouse error as "Upstream connection error."
+        errorMessage.toLowerCase().includes('upstream');
       expect(hasErrorIndicator).toBe(true);
     }
   });
@@ -412,7 +414,9 @@ describe.skip('db:Publisher Integration Tests', () => {
         errorMessage.toLowerCase().includes('status code') ||
         errorMessage.toLowerCase().includes('request failed') ||
         errorMessage.toLowerCase().includes('502') ||
-        errorMessage.toLowerCase().includes('500');
+        errorMessage.toLowerCase().includes('500') ||
+        // Publisher answers a warehouse error as "Upstream connection error."
+        errorMessage.toLowerCase().includes('upstream');
       expect(hasErrorIndicator).toBe(true);
     }
   });

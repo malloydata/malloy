@@ -161,6 +161,8 @@ export class PublisherConnection
         this.name,
         tablePath.split('.')[0],
         tablePath,
+        // include: no collations. Only `source` is read below, so the
+        // Publisher skips the extra catalog read they cost.
         undefined,
         {
           headers: PublisherConnection.getAuthHeaders(this.accessToken),
