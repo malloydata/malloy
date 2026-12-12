@@ -21,8 +21,8 @@
     "time": "ts-node src/timer.ts"
   },
   "dependencies": {
-    "@malloydata/malloy": "0.0.443",
-    "@malloydata/malloy-interfaces": "0.0.443"
+    "@malloydata/malloy": "0.0.444",
+    "@malloydata/malloy-interfaces": "0.0.444"
   },
-  "version": "0.0.443"
+  "version": "0.0.444"
 }
