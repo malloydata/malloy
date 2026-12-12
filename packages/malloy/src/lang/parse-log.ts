@@ -107,7 +107,10 @@ type MessageParameterTypes = {
     hint: string;
   };
   'nested-multi-stage-unsupported': {dialect: string};
+  'nested-first-stage-unsupported': {dialect: string};
   'nested-projection-limit-unsupported': {dialect: string};
+  'nested-projection-calculate-unsupported': {dialect: string};
+  'nested-index-stage-unsupported': {dialect: string};
   'sql-native-not-allowed-in-expression': {
     rawType: string | undefined;
   };
@@ -493,6 +496,12 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
     `'${e.name}' is left out of '${e.wildcard}': '${e.dialect}' does not support a boolean as a result column; ${e.hint}`,
   'nested-multi-stage-unsupported': e =>
     `'${e.dialect}' does not support a multi-stage pipeline ('->') in a nested query`,
+  'nested-first-stage-unsupported': e =>
+    `'${e.dialect}' can't run a nested query whose first stage is a 'select:' or 'index:' with another stage after it; make the first stage a 'group_by:'`,
+  'nested-projection-calculate-unsupported': e =>
+    `'${e.dialect}' does not support 'calculate:' in a nested 'select:'`,
+  'nested-index-stage-unsupported': e =>
+    `'${e.dialect}' does not support 'index:' as a later stage of a nested query`,
   'nested-projection-limit-unsupported': e =>
     `'${e.dialect}' does not support 'limit:' on a nested 'select:'`,
   'pick-missing-else':

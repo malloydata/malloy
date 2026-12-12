@@ -150,7 +150,7 @@ export class FieldInstanceField implements FieldInstance {
   }
 }
 
-type RepeatedResultType = 'nested' | 'inline_all_numbers' | 'inline';
+export type RepeatedResultType = 'nested' | 'inline_all_numbers' | 'inline';
 
 export type UngroupSet = {
   type: 'all' | 'exclude';
@@ -380,7 +380,8 @@ export class FieldInstanceResult implements FieldInstance {
     let ret: RepeatedResultType = 'inline_all_numbers';
     for (const f of this.fields()) {
       if (f.fieldUsage.type === 'result') {
-        if (isBasicScalar(f.f)) {
+        // A dimension of any type, a record included, makes rows.
+        if (isScalarField(f.f)) {
           return 'nested';
         }
         if (f.f instanceof QueryFieldStruct) {

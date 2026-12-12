@@ -314,7 +314,8 @@ it('properly quotes nested field names', async () => {
 // multi-stage nest builds to carry its first stage into its second.
 test.when(
   testDatabase.dialect.supportsNesting &&
-    testDatabase.dialect.supportsPipelinesInViews
+    (testDatabase.dialect.supportsPipelinesInViews ||
+      testDatabase.dialect.supportsTailQueries)
 )('properly quotes nested field names through a second stage', async () => {
   await expect(`
       run: db.table('malloytest.state_facts') -> {

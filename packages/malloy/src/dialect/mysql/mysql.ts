@@ -168,6 +168,9 @@ export class MySQLDialect extends Dialect {
   experimental = false;
   supportsFullJoin = false;
   supportsPipelinesInViews = false;
+  // MySQL materializes a CTE with GROUP BY, a window or LIMIT once per
+  // query, and every tail query's stream has one.
+  supportsTailQueries = true;
   readsNestedData = false;
   supportsComplexFilteredSources = false;
   supportsArraysInData = false;
@@ -442,6 +445,10 @@ export class MySQLDialect extends Dialect {
   sqlCreateFunctionCombineLastStage(lastStageName: string): string {
     // TODO:
     return `SELECT ARRAY((SELECT AS STRUCT * FROM ${lastStageName}))\n`;
+  }
+
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return `COALESCE(${arraySQL}, JSON_ARRAY())`;
   }
 
   sqlSelectAliasAsStruct(_alias: string, _fieldList: DialectFieldList) {

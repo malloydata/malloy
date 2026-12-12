@@ -4,7 +4,7 @@
  */
 
 import * as model from '../../../model/malloy_types';
-import {nestStrategy} from '../../../model/nest-capability';
+import {unsupportedStage} from '../../../model/nest-capability';
 import type {FieldSpace} from '../types/field-space';
 import {detectAndRemovePartialStages} from '../query-utils';
 import {ViewFieldDeclaration} from '../source-properties/view-field-declaration';
@@ -47,21 +47,11 @@ export class NestFieldDeclaration
       const checkedPipeline = detectAndRemovePartialStages(pipeline, this);
       // Reject — at translate time, with a located message — any stage of this
       // nest the compiler can't emit for this dialect, rather than producing
-      // broken SQL. The compiler asks segment-at-a-time as it recurses; the
-      // translator holds the whole pipeline, so it asks every stage.
+      // broken SQL.
       const dialect = fs.dialectObj();
-      if (dialect) {
-        for (let i = 0; i < checkedPipeline.length; i++) {
-          const strategy = nestStrategy(
-            checkedPipeline[i],
-            dialect,
-            i < checkedPipeline.length - 1
-          );
-          if (strategy.kind === 'unsupported') {
-            this.logError(strategy.reason, {dialect: dialect.name});
-            break;
-          }
-        }
+      const unsupported = dialect && unsupportedStage(checkedPipeline, dialect);
+      if (unsupported) {
+        this.logError(unsupported, {dialect: dialect.name});
       }
       const pipelineWithDrillPaths = attachDrillPaths(
         checkedPipeline,

@@ -392,8 +392,17 @@ export abstract class Dialect {
     );
   }
 
-  // Snowflake can't yet support pipelines in nested views.
+  // Can a nest's later stages run in place, as a correlated subquery over
+  // its first stage's array? Where they can't, they run as a tail query if
+  // `supportsTailQueries`, and the nest is refused if not.
   supportsPipelinesInViews = true;
+
+  // Where `supportsPipelinesInViews` is false, can a nest whose first stage
+  // is grouped run its later stages as a query of its first stage's rows
+  // (`runsAsTailQuery`)? A tail query reads its stream twice, so the engine
+  // has to compute a CTE that is read twice only once, or a `limit:` that
+  // cuts a tie keeps different rows in each read. Off by default.
+  supportsTailQueries = false;
 
   // Can the dialect apply a `limit:` to a nested `select:` (a projection
   // nest)? A projection has no group-by keys to ROW_NUMBER-shave on, so the
@@ -729,11 +738,14 @@ export abstract class Dialect {
   }
 
   /**
-   * An array of records from a correlated subquery, made empty rather than
-   * null where the subquery has no rows.
+   * `arraySQL`, with an empty array where it is NULL. Every dialect which runs
+   * multi-stage nests (`supportsPipelinesInViews` or `supportsTailQueries`)
+   * implements it.
    */
-  sqlArrayOrEmpty(arraySQL: string): string {
-    return arraySQL;
+  sqlArrayOrEmpty(_arraySQL: string): string {
+    throw new Error(
+      `Internal Error: the ${this.name} dialect runs multi-stage nests but does not implement sqlArrayOrEmpty`
+    );
   }
 
   /**
@@ -787,11 +799,30 @@ export abstract class Dialect {
 
   abstract sqlCreateFunction(id: string, funcText: string): string;
 
+  /**
+   * The rows of a nest's last stage as an array, for a correlated subquery.
+   * Where a dialect has `supportsPipelinesInViews`, `[]`, never null, when
+   * there are none (`sqlArrayOrEmpty` inside the subquery: Trino refuses a
+   * correlated subquery inside a `COALESCE`).
+   */
   abstract sqlCreateFunctionCombineLastStage(
     lastStageName: string,
     fieldList: DialectFieldList,
     orderBy: OrderBy[] | undefined
   ): string;
+  /**
+   * The one row of `lastStageName` as a record; `sqlCreateFunctionCombineLastStage`
+   * gives its rows as an array. Every dialect with `supportsPipelinesInViews`
+   * implements it.
+   */
+  sqlCreateFunctionCombineLastStageRecord(
+    _lastStageName: string,
+    _fieldList: DialectFieldList
+  ): string {
+    throw new Error(
+      `Internal Error: the ${this.name} dialect has supportsPipelinesInViews but does not implement sqlCreateFunctionCombineLastStageRecord`
+    );
+  }
   abstract sqlCreateTableAsSelect(tableName: string, sql: string): string;
 
   abstract sqlSelectAliasAsStruct(

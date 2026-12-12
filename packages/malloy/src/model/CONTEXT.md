@@ -480,13 +480,49 @@ correlated subquery; others (Trino) push it through `generatePipelinedStages`, w
 emits a carry-forward CTE — `SELECT * replace (…)` when `supportsSelectReplace`, else an
 explicit column list.
 
+**Tail queries — a multi-stage nest where it can't run in place.** A dialect
+without `supportsPipelinesInViews` which `supportsTailQueries` (Snowflake, MySQL)
+runs a nest `P1 -> P2 -> … -> Pk` whose first stage is grouped as a query of P1's
+rows (`runsAsTailQuery`, `generateTailQueries`). A dialect with neither (Presto,
+Databricks) refuses a multi-stage nest.
+Just before the pass that aggregates the nest's depth, those rows R are the nest's
+group set in the stream, each carrying the dimensions K of every result the nest is
+in. `R -> {group_by: K; nest: __tail is P2 -> … -> Pk}` is compiled like any query,
+a tail of more than one stage in turn; its rows go back into the stream in place of
+R by `UNION ALL` (`spliceTailRows`), and the pass that aggregates the nest takes each
+parent's `__tail` (`tailValueSQL`). A later `select:` stage runs over the rows before
+it, keeping K (`selectOverRows`).
+
+Rules that hold across files:
+
+- The stream is read twice, for R and in the `UNION ALL`. Both reads have to see
+  the same rows, or a `limit:` that cuts a tie, in the stream or anything that
+  feeds it (a source or joined query, an earlier stage), keeps different rows in
+  each and a nest disagrees with its parent row. The compiler doesn't make the
+  SQL repeatable; a dialect sets `supportsTailQueries` only where the engine
+  computes a CTE that is read twice once. Snowflake does (its plan has one
+  WithClause and two WithReferences); MySQL materializes a CTE with GROUP BY, a
+  window or LIMIT once per query. Presto recomputes it unless the server turns on
+  CTE materialization, and Databricks always does.
+- Some nests can run in place but not as a tail query: `nestStrategy` refuses, on
+  these dialects, a `select:` or `index:` first stage with a stage after it, an
+  `index:` stage after the first, and `calculate:` in a `select:` stage.
+- A tail query's segments are built in `query_query.ts` (`tailQuerySegment`,
+  `selectOverRows`), not by the translator: a field the translator adds to a
+  `QuerySegment` (usage summaries, joins, ungroupings) has to be carried there
+  too, or it is lost on these dialects only.
+
+`test/src/nesting/nest_tail_queries.spec.ts` (core) runs each query in place and
+as a tail query on DuckDB, with its flags flipped, and compares the results.
+
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is
 reached **only** by Trino (`supportsSelectReplace=false`), the group_set remap **only**
-by Databricks (`hasLateralColumnAliasInSelect`), and the lateral-join-bag `GROUP BY` by
-BigQuery/standardsql and Databricks (`cantPartitionWindowFunctionsOnExpressions`). A
-green duckdb precheck says nothing about them — run `npm run dbtest trino`/
-`databricks`/`bigquery` (or a single-dialect connection).
+by Databricks (`hasLateralColumnAliasInSelect`), the lateral-join-bag `GROUP BY` by
+BigQuery/standardsql and Databricks (`cantPartitionWindowFunctionsOnExpressions`), and
+tail queries on a real engine by Snowflake and MySQL (`supportsTailQueries`). A green
+duckdb precheck says nothing about them — run `npm run dbtest trino`/`databricks`/
+`bigquery`/`snowflake`/`mysql` (or a single-dialect connection).
 
 ### 2. Expression Compiler (expression_compiler.ts)
 
