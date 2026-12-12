@@ -8,6 +8,7 @@ import type {
   Expr,
   ExpressionValueTypeDef,
   FilterCondition,
+  GivenUsage,
   FieldDef,
   FieldUsage,
   JoinQueryExpr,
@@ -254,7 +255,7 @@ export class ExprArrayQuery extends ExpressionDef {
           `all() and exclude() have nothing to ungroup in a query on '${name}' which gives one value; use the aggregate itself`
         );
       }
-      return joinQueryValue(value, TD.atomicDef(result));
+      return joinQueryValue(value, TD.atomicDef(result), join.onGivens);
     }
     // Any other query gives rows, an array of records: the query compiler
     // nests it in a query grouped by the keys. A last stage of only
@@ -294,11 +295,15 @@ export class ExprArrayQuery extends ExpressionDef {
               : `The ${dialect.name} dialect cannot return the rows of this query on '${name}' (${unsupported})`
       );
     }
-    return joinQueryValue(value, {
-      type: 'array',
-      elementTypeDef: {type: 'record_element'},
-      fields: outputStruct.fields,
-    });
+    return joinQueryValue(
+      value,
+      {
+        type: 'array',
+        elementTypeDef: {type: 'record_element'},
+        fields: outputStruct.fields,
+      },
+      join.onGivens
+    );
   }
 }
 
@@ -384,9 +389,11 @@ export class ExprExists extends ExpressionDef {
       refSummary: mergeRefSummaries(...filterList.map(c => c.refSummary)),
     };
     const pipeline = expandedPipeline(join.source, [segment]);
-    return joinQueryValue(joinQueryNode(join, pipeline, true), {
-      type: 'boolean',
-    });
+    return joinQueryValue(
+      joinQueryNode(join, pipeline, true),
+      {type: 'boolean'},
+      join.onGivens
+    );
   }
 }
 
@@ -398,6 +405,8 @@ interface QueriedJoin {
   // The join, from the row the query is written in.
   path: string[];
   keys: {joined: string[]; row: Expr}[];
+  // The givens the join's `on:` reads, which the row's side of a key can.
+  onGivens: GivenUsage;
 }
 
 interface JoinError {
@@ -485,6 +494,28 @@ function queriedJoin(
       message: `'${name}' cannot be ${queried}: ${keys}`,
     };
   }
+  // A key which reads no field of the row would match the same joined rows
+  // for a row which is not there, read through a join which matched
+  // nothing.
+  if (!keys.some(k => [...exprWalk(k.row)].some(e => e.node === 'field'))) {
+    return {
+      code: 'join-query-key',
+      message: `'${name}' cannot be ${queried}: its on: must compare a field of '${activeName(join)}' with a field of this source`,
+    };
+  }
+  // The joined source is queried on its own, so an argument which passes it
+  // a parameter of this source has no value there.
+  const passesParameter = Object.values(join.arguments ?? {}).some(
+    a =>
+      a.value !== null &&
+      [...exprWalk(a.value)].some(e => e.node === 'parameter')
+  );
+  if (passesParameter) {
+    return {
+      code: 'join-query-not-supported',
+      message: `'${name}' is given a parameter of this source, and cannot be ${queried} yet`,
+    };
+  }
   const {
     join: _join,
     matrixOperation: _matrixOperation,
@@ -492,7 +523,13 @@ function queriedJoin(
     accessModifier: _accessModifier,
     ...source
   } = join;
-  return {name, source, path: ref.fieldReference.path, keys};
+  return {
+    name,
+    source,
+    path: ref.fieldReference.path,
+    keys,
+    onGivens: join.refSummary?.givenUsage ?? [],
+  };
 }
 
 /** The node for a query, `pipeline`, on the rows of `join`. */
@@ -519,7 +556,8 @@ function joinQueryNode(
  */
 function joinQueryValue(
   value: JoinQueryExpr,
-  dataType: ExpressionValueTypeDef
+  dataType: ExpressionValueTypeDef,
+  onGivens: GivenUsage
 ): ExprValue {
   const reads = mkRefSummary({
     fieldUsage: value.kids.rowKeys.flatMap(k =>
@@ -527,7 +565,7 @@ function joinQueryValue(
         e.node === 'field' ? [{path: e.path, ...(e.at && {at: e.at})}] : []
       )
     ),
-    givenUsage: computeQueryGivenUsage(value.pipeline),
+    givenUsage: [...computeQueryGivenUsage(value.pipeline), ...onGivens],
   });
   return {
     ...computedExprValue({value, dataType, from: []}),

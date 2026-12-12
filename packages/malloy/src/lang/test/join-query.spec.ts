@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {errorMessage, makeModelFunc} from './test-translator';
+import {TestTranslator, errorMessage, makeModelFunc} from './test-translator';
 import './parse-expects';
 import {Model} from '../../api/foundation/core';
 import {hasExpression, isQuerySegment} from '../../model';
@@ -233,6 +233,22 @@ describe('queries on a join_many', () => {
     );
   });
 
+  test("a given in a key is one of the query's givens", () => {
+    const t = new TestTranslator(
+      `
+      given: X :: number is 1
+      source: u is a extend {
+        join_many: o is ab on o.astr = astr and o.ai = $X
+        dimension: n is o -> { aggregate: c is count() }
+      }
+      run: u -> { group_by: n }
+    `,
+      {compilerFlags: ['experimental.array_queries', 'experimental.givens']}
+    );
+    expect(t).toTranslate();
+    expect(t.translate().modelDef?.queryList[0]?.givenUsage).toHaveLength(1);
+  });
+
   describe('exists', () => {
     test('is a boolean test of the join, with where: and having:', () => {
       const m = withOrders`
@@ -357,6 +373,38 @@ describe('queries on a join_many', () => {
         `
       ).toLog(errorMessage(/cannot return the rows of a query on 'orders'/));
     });
+  });
+
+  test('a key which reads no field of the row is refused', () => {
+    expect(withOrders`
+        join_many: o2 is ab on o2.ai = 1
+        dimension: n is o2 -> { aggregate: c is count() }
+      }
+    `).toLog(
+      errorMessage(
+        "'o2' cannot be queried with ->: its on: must compare a field of 'o2' with a field of this source"
+      )
+    );
+  });
+
+  test('a joined source given a parameter of this source is refused', () => {
+    expect(
+      makeModelFunc({
+        prefix: `
+        ##! experimental { array_queries parameters }
+        source: tagged(p::string) is ab extend { where: astr = p }
+        source: users(q::string) is a extend {
+          join_many: tagged(p is q) on tagged.ai = ai
+      `,
+      })`
+          dimension: n is tagged -> { aggregate: c is count() }
+        }
+      `
+    ).toLog(
+      errorMessage(
+        "'tagged' is given a parameter of this source, and cannot be queried with -> yet"
+      )
+    );
   });
 
   test('a broken on: is reported once, by the join', () => {

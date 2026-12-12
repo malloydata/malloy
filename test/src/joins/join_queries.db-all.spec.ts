@@ -332,7 +332,7 @@ describe('exists', () => {
         group_by: code
         order_by: code
       }
-    `).toMatchResult(testModel, {code: 'AA'}, {code: 'B6'}, {code: 'MQ'});
+    `).toMatchRows(testModel, [{code: 'AA'}, {code: 'B6'}, {code: 'MQ'}]);
   });
 
   it('is false for a row the join matches nothing for', async () => {
