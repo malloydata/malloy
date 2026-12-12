@@ -866,10 +866,7 @@ test.when(laterStageCanFilter)(
   }
 );
 
-// A nest which is an array is never null: with no rows it is [], whether it
-// has one stage or several, and whichever stage keeps no rows.
-// A one-stage nest with no rows is [] too, on every dialect with nesting
-// (Trino and Presto gave null).
+// A one-stage nest with no rows is [], on every dialect with nesting.
 test.when(testDatabase.dialect.supportsNesting)(
   'a one-stage nest with no rows is an empty array',
   async () => {
@@ -884,6 +881,8 @@ test.when(testDatabase.dialect.supportsNesting)(
   }
 );
 
+// A nest which is an array is never null: with no rows it is [], whether it
+// has one stage or several, and whichever stage keeps no rows.
 test.when(laterStageCanFilter)(
   'a nest with no rows is an empty array',
   async () => {
@@ -995,7 +994,7 @@ test.when(multiStageNests)(
 // where the dialect computes the stream once (`supportsTailQueries`).
 // Either row may be kept, so the name isn't checked.
 test.when(multiStageNests)(
-  'a multi-stage nest under a limit which cuts a tie',
+  'a multi-stage nest under a limit which cuts a tie lands on its parent row',
   async () => {
     await expect(`
       run: db.table('malloytest.state_facts') -> {
@@ -1020,7 +1019,7 @@ test.when(multiStageNests)(
 // A select: between stages with a limit: and no order_by: still numbers its
 // rows in an ordered window (Snowflake requires one).
 test.when(laterStageCanFilter)(
-  'a limited select: with no order_by: between stages',
+  'a limited select: with no order_by: between stages keeps its limit per parent',
   async () => {
     await expect(`
     run: db.table('malloytest.state_facts') -> {
@@ -1046,8 +1045,10 @@ test.when(laterStageCanFilter)(
 
 // A stage's timezone: applies to its where: and to the stages after it,
 // wherever its nest's later stages run.
-test.when(laterStageCanFilter)('a later stage with a timezone:', async () => {
-  await expect(`
+test.when(laterStageCanFilter)(
+  "a stage's timezone: applies to its where: and the stages after it",
+  async () => {
+    await expect(`
       run: db.table('malloytest.flights') -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -1063,12 +1064,12 @@ test.when(laterStageCanFilter)('a later stage with a timezone:', async () => {
         limit: 4
       }
     `).toEqualResult(tm, [
-    {carrier: 'AA', n: {k: 53}},
-    {carrier: 'AS', n: {k: 4}},
-    {carrier: 'CO', n: {k: 1}},
-    {carrier: 'DL', n: {k: 2}},
-  ]);
-  await expect(`
+      {carrier: 'AA', n: {k: 53}},
+      {carrier: 'AS', n: {k: 4}},
+      {carrier: 'CO', n: {k: 1}},
+      {carrier: 'DL', n: {k: 2}},
+    ]);
+    await expect(`
       run: db.table('malloytest.flights') -> {
         where: origin = 'SFO'
         group_by: carrier
@@ -1088,22 +1089,23 @@ test.when(laterStageCanFilter)('a later stage with a timezone:', async () => {
         limit: 2
       }
     `).toEqualResult(tm, [
-    {
-      carrier: 'AA',
-      n: [
-        {h: 0, k: 87},
-        {h: 1, k: 67},
-      ],
-    },
-    {
-      carrier: 'AS',
-      n: [
-        {h: 0, k: 26},
-        {h: 1, k: 20},
-      ],
-    },
-  ]);
-});
+      {
+        carrier: 'AA',
+        n: [
+          {h: 0, k: 87},
+          {h: 1, k: 67},
+        ],
+      },
+      {
+        carrier: 'AS',
+        n: [
+          {h: 0, k: 26},
+          {h: 1, k: 20},
+        ],
+      },
+    ]);
+  }
+);
 
 // A nest grouped only by a record has a row per record, as any grouped nest
 // does. BigQuery can't group by a record.

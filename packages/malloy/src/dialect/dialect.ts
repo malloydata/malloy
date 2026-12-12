@@ -400,7 +400,7 @@ export abstract class Dialect {
   // Where `supportsPipelinesInViews` is false, can a nest whose first stage
   // is grouped run its later stages as a query of its first stage's rows
   // (`runsAsTailQuery`)? A tail query reads its stream twice, so the engine
-  // has to compute a CTE that is read twice only once, or a `limit:` that
+  // has to compute a CTE once, even when the query reads it twice, or a `limit:` that
   // cuts a tie keeps different rows in each read. Off by default.
   supportsTailQueries = false;
 
