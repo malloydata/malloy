@@ -811,6 +811,20 @@ describe('compound atomic datatypes', () => {
         );
       }
     );
+    test.when(canReadCompoundSchema)(
+      'renamed array read by a later stage',
+      async () => {
+        await expect(`
+          source: evens_src is ${evens}
+          run: evens_src extend { rename: arr2 is evens }
+            -> { select: arr2 }
+            -> { select: e is arr2.each }
+        `).toEqualResult(
+          testModel,
+          evensObj.map(e => ({e}))
+        );
+      }
+    );
     test('array can be passed to !function', async () => {
       // Used as a standin for "unknown function user might call"
       const nameOfArrayLenFunction = {
@@ -1157,6 +1171,35 @@ describe('compound atomic datatypes', () => {
           }
         `).toMatchResult(testModel, {x: 'Mark'});
     });
+    const renamedSizes = `
+          source: sizes_src is ${sizes}
+          source: renamed_src is sizes_src extend { rename: renamed is sizes }`;
+    test('field read through a renamed record', async () => {
+      await expect(`
+          ${renamedSizes}
+          run: renamed_src -> { select: s is renamed.s }
+        `).toMatchResult(testModel, {s: 0});
+    });
+    test('renamed record read by a later stage', async () => {
+      await expect(`
+          ${renamedSizes}
+          run: renamed_src -> { group_by: renamed } -> { select: renamed }
+        `).toMatchResult(testModel, {renamed: sizesObj});
+    });
+    test.when(testDatabase.dialect.supportsPipelinesInViews)(
+      'renamed record read by a later stage of a nest',
+      async () => {
+        await expect(`
+          ${renamedSizes}
+          run: renamed_src -> {
+            nest: n is {
+              group_by: renamed, s is renamed.s
+              aggregate: c is count()
+            } -> { select: renamed, s }
+          }
+        `).toMatchResult(testModel, {n: [{renamed: sizesObj, s: 0}]});
+      }
+    );
     test('record in join references join fields', async () => {
       const id = quote('id');
       const x = quote('x');
