@@ -392,6 +392,51 @@ describe('queries on a join_many', () => {
     );
   });
 
+  test("a row's key which reads the join through a field is refused", () => {
+    expect(() =>
+      compiledSQL(withOrders`
+          join_many: o2 is ab on o2.ai = k
+          dimension: k is o2.ai
+          dimension: n is o2 -> { aggregate: c is count() }
+        }
+        run: users -> { group_by: n }
+      `)
+    ).toThrow(
+      "A query on 'o2' cannot be keyed on a field which reads 'o2'; the other side of each equality in its on: must read only this source"
+    );
+  });
+
+  test('a key which reads another join of the joined source joins it', () => {
+    const sql = compiledSQL(withOrders`
+        join_many: o2 is ab extend {
+          join_one: b2 is b on ai = b2.ai
+          dimension: k is b2.astr
+        } on o2.k = astr
+        dimension: n is o2 -> { aggregate: c is count() }
+      }
+      run: users -> { group_by: n }
+    `);
+    expect(sql).toMatch(/__stage0 AS \([\s\S]*JOIN[\s\S]*b2_0[\s\S]*GROUP BY/);
+  });
+
+  test('its own timezone: with a key which is an expression is refused', () => {
+    expect(() =>
+      compiledSQL(withOrders`
+          join_many: o2 is ab extend {
+            dimension: h is hour(ats)
+          } on o2.h = ai
+          dimension: n is o2 -> {
+            timezone: 'Asia/Tokyo'
+            aggregate: c is count()
+          }
+        }
+        run: users -> { group_by: n }
+      `)
+    ).toThrow(
+      "A query on 'o2' with its own timezone: needs each key in its on: to be a column of 'o2', not an expression"
+    );
+  });
+
   test('a key which reads no field of the row is refused', () => {
     expect(withOrders`
         join_many: o2 is ab on o2.ai = 1

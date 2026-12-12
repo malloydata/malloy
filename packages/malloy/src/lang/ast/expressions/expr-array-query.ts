@@ -233,7 +233,9 @@ export class ExprArrayQuery extends ExpressionDef {
       source,
       // A measure is named in the first stage; a later stage reads the one
       // before it.
-      written.map((s, i) => (i === 0 ? namedMeasures(s, source) : s))
+      written.map((s, i) =>
+        i === 0 ? readingJoinedKeys(namedMeasures(s, source), join) : s
+      )
     );
     const value = joinQueryNode(join, pipeline, false);
 
@@ -388,7 +390,9 @@ export class ExprExists extends ExpressionDef {
       isRepeated: false,
       refSummary: mergeRefSummaries(...filterList.map(c => c.refSummary)),
     };
-    const pipeline = expandedPipeline(join.source, [segment]);
+    const pipeline = expandedPipeline(join.source, [
+      readingJoinedKeys(segment, join),
+    ]);
     return joinQueryValue(
       joinQueryNode(join, pipeline, true),
       {type: 'boolean'},
@@ -533,6 +537,22 @@ function queriedJoin(
 }
 
 /** The node for a query, `pipeline`, on the rows of `join`. */
+/**
+ * `stage`, the first of a query on a join, reading the join's side of its
+ * keys too, which the query on the join is grouped by: expanding the stage
+ * then activates the joins their definitions read.
+ */
+function readingJoinedKeys(stage: PipeSegment, join: QueriedJoin): PipeSegment {
+  if (!isQuerySegment(stage)) return stage;
+  return {
+    ...stage,
+    refSummary: mergeRefSummaries(stage.refSummary, {
+      fieldUsage: join.keys.map(k => ({path: k.joined})),
+      givenUsage: [],
+    }),
+  };
+}
+
 function joinQueryNode(
   join: QueriedJoin,
   pipeline: PipeSegment[],

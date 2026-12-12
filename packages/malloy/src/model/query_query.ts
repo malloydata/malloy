@@ -3520,11 +3520,39 @@ export class QueryQuery extends QueryField {
         );
       }
     }
+    // The row's side of a key reads nothing of the join, also through the
+    // definitions of the fields it names: reading the join would fan the row
+    // out to it.
+    const underJoin = (s: QueryStruct | undefined): boolean =>
+      s !== undefined && (s === q.join || underJoin(s.parent));
+    if ([...this.structsRead(q.context, expr.kids.rowKeys)].some(underJoin)) {
+      throw new MalloyCompileError(
+        `A query on '${expr.path.join('.')}' cannot be keyed on a field which reads '${expr.path.join('.')}'; the other side of each equality in its on: must read only this source`,
+        'join-query-not-supported',
+        this.fieldDef.location
+      );
+    }
     const quote = (n: string) => this.parent.dialect.sqlQuoteIdentifier(n);
     const [stage] = expr.pipeline;
     if (!isQuerySegment(stage)) {
       throw new Error(
         `Internal Error: the query on '${expr.path.join('.')}' does not start with a query stage`
+      );
+    }
+    // The keys say which rows of the join belong to the row, which the
+    // join's on: decides in the row's timezone. A query in a timezone of its
+    // own computes its keys in that one, so they have to be columns.
+    if (
+      stage.queryTimezone !== undefined &&
+      stage.queryTimezone !== q.resultSet.getQueryInfo().queryTimezone &&
+      expr.joinedKeys.some(k =>
+        hasExpression(q.join.getFieldByName(k).fieldDef)
+      )
+    ) {
+      throw new MalloyCompileError(
+        `A query on '${expr.path.join('.')}' with its own timezone: needs each key in its on: to be a column of '${expr.path.join('.')}', not an expression`,
+        'join-query-not-supported',
+        this.fieldDef.location
       );
     }
     if (expr.exists) {

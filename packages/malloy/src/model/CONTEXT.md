@@ -529,7 +529,14 @@ Rules that hold across files:
 - The translator refuses, for now, a query on a join reached through a path
   (`user.orders -> { ... }`). A dimension holding a query on a join can be read
   through a join (`user.is_repeat`); for a row that join leaves unmatched, its
-  keys are null, so it is the query's value over no rows, not null.
+  keys are null, so it is the query's value over no rows, not null. Read
+  that way, each row key has to be a column (`joinQuerySQL`): an expression,
+  such as a coalesce, can have a value for a missing row.
+- A row key never reads the join, also through the dimensions it names
+  (`structsRead`), which would fan the row out; `joinQuerySQL` refuses one.
+- The translator adds the joined side of the keys to the first stage's reads
+  (`readingJoinedKeys` in `expr-array-query.ts`), so expanding it activates
+  the joins a key's definition reads.
 - Keyed queries are joined only when the stage's FROM is written (`fromSQL`),
   after every expression of the stage is compiled; a stage that compiles no
   `joinQuery` node gets the FROM it would have without them. `generateSQLJoins`
@@ -544,7 +551,10 @@ Rules that hold across files:
 - The keyed query's segments are built in `query_query.ts` (`keyedStage`, and
   `tailQuerySegment` for rows), as a tail query's are: a field the translator
   adds to a `QuerySegment` has to be carried there too. Its timezone is the
-  query's own `timezone:`, else that of the result which reads it.
+  query's own `timezone:`, else that of the result which reads it. The keys
+  decide which rows belong to the row, which the `on:` does in the reader's
+  timezone, so a query with a timezone of its own needs each joined key to be
+  a column.
 
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is
