@@ -1364,6 +1364,164 @@ describe('ungrouped aggregates in a nest', () => {
   );
 });
 
+// An ungrouped aggregate is a window over the grouped rows of every group set,
+// and must read only those of its own. Malloy's own aggregates are NULL on the
+// others; a function aggregate is not, and neither is `sum(x) ?? 0`. Each test
+// compares such operands with the same aggregate computed by a plain query.
+describe('ungrouped aggregates of a function, or of a value never NULL', () => {
+  const a = testDatabase.dialect.sqlLiteralString('a');
+  const b = testDatabase.dialect.sqlLiteralString('b');
+  // Over each k, stddev(x) is 5, 1 and 1, and sum(x) is 15, -33 and 6. The
+  // group k = 'a', d = 0 has a larger stddev than its k, and all rows together
+  // a larger one than k = NULL. The sums over d = 1 and over all rows are
+  // negative.
+  const t = `db.sql("""
+      SELECT ${a} AS ${q`k`}, 0 AS ${q`d`}, 0 AS ${q`x`}
+      UNION ALL SELECT ${a}, 0, 10
+      UNION ALL SELECT ${a}, 1, 5
+      UNION ALL SELECT ${b}, 0, -10
+      UNION ALL SELECT ${b}, 1, -11
+      UNION ALL SELECT ${b}, 1, -12
+      UNION ALL SELECT NULL, 0, 1
+      UNION ALL SELECT NULL, 1, 2
+      UNION ALL SELECT NULL, 1, 3
+    """)`;
+  type Row = Record<string, unknown>;
+  const rowsOf = async (query: string) =>
+    (await runQuery(emptyModel.model, query)).data as Row[];
+
+  it('all() and exclude() at the top level read only their own rows', async () => {
+    const byK = await rowsOf(`run: ${t} -> {
+      group_by: k
+      aggregate: c is count(), s is sum(x), sd is stddev(x), sz is sum(x) ?? 0
+      order_by: k
+    }`);
+    const [total] = await rowsOf(
+      `run: ${t} -> { aggregate: tz is sum(x) ?? 0 }`
+    );
+    await expect(`run: ${t} -> {
+      group_by: k, d
+      aggregate:
+        c is all(count(), k)
+        s is all(sum(x), k)
+        sd is all(stddev(x), k)
+        sz is all(sum(x) ?? 0, k)
+        xsd is exclude(stddev(x), d)
+        xsz is exclude(sum(x) ?? 0, d)
+        tz is all(sum(x) ?? 0)
+      order_by: k, d
+    }`).toEqualResult(
+      emptyModel,
+      byK.flatMap(({k, c, s, sd, sz}) =>
+        [0, 1].map(d => ({k, d, c, s, sd, sz, xsd: sd, xsz: sz, ...total}))
+      )
+    );
+  });
+
+  test.when('count_approx' in testDatabase.dialect.getDialectFunctions())(
+    "all() of a dialect's aggregate reads only its own rows",
+    async () => {
+      const byK = await rowsOf(`run: ${t} -> {
+        group_by: k
+        aggregate: ca is count_approx(x)
+        order_by: k
+      }`);
+      await expect(`run: ${t} -> {
+        group_by: k, d
+        aggregate: ca is all(count_approx(x), k)
+        order_by: k, d
+      }`).toEqualResult(
+        emptyModel,
+        byK.flatMap(({k, ca}) => [0, 1].map(d => ({k, d, ca})))
+      );
+    }
+  );
+
+  test.when(testDatabase.dialect.supportsNesting)(
+    'all() and exclude() in a nest read only their own rows',
+    async () => {
+      const byK = await rowsOf(`run: ${t} -> {
+        group_by: k
+        aggregate: c is count(), sd is stddev(x), sz is sum(x) ?? 0
+        order_by: k
+      }`);
+      const byD = await rowsOf(`run: ${t} -> {
+        group_by: d
+        aggregate: xkz is sum(x) ?? 0
+        order_by: d
+      }`);
+      await expect(`run: ${t} -> {
+        group_by: k
+        nest: n is {
+          group_by: d
+          aggregate:
+            c is all(count())
+            sd is all(stddev(x))
+            sz is all(sum(x) ?? 0)
+            xsd is exclude(stddev(x), d)
+            xkz is exclude(sum(x) ?? 0, k)
+          order_by: d
+        }
+        order_by: k
+      }`).toEqualResult(
+        emptyModel,
+        byK.map(({k, c, sd, sz}) => ({
+          k,
+          n: byD.map(({d, xkz}) => ({d, c, sd, sz, xsd: sd, xkz})),
+        }))
+      );
+    }
+  );
+
+  test.when(testDatabase.dialect.supportsNesting)(
+    'all() in a nest with a where: reads only its own rows',
+    async () => {
+      // The where: gives the nest's all() a group set of its own. It drops
+      // x = 10, so the parent's row for k = 'a' has a larger stddev.
+      const byK = await rowsOf(`run: ${t} -> {
+        where: x != 10
+        group_by: k
+        aggregate: sd is stddev(x), sz is sum(x) ?? 0
+        order_by: k
+      }`);
+      await expect(`run: ${t} -> {
+        group_by: k
+        nest: n is {
+          where: x != 10
+          group_by: d
+          aggregate: sd is all(stddev(x)), sz is all(sum(x) ?? 0)
+          order_by: d
+        }
+        order_by: k
+      }`).toEqualResult(
+        emptyModel,
+        byK.map(({k, sd, sz}) => ({k, n: [0, 1].map(d => ({d, sd, sz}))}))
+      );
+    }
+  );
+
+  it('a having: on all() reads only its own rows', async () => {
+    await expect(`run: ${t} -> {
+      group_by: k, d
+      aggregate: c is count()
+      having: all(stddev(x), k) > 2
+      order_by: k, d
+    }`).toEqualResult(emptyModel, [
+      {k: 'a', d: 0, c: 2},
+      {k: 'a', d: 1, c: 1},
+    ]);
+    await expect(`run: ${t} -> {
+      group_by: k, d
+      aggregate: c is count()
+      having: all(sum(x) ?? 0, k) < 0
+      order_by: k, d
+    }`).toEqualResult(emptyModel, [
+      {k: 'b', d: 0, c: 1},
+      {k: 'b', d: 1, c: 2},
+    ]);
+  });
+});
+
 test.when(testDatabase.dialect.supportsNesting)(
   'ungrouped nested',
   async () => {

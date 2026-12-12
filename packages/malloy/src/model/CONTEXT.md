@@ -446,6 +446,12 @@ takes two rules:
   group set ungroups them, which is always the case when the top level has an
   ungrouped aggregate of its own: its group set 0 keeps no dimension.
 
+The window reads only that group set's rows, though a partition holds others: a finer
+group set's (the result's own, a nest's), and a group set's that drops a partition field,
+which is NULL there like a NULL value. So `generateUngroupedFragment` gates the whole
+operand, not only Malloy's own aggregates in it (`withTotal`): a function aggregate, or
+`sum(x) ?? 0`, is not NULL on the other rows.
+
 **A late `having:` and `calculate:` can't share a stage.** A `having:` that reads
 `all()` or `exclude()` (`havingReadsUngrouped`), or one in a result with a nest that
 has a group set of its own (`nestHasOwnGroupSet`), drops its rows in a stage after the
