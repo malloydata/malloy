@@ -231,6 +231,16 @@ its first stage's `refSummary` re-rooted through the array with
 the expanded query, every stage and nest (`computeQueryGivenUsage`), as for
 any query.
 
+A query on a join (`join -> { ... }` on a `join_many`, and `exists join -> {
+where: ...; having: ... }`, both in `expressions/expr-array-query.ts`) holds a
+query too, run on the joined source. Its node (`joinQuery`) carries the join's
+keys, taken from its `on:` (`joinKeys`): the joined side as paths in the joined
+source, and the row's side as kids, in the terms of the source which
+declares the join (a join reached through a path is refused for now). The node's field usage is the reads of those kids alone, so the
+join is never activated. Inside the source that declares the join, the join's
+`on:` is translated only after the source's fields (`DynamicSpace.structDef`);
+a field that reads it gets it from `JoinSpaceField.fieldDefWithOn`.
+
 What an entry means, what a path is rooted at, and what the compiler does with
 the four fields are the contract in
 [../model/CONTEXT.md](../model/CONTEXT.md#reference-summaries-and-field-usage).

@@ -48,7 +48,8 @@ export abstract class Join
         fs.parameterSpace(),
         this,
         fs.dialectName(),
-        fs.connectionName()
+        fs.connectionName(),
+        fs
       )
     );
   }

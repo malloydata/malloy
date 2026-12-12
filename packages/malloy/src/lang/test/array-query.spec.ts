@@ -318,7 +318,7 @@ describe('array queries', () => {
         }
       `).toLog(
         errorMessage(
-          "'types' is an output field of this query; only an array of the source can be queried with ->"
+          "'types' is an output field of this query; only an array or a join_many of the source can be queried with ->"
         )
       );
     });

@@ -109,6 +109,7 @@ export type Expr =
   | InGivenExpr
   | CompositeFieldExpr
   | ArrayQueryExpr
+  | JoinQueryExpr
   | ErrorNode;
 
 export type BinaryOperator =
@@ -472,6 +473,30 @@ export interface ArrayQueryExpr extends ExprWithKids {
   node: 'arrayQuery';
   kids: {array: Expr};
   pipeline: PipeSegment[];
+}
+
+/**
+ * A query run on the rows a `join_many` matches for the current row,
+ * `orders -> { aggregate: order_count }`, whose result is a value of that
+ * row, as for `ArrayQueryExpr`: one value (`arrayQueryReturnsValue`), or
+ * otherwise its rows, as an array of records. `path` is the join, and
+ * `pipeline` runs with the joined source as its source. The join's `on:` is
+ * equalities, one key each: `joinedKeys` are the joined side, fields of the
+ * joined source, and `kids.rowKeys` the row's side, in the row's terms. The
+ * query compiler runs the pipeline grouped by the joined keys and joins its
+ * rows back to the row on the keys, so the row is never fanned out to the
+ * join. With `exists`, it is a test, `exists orders -> { where: ...;
+ * having: ... }`: whether the keyed query, one stage of only `where:` and
+ * `having:`, keeps the row's keys; false for a row the join matches
+ * nothing for. Experimental (`##! experimental.array_queries`).
+ */
+export interface JoinQueryExpr extends ExprWithKids {
+  node: 'joinQuery';
+  kids: {rowKeys: Expr[]};
+  path: string[];
+  joinedKeys: string[][];
+  pipeline: PipeSegment[];
+  exists?: true;
 }
 
 /**
