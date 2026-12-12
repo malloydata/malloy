@@ -111,20 +111,22 @@ export function nestStrategy(
 }
 
 /**
- * The first stage of a nest's pipeline that the dialect can't emit, and
- * why, or undefined. The translator reports it; the compiler refuses IR that
- * didn't pass through the translator.
+ * The first stage of a nest's pipeline that the dialect can't emit, with the
+ * reason, or undefined. The translator reports it; the compiler refuses IR
+ * that didn't pass through the translator.
  */
 export function unsupportedStage(
   pipeline: PipeSegment[],
   dialect: Dialect
-): NestUnsupported | undefined {
+): {segment: PipeSegment; reason: NestUnsupported} | undefined {
   for (const [i, segment] of pipeline.entries()) {
     const strategy = nestStrategy(segment, dialect, {
       hasSuccessor: i < pipeline.length - 1,
       isFirstStage: i === 0,
     });
-    if (strategy.kind === 'unsupported') return strategy.reason;
+    if (strategy.kind === 'unsupported') {
+      return {segment, reason: strategy.reason};
+    }
   }
   return undefined;
 }

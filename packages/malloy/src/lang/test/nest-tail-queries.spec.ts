@@ -40,7 +40,7 @@ describe('nest tail queries', () => {
       run: p -> { group_by: astr; nest: n is { select: ai } -> { select: ai } }
     `).toLog(
       errorMessage(
-        /can't run a nested query whose first stage is a 'select:' or 'index:' with another stage after it/
+        /can't run a nested query whose first stage is a 'select:' with another stage after it; make the first stage a 'group_by:'/
       )
     );
     expect(model`
@@ -48,7 +48,7 @@ describe('nest tail queries', () => {
       run: p -> { group_by: astr; nest: n is { index: astr } -> { select: fieldName } }
     `).toLog(
       errorMessage(
-        /can't run a nested query whose first stage is a 'select:' or 'index:' with another stage after it/
+        /can't run a nested query whose first stage is an 'index:' with another stage after it$/
       )
     );
   });
@@ -72,7 +72,9 @@ describe('nest tail queries', () => {
         nest: n is { group_by: ai } -> { select: ai; calculate: r is row_number() }
       }
     `).toLog(
-      errorMessage(/does not support 'calculate:' in a nested 'select:'/)
+      errorMessage(
+        /does not support 'calculate:' in a 'select:' stage after a nested query's first stage; put the 'calculate:' in a 'group_by:' stage/
+      )
     );
   });
 

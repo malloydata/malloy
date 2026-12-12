@@ -361,7 +361,7 @@ function readingKeys(
 
 /**
  * `base`, or `base` with leading underscores until no name in `taken` has it,
- * in any letter case (Databricks resolves names without case): an internal
+ * in any letter case (MySQL resolves names without case): an internal
  * name which can't be a user's field.
  */
 function unusedName(base: string, taken: Set<string>): string {
@@ -3536,8 +3536,8 @@ export class QueryQuery extends QueryField {
       const unsupported = unsupportedStage(nest.turtleDef.pipeline, dialect);
       if (unsupported !== undefined) {
         throw new MalloyCompileError(
-          `dialect '${dialect.name}' cannot emit this nested query (${unsupported})`,
-          unsupported,
+          `dialect '${dialect.name}' cannot emit this nested query (${unsupported.reason})`,
+          unsupported.reason,
           nest.turtleDef.location
         );
       }

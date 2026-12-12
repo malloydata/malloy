@@ -500,13 +500,14 @@ Rules that hold across files:
   feeds it (a source or joined query, an earlier stage), keeps different rows in
   each and a nest disagrees with its parent row. The compiler doesn't make the
   SQL repeatable; a dialect sets `supportsTailQueries` only where the engine
-  computes a CTE that is read twice once. Snowflake does (its plan has one
+  computes a CTE once, even when the query reads it twice. Snowflake does (its plan has one
   WithClause and two WithReferences); MySQL materializes a CTE with GROUP BY, a
   window or LIMIT once per query. Presto recomputes it unless the server turns on
   CTE materialization, and Databricks always does.
 - Some nests can run in place but not as a tail query: `nestStrategy` refuses, on
   these dialects, a `select:` or `index:` first stage with a stage after it, an
-  `index:` stage after the first, and `calculate:` in a `select:` stage.
+  `index:` stage after the first, and `calculate:` in a `select:` stage after
+  the first.
 - A tail query's segments are built in `query_query.ts` (`tailQuerySegment`,
   `selectOverRows`), not by the translator: a field the translator adds to a
   `QuerySegment` (usage summaries, joins, ungroupings) has to be carried there
