@@ -289,7 +289,9 @@ export class ExprArrayQuery extends ExpressionDef {
           ? `The ${dialect.name} dialect cannot return the rows of a query on '${name}'; one stage of \`aggregate:\` with one field gives a value`
           : unsupported === 'nested-multi-stage-unsupported'
             ? `The ${dialect.name} dialect cannot return the rows of a query on '${name}' with more than one stage`
-            : `The ${dialect.name} dialect cannot return the rows of this query on '${name}' (${unsupported})`
+            : unsupported === 'nested-projection-limit-unsupported'
+              ? `The ${dialect.name} dialect cannot return the rows of a query on '${name}' from a \`select:\` with \`limit:\`; use \`group_by:\` with \`limit:\``
+              : `The ${dialect.name} dialect cannot return the rows of this query on '${name}' (${unsupported})`
       );
     }
     return joinQueryValue(value, {

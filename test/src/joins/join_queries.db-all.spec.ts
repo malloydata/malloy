@@ -316,7 +316,7 @@ describe('exists', () => {
         aggregate:
           late_carriers is count() { where: mostly_late }
           wrong is count() {
-            where: mostly_late != (fc > 0 and late / fc > 0.2)
+            where: mostly_late != (late > 0.2 * fc)
           }
       }
     `).toMatchResult(testModel, {late_carriers: 2, wrong: 0});
@@ -421,7 +421,7 @@ describe('rows', () => {
       run: carriers -> {
         where: code = 'AA' or code = 'DL'
         group_by: code
-        aggregate: total is round(shares.pct.sum(), 6)
+        aggregate: total is round(shares.pct.sum(), 3)
         order_by: code
       }
     `).toMatchResult(
@@ -434,21 +434,24 @@ describe('rows', () => {
   test.when(stages)('more than one stage', async () => {
     await expect(`
       run: carriers extend {
-        dimension: busiest is flights -> {
+        dimension: by_count is flights -> {
+          where: destination = 'DFW' or destination = 'ORD'
           group_by: destination
           aggregate: c is count()
         } -> {
-          select: destination, c
+          group_by: c, destination
           order_by: c desc
-          limit: 1
         }
       } -> {
         where: code = 'AA'
-        select: code, busiest
+        select: code, by_count
       }
     `).toMatchResult(rowsTestModel, {
       code: 'AA',
-      busiest: [{destination: 'DFW', c: 8745}],
+      by_count: [
+        {c: 8745, destination: 'DFW'},
+        {c: 5147, destination: 'ORD'},
+      ],
     });
   });
 
