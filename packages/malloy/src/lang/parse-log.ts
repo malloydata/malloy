@@ -208,6 +208,7 @@ type MessageParameterTypes = {
   'parameter-missing-default-or-type': string;
   'index-limit-already-specified': string;
   'index-by-already-specified': string;
+  'index-weight-ungrouped': string;
   'illegal-operation-for-index': string;
   'refinement-of-index-segment': string;
   'incompatible-segment-for-select-refinement': string;

@@ -56,6 +56,13 @@ export class ExprIdReference extends ExpressionDef {
           refSummary,
         };
       }
+      if (fs.isQueryFieldSpace()) {
+        fs.outputSpace().checkMeasureUngroupings(
+          this.refString,
+          td.ungroupings,
+          this.fieldReference
+        );
+      }
       const value = {
         node: def.found.refType,
         path: this.fieldReference.path,
