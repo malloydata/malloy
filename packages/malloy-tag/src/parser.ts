@@ -8,7 +8,7 @@ import type {
   MOTLYLocation,
   MOTLYNode,
 } from '@malloydata/motly-ts-parser';
-import {MOTLYSession, isRef, isEnvRef} from '@malloydata/motly-ts-parser';
+import {MOTLYSession, isEnvRef} from '@malloydata/motly-ts-parser';
 import {Tag} from './tags';
 import type {TagParse, TagError, TagLocation} from './tags';
 
@@ -47,6 +47,7 @@ function mapMOTLYError(error: MOTLYError): TagError {
     message: error.message,
     line: error.begin.line,
     offset: error.begin.column,
+    parseIndex: error.parseId,
   };
 }
 
@@ -82,21 +83,16 @@ function resolveLocation(
 }
 
 /**
- * Convert a MOTLYNode (node or ref) into a Tag tree with parent links.
- * Refs are dropped (skipped). An env reference (@env.NAME) gets no value, as
- * though the variable were unset: annotation text may be written by someone
- * the application does not trust, and an application that reads the tag may
- * return its values to that person.
+ * Convert a MOTLYNode into a Tag tree with parent links. An env reference
+ * (@env.NAME) gets no value, as though the variable were unset: annotation
+ * text may be written by someone the application does not trust, and an
+ * application that reads the tag may return its values to that person.
  */
 function hydrate(
   pv: MOTLYNode,
   parent?: Tag,
   origins?: Map<number, SourceOrigin>
 ): Tag {
-  if (isRef(pv)) {
-    return new Tag({deleted: true}, parent);
-  }
-
   const tag = new Tag({}, parent);
 
   if (pv.location && origins) {
@@ -129,15 +125,17 @@ function hydrate(
 
 /**
  * Session-based parser for Malloy tag language. Create an instance,
- * call parse() or parseAnnotation() for each line, then finish() to
- * get the final Tag.
+ * call parse() or parseAnnotation() for each line, then finishWithLog()
+ * (or finish(), for the Tag alone) to get the final Tag.
+ *
+ * A MOTLY reference (`$name`) is an error in a Tag and copies nothing.
  */
 export class TagParser {
   private session: MOTLYSession;
   private origins = new Map<number, SourceOrigin>();
 
   constructor() {
-    this.session = new MOTLYSession();
+    this.session = new MOTLYSession({disableReferences: true});
   }
 
   /**
@@ -174,12 +172,45 @@ export class TagParser {
     return {tag: new Tag(), log: tagErrors};
   }
 
-  finish(): Tag {
+  /**
+   * Build the Tag from everything parsed. The log holds the errors found
+   * while building it; syntax errors were already returned by the parse calls.
+   */
+  finishWithLog(): TagParse {
     const result = this.session.finish();
     const value = result.getValue();
     this.session.dispose();
-    return hydrate(value, undefined, this.origins);
+    return {
+      tag: hydrate(value, undefined, this.origins),
+      log: result.errors.map(mapMOTLYError),
+    };
   }
+
+  finish(): Tag {
+    return this.finishWithLog().tag;
+  }
+}
+
+/**
+ * Run each source through `parseOne`, then finish, collecting every error.
+ * An error's line is offset by the index of the source it is in.
+ */
+function parseAll(
+  source: string | string[],
+  parseOne: (session: TagParser, text: string) => TagParse
+): TagParse {
+  const session = new TagParser();
+  const sources = typeof source === 'string' ? [source] : source;
+  const allErrs: TagError[] = [];
+  for (const text of sources) {
+    allErrs.push(...parseOne(session, text).log);
+  }
+  const {tag, log} = session.finishWithLog();
+  allErrs.push(...log);
+  return {
+    tag,
+    log: allErrs.map(e => ({...e, line: e.parseIndex + e.line})),
+  };
 }
 
 /**
@@ -191,20 +222,7 @@ export class TagParser {
  *   error line numbers indicate the index in the array where the error occurred.
  */
 export function parseTag(source: string | string[]): TagParse {
-  const session = new TagParser();
-  if (typeof source === 'string') {
-    const {log} = session.parse(source);
-    return {tag: session.finish(), log};
-  }
-
-  const allErrs: TagError[] = [];
-  for (let i = 0; i < source.length; i++) {
-    const result = session.parse(source[i]);
-    for (const err of result.log) {
-      allErrs.push({...err, line: i + err.line});
-    }
-  }
-  return {tag: session.finish(), log: allErrs};
+  return parseAll(source, (session, text) => session.parse(text));
 }
 
 /**
@@ -218,18 +236,5 @@ export function parseTag(source: string | string[]): TagParse {
  *   error line numbers indicate the index in the array where the error occurred.
  */
 export function parseAnnotation(source: string | string[]): TagParse {
-  const session = new TagParser();
-  if (typeof source === 'string') {
-    const {log} = session.parseAnnotation(source);
-    return {tag: session.finish(), log};
-  }
-
-  const allErrs: TagError[] = [];
-  for (let i = 0; i < source.length; i++) {
-    const result = session.parseAnnotation(source[i]);
-    for (const err of result.log) {
-      allErrs.push({...err, line: i + err.line});
-    }
-  }
-  return {tag: session.finish(), log: allErrs};
+  return parseAll(source, (session, text) => session.parseAnnotation(text));
 }

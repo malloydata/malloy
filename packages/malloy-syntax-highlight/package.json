@@ -27,7 +27,7 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@malloydata/motly-ts-parser": "^0.9.1",
+    "@malloydata/motly-ts-parser": "^0.10.0",
     "@types/jasmine": "^7.0.0",
     "http-server": "^14.1.1",
     "jasmine-core": "^7.0.2",

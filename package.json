@@ -63,7 +63,7 @@
     "@malloydata/db-bigquery": "*",
     "@malloydata/db-mysql": "*",
     "@malloydata/malloy": "*",
-    "@malloydata/motly-ts-parser": "^0.9.1",
+    "@malloydata/motly-ts-parser": "^0.10.0",
     "@malloydata/render": "*",
     "@types/fs-extra": "^11.0.4",
     "@types/jest": "^30.0.0",
