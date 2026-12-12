@@ -569,10 +569,22 @@ describe('Error handling', () => {
   });
 });
 
-describe('References are dropped', () => {
-  test('reference property is treated as deleted', () => {
-    const {tag} = parseTag('x=$y');
+describe('References are errors', () => {
+  test('reference property is not set, and is an error', () => {
+    const {tag, log} = parseTag('x=$y');
     expect(tag.has('x')).toBe(false);
+    expect(log).toEqual([
+      expect.objectContaining({code: 'ref-not-allowed', line: 0, offset: 0}),
+    ]);
+  });
+
+  test('a reference that would resolve still copies nothing', () => {
+    const {tag, log} = parseTag('y=1 x:=$y');
+    expect(tag.numeric('y')).toBe(1);
+    expect(tag.has('x')).toBe(false);
+    expect(log).toEqual([
+      expect.objectContaining({code: 'ref-not-allowed', line: 0, offset: 4}),
+    ]);
   });
 
   test('non-reference siblings are preserved', () => {
@@ -582,14 +594,39 @@ describe('References are dropped', () => {
     expect(tag.numeric('d')).toBe(2);
   });
 
-  test('reference in array is treated as deleted', () => {
-    const {tag} = parseTag('items=[hello, $ref, world]');
+  test('reference in array leaves an empty element', () => {
+    const {tag, log} = parseTag('items=[hello, $ref, world]');
     const arr = tag.array('items');
     expect(arr).toBeDefined();
     expect(arr!.length).toBe(3);
     expect(arr![0].text()).toBe('hello');
-    expect(arr![1].deleted).toBe(true);
+    expect(arr![1].text()).toBeUndefined();
     expect(arr![2].text()).toBe('world');
+    expect(log).toEqual([
+      expect.objectContaining({code: 'ref-not-allowed', offset: 14}),
+    ]);
+  });
+
+  test('error line in an array of sources is offset by its index', () => {
+    const {log} = parseAnnotation(['# a=1', '# b=$a']);
+    expect(log).toEqual([
+      expect.objectContaining({code: 'ref-not-allowed', line: 1}),
+    ]);
+  });
+
+  test('finishWithLog says which parse call an error is in', () => {
+    const session = new TagParser();
+    session.parse('a=1');
+    session.parse('b=$a');
+    const {tag, log} = session.finishWithLog();
+    expect(tag.has('b')).toBe(false);
+    expect(log).toEqual([
+      expect.objectContaining({
+        code: 'ref-not-allowed',
+        parseIndex: 1,
+        line: 0,
+      }),
+    ]);
   });
 });
 

@@ -2200,18 +2200,19 @@ export class MalloyToAST
       this.timer.contribute([parseCompilerFlagsTimer.stop()]);
       return;
     }
-    const newLines = tags.getCompilerFlagLines();
-    if (newLines.length > 0) {
+    const newNotes = tags.getCompilerFlagNotes();
+    if (newNotes.length > 0) {
       const oldLength = this.compilerFlagSrc.length;
-      this.compilerFlagSrc.push(...newLines);
+      this.compilerFlagSrc.push(...newNotes.map(note => note.text));
       const {tag, log} = parseAnnotation(this.compilerFlagSrc);
       this.compilerFlagTag = tag;
       for (const err of log) {
-        if (err.line >= oldLength) {
+        if (err.parseIndex >= oldLength) {
           this.msgLog.log({
             code: 'tag-parse-error',
             severity: 'error',
             message: err.message,
+            at: newNotes[err.parseIndex - oldLength].at,
           });
         }
       }
