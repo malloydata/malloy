@@ -4,7 +4,8 @@
  */
 
 import {CharStreams, CommonTokenStream} from 'antlr4ts';
-import type {ANTLRErrorListener, Token, CodePointCharStream} from 'antlr4ts';
+import type {ANTLRErrorListener, CharStream, Token} from 'antlr4ts';
+import {Interval} from 'antlr4ts/misc/Interval';
 import type {ParseTree} from 'antlr4ts/tree';
 import {MalloyLexer} from './lib/Malloy/MalloyLexer';
 import {MalloyParser} from './lib/Malloy/MalloyParser';
@@ -26,6 +27,75 @@ class HandlesOverpoppingLexer extends MalloyLexer {
   }
 }
 
+/**
+ * A CharStream whose getText can return any length of text.
+ *
+ * antlr4ts' getText passes each character to String.fromCodePoint (or
+ * fromCharCode) as a separate argument, so in V8 a read of more than about
+ * 120,000 characters throws "Maximum call stack size exceeded"
+ * (tunnelvisionlabs/antlr4ts#501, closed unfixed). All source text is read
+ * through getText: the text of every token, and the translator's slices of
+ * source, such as a `where:` clause. This reads a long span a piece at a
+ * time; the pieces join to exactly the text of the span.
+ *
+ * @param pieceLength The most characters to ask `stream` for at once.
+ */
+export class LongTextCharStream implements CharStream {
+  constructor(
+    private readonly stream: CharStream,
+    private readonly pieceLength = 8192
+  ) {}
+
+  getText(interval: Interval): string {
+    const start = interval.a;
+    const stop = Math.min(interval.b, this.stream.size - 1);
+    // A token the parser makes up while recovering from an error starts at
+    // -1. antlr4ts reads a negative start from the end of its buffer; passing
+    // it through keeps the result the same.
+    if (start < 0 || stop - start < this.pieceLength) {
+      return this.stream.getText(interval);
+    }
+    let text = '';
+    for (let from = start; from <= stop; from += this.pieceLength) {
+      const to = Math.min(from + this.pieceLength - 1, stop);
+      text += this.stream.getText(Interval.of(from, to));
+    }
+    return text;
+  }
+
+  consume(): void {
+    this.stream.consume();
+  }
+
+  LA(i: number): number {
+    return this.stream.LA(i);
+  }
+
+  mark(): number {
+    return this.stream.mark();
+  }
+
+  release(marker: number): void {
+    this.stream.release(marker);
+  }
+
+  get index(): number {
+    return this.stream.index;
+  }
+
+  seek(index: number): void {
+    this.stream.seek(index);
+  }
+
+  get size(): number {
+    return this.stream.size;
+  }
+
+  get sourceName(): string {
+    return this.stream.sourceName;
+  }
+}
+
 export interface MalloyParserSetupOptions {
   // Replace the lexer's default error listener (writes to stderr) with a
   // collector or rewriter. If omitted, default antlr4ts listener is used.
@@ -38,8 +108,9 @@ export interface MalloyParserSetupOptions {
 /**
  * Build a Malloy lexer/token-stream/parser triplet ready to invoke a grammar
  * rule on `code`. Centralises the lexer fix (HandlesOverpoppingLexer for
- * unmatched `}%`) and the project's MalloyErrorStrategy so callers can't
- * accidentally diverge on those.
+ * unmatched `}%`), the input-stream fix (LongTextCharStream for long text)
+ * and the project's MalloyErrorStrategy so callers can't accidentally diverge
+ * on those.
  *
  * The token stream is NOT pre-filled. Callers that need all tokens up front
  * (e.g. the prettifier's leaf walker) should call `tokenStream.fill()` before
@@ -50,11 +121,11 @@ export function makeMalloyParser(
   code: string,
   options: MalloyParserSetupOptions = {}
 ): {
-  inputStream: CodePointCharStream;
+  inputStream: CharStream;
   tokenStream: CommonTokenStream;
   parser: MalloyParser;
 } {
-  const inputStream = CharStreams.fromString(code);
+  const inputStream = new LongTextCharStream(CharStreams.fromString(code));
   const lexer = new HandlesOverpoppingLexer(inputStream);
   if (options.lexerErrorListener) {
     lexer.removeErrorListeners();
