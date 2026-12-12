@@ -592,7 +592,7 @@ badWord
   : fieldName
   | timeframe
   | ALL | AND | AS | AVG | BOOLEAN | BY | CASE | CAST | COUNT | COMPOSE | DATE
-  | DISTINCT | ELSE | END | EXCLUDE | EXPORT | EXTEND | FALSE | FILTER | FULL
+  | DISTINCT | ELSE | END | EXCLUDE | EXISTS | EXPORT | EXTEND | FALSE | FILTER | FULL
   | FOR | FROM | HAS | IMPORT | INCLUDE | INNER | IS | IN | INTERNAL_KW | JSON
   | LEFT | LIKE | MAX | MIN | NOT | NOW | NULL | NUMBER | ON | OR | PICK
   | PRIVATE_KW | PUBLIC_KW | RIGHT | STRING | SOURCE_KW | SUM | SQL | TABLE
@@ -729,6 +729,7 @@ malloyOrSQLType
 fieldExpr
   : fieldPath                                              # exprFieldPath
   | fieldPath (ARROW queryProperties)+                     # exprArrayQuery
+  | EXISTS fieldPath ARROW queryProperties                 # exprExists
   | GIVEN_REF                                              # exprGivenRef
   | literal                                                # exprLiteral
   | OBRACK fieldExpr (COMMA fieldExpr)* COMMA? CBRACK      # exprArrayLiteral

@@ -14,6 +14,7 @@ import {
 } from './malloy_types';
 import type {
   ArrayQueryExpr,
+  JoinQueryExpr,
   Expr,
   FilterMatchExpr,
   FunctionCallNode,
@@ -175,6 +176,8 @@ function compileExpr<T extends Expr>(
         ).join('');
       case 'arrayQuery':
         return generateArrayQueryFragment(resultSet, context, expr);
+      case 'joinQuery':
+        return generateJoinQueryFragment(resultSet, context, expr);
       case 'aggregate': {
         let agg = '';
         if (expr.function === 'sum') {
@@ -1249,6 +1252,42 @@ function generateArrayQueryFragment(
     expr.pipeline,
     array.node === 'field' ? array.at : undefined
   );
+}
+
+// `join -> { ... }` on a join_many, which the query compiler writes: a
+// query on the joined source grouped by the join's keys, joined back to the
+// row on them.
+function generateJoinQueryFragment(
+  resultSet: FieldInstanceResult,
+  context: QueryStruct,
+  expr: JoinQueryExpr
+): string {
+  const name = expr.path.join('.');
+  const join = context.getFieldByName(expr.path);
+  if (!(join instanceof QueryFieldStruct)) {
+    throw new Error(
+      `Internal Error: '${name}', queried with ->, is not a join`
+    );
+  }
+  const compile = resultSet.root().compileJoinQuery;
+  if (compile === undefined) {
+    throw new Error(
+      `Internal Error: the query on '${name}' is compiled outside a query`
+    );
+  }
+  const rowKeys = expr.kids.rowKeys.map(k => k.sql);
+  if (!rowKeys.every((k): k is string => k !== undefined)) {
+    throw new Error(
+      `Internal Error: a key of the query on '${name}' was not compiled`
+    );
+  }
+  return compile({
+    join: join.queryStruct,
+    context,
+    rowKeys,
+    expr,
+    resultSet,
+  });
 }
 
 function generateDistinctKeySQL(

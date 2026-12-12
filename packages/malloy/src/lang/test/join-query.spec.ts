@@ -1,0 +1,383 @@
+/*
+ * Copyright Contributors to the Malloy project
+ * SPDX-License-Identifier: MIT
+ */
+
+import {errorMessage, makeModelFunc} from './test-translator';
+import './parse-expects';
+import {Model} from '../../api/foundation/core';
+import {hasExpression, isQuerySegment} from '../../model';
+
+/*
+ * `orders -> { aggregate: ... }` and `exists orders -> { where: ... }` on a
+ * join_many: a query on the rows the join matches for the current row,
+ * whose value is a value of that row. Experimental.
+ */
+
+// A source with a join_many; each test finishes its `extend {`.
+const withOrders = makeModelFunc({
+  prefix: `
+  ##! experimental.array_queries
+  source: users is a extend {
+    join_many: orders is ab on orders.astr = astr
+`,
+});
+
+function compiledSQL(m: ReturnType<typeof withOrders>): string {
+  expect(m).toTranslate();
+  const modelDef = m.translator.translate().modelDef;
+  if (modelDef === undefined) throw new Error('no model');
+  return new Model(modelDef, [], []).getPreparedQuery().getPreparedResult().sql;
+}
+
+function dimension(m: ReturnType<typeof withOrders>, name: string) {
+  const users = m.translator.getSourceDef('users');
+  const f = users?.fields.find(f => (f.as ?? f.name) === name);
+  if (f === undefined || !hasExpression(f)) {
+    throw new Error(`no dimension ${name}`);
+  }
+  return f;
+}
+
+describe('queries on a join_many', () => {
+  test('one value: the join, its keys and the query', () => {
+    const m = withOrders`
+        dimension: n is orders -> { aggregate: c is count() }
+      }
+    `;
+    expect(m).toTranslate();
+    const n = dimension(m, 'n');
+    expect(n).toMatchObject({
+      type: 'number',
+      e: {
+        node: 'joinQuery',
+        path: ['orders'],
+        joinedKeys: [['astr']],
+        kids: {rowKeys: [{node: 'field', path: ['astr']}]},
+      },
+    });
+  });
+
+  test('the row reads only its side of the keys, never the join', () => {
+    const m = withOrders`
+        dimension: n is orders -> { aggregate: c is count() { where: ai > 1 } }
+      }
+      run: users -> { group_by: n }
+    `;
+    expect(m).toTranslate();
+    const segment = m.translator.getQuery(0)?.pipeline[0];
+    if (segment === undefined || !isQuerySegment(segment)) {
+      throw new Error('expected a query segment');
+    }
+    expect(segment.activeJoins ?? []).toEqual([]);
+    expect(
+      (segment.expandedFieldUsage ?? []).some(u => u.path[0] === 'orders')
+    ).toBe(false);
+  });
+
+  test('experimental.row_queries turns it on too', () => {
+    expect(
+      makeModelFunc({
+        prefix: `
+        ##! experimental.row_queries
+        source: users is a extend {
+          join_many: orders is ab on orders.astr = astr
+      `,
+      })`
+          dimension: n is orders -> { aggregate: c is count() }
+          dimension: e is exists orders -> { where: ai > 1 }
+        }
+      `
+    ).toTranslate();
+  });
+
+  test('a key of two equalities, in either order', () => {
+    const m = withOrders`
+        join_many: o2 is ab on astr = o2.astr and o2.ai = ai + 1
+        dimension: n is o2 -> { aggregate: c is count() }
+      }
+    `;
+    expect(m).toTranslate();
+    expect(dimension(m, 'n').e).toMatchObject({
+      joinedKeys: [['astr'], ['ai']],
+      kids: {
+        rowKeys: [{node: 'field', path: ['astr']}, {node: '+'}],
+      },
+    });
+  });
+
+  test('rows: any other query is an array of records', () => {
+    const m = withOrders`
+        dimension: top is orders -> {
+          group_by: ai
+          aggregate: c is count()
+          order_by: c desc
+          limit: 2
+        }
+      }
+    `;
+    expect(m).toTranslate();
+    expect(dimension(m, 'top')).toMatchObject({
+      type: 'array',
+      elementTypeDef: {type: 'record_element'},
+      fields: [{name: 'ai'}, {name: 'c'}],
+      e: {node: 'joinQuery', path: ['orders']},
+    });
+  });
+
+  test('a later stage reads the one before it, not the joined source', () => {
+    expect(withOrders`
+        dimension: n is orders -> { group_by: ai; aggregate: acount }
+          -> { group_by: acount; aggregate: c is count() }
+      }
+    `).toTranslate();
+  });
+
+  test('one-value queries on a join share one keyed query', () => {
+    const sql = compiledSQL(withOrders`
+        dimension:
+          n is orders -> { aggregate: acount }
+          m is orders -> { aggregate: s is ai.sum() { where: ai > 1 } }
+      }
+      run: users -> { group_by: astr, n, m }
+    `);
+    expect(sql.match(/LEFT JOIN/g)).toHaveLength(2);
+  });
+
+  test('an unnest before the join its key reads is refused', () => {
+    expect(() =>
+      compiledSQL(withOrders`
+        }
+        source: by_self is a extend {
+          join_one: self is a on self.astr = astr
+          join_many: o is ab on o.astr = self.astr
+          dimension: top is o -> { group_by: ai; aggregate: c is count() }
+        }
+        run: by_self -> { group_by: top.ai }
+      `)
+    ).toThrow(
+      "A query on 'o' cannot be read by 'top', which is joined before 'self', the join its key reads"
+    );
+  });
+
+  test("a measure of the query's own extend: is one value", () => {
+    const m = withOrders`
+        dimension: n is orders -> {
+          extend: { measure: mm is count() }
+          aggregate: mm
+        }
+      }
+    `;
+    expect(m).toTranslate();
+    expect(dimension(m, 'n')).toMatchObject({type: 'number'});
+  });
+
+  test('a stage which is not group_by:, aggregate: or select: is refused', () => {
+    expect(withOrders`
+        dimension: n is orders -> { group_by: astr } -> { index: * }
+      }
+    `).toLog(
+      errorMessage(
+        "A query on 'orders' takes stages of `group_by:`, `aggregate:` and `select:`, not `index:`"
+      )
+    );
+  });
+
+  test('the same query written twice is one keyed query', () => {
+    const sql = compiledSQL(withOrders`
+        dimension:
+          e1 is exists orders -> { where: ai > 1 }
+          e2 is exists orders -> { where: ai > 1 }
+      }
+      run: users -> { group_by: astr, e1, e2 }
+    `);
+    expect(sql.match(/LEFT JOIN/g)).toHaveLength(1);
+  });
+
+  test('an on: which is not boolean is reported once', () => {
+    expect(withOrders`
+        join_many: o2 is ab on o2.astr
+        dimension: n is o2 -> { aggregate: c is count() }
+      }
+    `).toLog(errorMessage('join conditions must be boolean expressions'));
+  });
+
+  test('an arrow read in the join of the struct its key reads is refused', () => {
+    expect(() =>
+      compiledSQL(withOrders`
+        }
+        source: picky is users extend {
+          where: exists orders -> { where: ai > 1 }
+        }
+        source: outer is b extend {
+          join_one: picky on picky.astr = astr
+        }
+        run: outer -> { group_by: picky.astr }
+      `)
+    ).toThrow(
+      "A query on 'orders' cannot be read in the join of 'picky', because its key reads 'picky'; read it outside that join"
+    );
+  });
+
+  test('a join_many reached through a join is refused, for now', () => {
+    expect(withOrders`
+        }
+        source: outer is b extend {
+          join_one: u is users on u.astr = astr
+          dimension: n is u.orders -> { aggregate: c is count() }
+        }
+    `).toLog(
+      errorMessage(
+        "'u.orders' is reached through a join; for now only a join_many of the source itself can be queried with ->"
+      )
+    );
+  });
+
+  describe('exists', () => {
+    test('is a boolean test of the join, with where: and having:', () => {
+      const m = withOrders`
+          dimension: e is exists orders -> {
+            where: ai > 1
+            having: count() > 2
+          }
+        }
+      `;
+      expect(m).toTranslate();
+      const e = dimension(m, 'e');
+      expect(e).toMatchObject({
+        type: 'boolean',
+        e: {node: 'joinQuery', exists: true, path: ['orders']},
+      });
+      if (e.e.node !== 'joinQuery') throw new Error('not a join query');
+      const [stage] = e.e.pipeline;
+      if (!isQuerySegment(stage)) throw new Error('not a query segment');
+      expect(stage.queryFields).toEqual([]);
+      expect(stage.filterList?.map(f => f.expressionType)).toEqual([
+        'scalar',
+        'aggregate',
+      ]);
+    });
+
+    test('takes only where: and having:', () => {
+      expect(withOrders`
+          dimension: e is exists orders -> { group_by: ai }
+        }
+      `).toLog(
+        errorMessage(
+          'The query after `exists` takes only `where:` and `having:`'
+        )
+      );
+    });
+
+    test('a having: tests aggregates', () => {
+      expect(withOrders`
+          dimension: e is exists orders -> { having: ai > 1 }
+        }
+      `).toLog(errorMessage(/tests the aggregates of the rows of 'orders'/));
+    });
+
+    test('takes a join_many', () => {
+      expect(withOrders`
+          join_one: one is b on one.astr = astr
+          dimension: e is exists one -> { where: ai > 1 }
+        }
+      `).toLog(
+        errorMessage(
+          "'one' is a join_one; only a join_many can be tested with exists"
+        )
+      );
+    });
+  });
+
+  describe('refused for now', () => {
+    test('an on: which is not equalities', () => {
+      expect(withOrders`
+          join_many: o2 is ab on o2.ai > ai
+          dimension: n is o2 -> { aggregate: c is count() }
+        }
+      `).toLog(
+        errorMessage(
+          "'o2' cannot be queried with ->: its on: must be equalities joined by and"
+        )
+      );
+    });
+
+    test('a joined side which is not a field', () => {
+      expect(withOrders`
+          join_many: o2 is ab on o2.ai + 1 = ai
+          dimension: n is o2 -> { aggregate: c is count() }
+        }
+      `).toLog(errorMessage(/a field of 'o2' on one side/));
+    });
+
+    test('a last stage of only aggregate:, which would be a record', () => {
+      expect(withOrders`
+          dimension: n is orders -> { group_by: ai } -> { aggregate: c is count() }
+        }
+      `).toLog(errorMessage(/gives one value from one stage of `aggregate:`/));
+    });
+
+    test('all() in a query which gives one value', () => {
+      expect(withOrders`
+          dimension: n is orders -> { aggregate: c is all(count()) }
+        }
+      `).toLog(errorMessage(/have nothing to ungroup in a query on 'orders'/));
+    });
+
+    test('rows of more than one stage on a dialect which nests only one', () => {
+      expect(
+        makeModelFunc({
+          prefix: `
+          ##! experimental.array_queries
+          source: users is _presto_.table('aTable') extend {
+            join_many: orders is _presto_.table('aTable') on orders.astr = astr
+        `,
+        })`
+            dimension: n is orders -> { group_by: ai } -> { select: ai }
+          }
+        `
+      ).toLog(
+        errorMessage(
+          "The presto dialect cannot return the rows of a query on 'orders' with more than one stage"
+        )
+      );
+    });
+
+    test('rows on a dialect without nesting', () => {
+      expect(
+        makeModelFunc({
+          prefix: `
+          ##! experimental { array_queries dialect.sqlserver }
+          source: users is _mssql_.table('aTable') extend {
+            join_many: orders is _mssql_.table('aTable') on orders.astr = astr
+        `,
+        })`
+            dimension: n is orders -> { group_by: ai }
+          }
+        `
+      ).toLog(errorMessage(/cannot return the rows of a query on 'orders'/));
+    });
+  });
+
+  test('a broken on: is reported once, by the join', () => {
+    expect(withOrders`
+        join_many: o2 is ab on o2.astr = nope
+        dimension: n is o2 -> { aggregate: c is count() }
+      }
+    `).toLog(errorMessage("'nope' is not defined"));
+  });
+
+  test('a field of the row inside the query is named as such', () => {
+    expect(withOrders`
+        dimension: row_only is 1
+        dimension: n is orders -> {
+          aggregate: c is count() { where: ai > row_only }
+        }
+      }
+    `).toLog(
+      errorMessage(
+        "'row_only' is a field of the row; the query after 'orders ->' sees only the fields of 'orders'"
+      )
+    );
+  });
+});
