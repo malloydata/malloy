@@ -75,121 +75,161 @@ export function wrapLegacyConnection(connection: LegacyConnection): Connection {
   };
 }
 
+function formatFieldPath(fieldPath: readonly (string | number)[]): string {
+  return fieldPath
+    .map((segment, index) => {
+      if (typeof segment === 'number') return `[${segment}]`;
+      if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(segment)) {
+        return index === 0 ? segment : `.${segment}`;
+      }
+      return `[${JSON.stringify(segment)}]`;
+    })
+    .join('');
+}
+
+/** A database result value could not be converted to its declared type. */
+export class ResultValueConversionError extends Error {
+  readonly code = 'result-value-conversion';
+
+  constructor(
+    /** Field names and zero-based array indices within a result row. */
+    readonly fieldPath: readonly (string | number)[],
+    readonly declaredType: Malloy.AtomicType,
+    readonly cause: unknown
+  ) {
+    const typeName = declaredType.kind.replace(/_type$/, '');
+    super(
+      `Cannot convert result value at ${formatFieldPath(fieldPath)} to ${typeName}`
+    );
+    this.name = 'ResultValueConversionError';
+  }
+}
+
 export function mapData(data: QueryData, schema: Malloy.Schema): Malloy.Data {
   function mapValue(
     value: QueryValue,
-    field: Malloy.DimensionInfo
+    type: Malloy.AtomicType,
+    fieldPath: readonly (string | number)[]
   ): Malloy.Cell {
     if (value === null) {
       return {kind: 'null_cell'};
-    } else if (
-      field.type.kind === 'date_type' ||
-      field.type.kind === 'timestamp_type' ||
-      field.type.kind === 'timestamptz_type'
-    ) {
-      const time_value = rowDataToDate(value).toISOString();
-      if (field.type.kind === 'date_type') {
-        return {kind: 'date_cell', date_value: time_value};
-      } else {
-        return {kind: 'timestamp_cell', timestamp_value: time_value};
-      }
-    } else if (field.type.kind === 'boolean_type') {
-      if (typeof value === 'number' || typeof value === 'bigint') {
-        return {kind: 'boolean_cell', boolean_value: value !== 0};
-      }
-      if (typeof value === 'string') {
-        // MySQL with bigNumberStrings returns "0" or "1"
-        return {
-          kind: 'boolean_cell',
-          boolean_value: value !== '0' && value !== '',
-        };
-      }
-      if (typeof value !== 'boolean') {
-        throw new Error(`Invalid boolean ${value}`);
-      }
-      return {kind: 'boolean_cell', boolean_value: value};
-    } else if (field.type.kind === 'number_type') {
-      const subtype = field.type.subtype;
-      const stringValue =
-        subtype === 'bigint' ? rowDataToSerializedBigint(value) : undefined;
-      return {
-        kind: 'number_cell',
-        number_value: rowDataToNumber(value),
-        subtype,
-        string_value: stringValue,
-      };
-    } else if (field.type.kind === 'string_type') {
-      if (typeof value !== 'string') {
-        throw new Error(`Invalid string ${value}`);
-      }
-      return {kind: 'string_cell', string_value: value};
-    } else if (field.type.kind === 'array_type') {
+    }
+    if (type.kind === 'array_type') {
       if (!Array.isArray(value)) {
-        throw new Error(`Invalid array ${value}`);
+        throw new ResultValueConversionError(
+          fieldPath,
+          type,
+          new Error('Expected an array')
+        );
       }
       return {
         kind: 'array_cell',
-        array_value: value.map(value =>
-          mapValue(value, {
-            name: 'array_element',
-            type: (field.type as Malloy.AtomicTypeWithArrayType).element_type,
-          })
+        array_value: value.map((item, index) =>
+          mapValue(item, type.element_type, [...fieldPath, index])
         ),
       };
-    } else if (field.type.kind === 'json_type') {
-      return {kind: 'json_cell', json_value: JSON.stringify(value)};
-    } else if (field.type.kind === 'sql_native_type') {
-      return {kind: 'sql_native_cell', sql_native_value: JSON.stringify(value)};
-    } else {
-      const type = field.type;
-      if (type.kind !== 'record_type') {
-        throw new Error(
-          `Invalid record in result ${JSON.stringify(field)}, ${JSON.stringify(
-            value
-          )}`
+    }
+    if (type.kind === 'record_type') {
+      if (
+        typeof value !== 'object' ||
+        Array.isArray(value) ||
+        value instanceof Date ||
+        ArrayBuffer.isView(value)
+      ) {
+        throw new ResultValueConversionError(
+          fieldPath,
+          type,
+          new Error('Expected a record')
         );
       }
-      return mapRow(value as QueryRecord, {
-        kind: 'join',
-        relationship: 'many',
-        name: 'array_element',
-        schema: {
-          fields: type.fields.map(
-            f => ({kind: 'dimension', ...f}) as Malloy.FieldInfoWithDimension
-          ),
-        },
-      });
+      return mapRow(
+        value,
+        type.fields.map(f => ({kind: 'dimension', ...f})),
+        fieldPath
+      );
     }
+
+    try {
+      switch (type.kind) {
+        case 'date_type':
+          return {
+            kind: 'date_cell',
+            date_value: rowDataToDate(value).toISOString(),
+          };
+        case 'timestamp_type':
+        case 'timestamptz_type':
+          return {
+            kind: 'timestamp_cell',
+            timestamp_value: rowDataToDate(value).toISOString(),
+          };
+        case 'boolean_type':
+          if (typeof value === 'number' || typeof value === 'bigint') {
+            return {kind: 'boolean_cell', boolean_value: value !== 0};
+          }
+          if (typeof value === 'string') {
+            // MySQL with bigNumberStrings returns "0" or "1"
+            return {
+              kind: 'boolean_cell',
+              boolean_value: value !== '0' && value !== '',
+            };
+          }
+          if (typeof value !== 'boolean') {
+            throw new Error(`Invalid boolean ${value}`);
+          }
+          return {kind: 'boolean_cell', boolean_value: value};
+        case 'number_type': {
+          const {subtype} = type;
+          const stringValue =
+            subtype === 'bigint' ? rowDataToSerializedBigint(value) : undefined;
+          return {
+            kind: 'number_cell',
+            number_value: rowDataToNumber(value),
+            subtype,
+            string_value: stringValue,
+          };
+        }
+        case 'string_type':
+          if (typeof value !== 'string') {
+            throw new Error(`Invalid string ${value}`);
+          }
+          return {kind: 'string_cell', string_value: value};
+        case 'json_type':
+          return {kind: 'json_cell', json_value: JSON.stringify(value)};
+        case 'sql_native_type':
+          return {
+            kind: 'sql_native_cell',
+            sql_native_value: JSON.stringify(value),
+          };
+      }
+    } catch (cause: unknown) {
+      throw new ResultValueConversionError(fieldPath, type, cause);
+    }
+    throw new Error(`Invalid type in result ${JSON.stringify(type)}`);
   }
   function mapRow(
     row: QueryRecord,
-    field: Malloy.FieldInfoWithJoin
+    fields: Malloy.FieldInfo[],
+    fieldPath: readonly (string | number)[]
   ): Malloy.Cell {
     const cells: Malloy.Cell[] = [];
-    for (const f of field.schema.fields) {
-      const value = row[f.name];
-      if (f.kind !== 'dimension') {
+    for (const field of fields) {
+      if (field.kind !== 'dimension') {
         throw new Error(
           'Invalid result -- expected all fields to be dimensions'
         );
       }
-      const cell = mapValue(value, f);
-      cells.push(cell);
+      cells.push(
+        mapValue(row[field.name], field.type, [...fieldPath, field.name])
+      );
     }
     return {
       kind: 'record_cell',
       record_value: cells,
     };
   }
-  const rootField: Malloy.FieldInfoWithJoin = {
-    kind: 'join',
-    schema,
-    name: 'root',
-    relationship: 'one',
-  };
   return {
     kind: 'array_cell',
-    array_value: data.map(row => mapRow(row, rootField)),
+    array_value: data.map(row => mapRow(row, schema.fields, [])),
   };
 }
 
