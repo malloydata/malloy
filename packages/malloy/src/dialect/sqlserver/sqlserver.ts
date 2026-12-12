@@ -289,8 +289,7 @@ export class SQLServerDialect extends Dialect {
 
   // Nests, arrays and records are not supported: supportsNesting,
   // supportsArraysInData and compoundObjectInSchema are false. A call here
-  // comes from a literal, a source the translator let through, or an
-  // ungrouped aggregate (all(), exclude()), which shares the nest machinery.
+  // comes from a literal or a source the translator let through.
   sqlAggregateTurtle(): string {
     return this.unsupported('nesting');
   }
@@ -299,8 +298,14 @@ export class SQLServerDialect extends Dialect {
     return this.unsupported('nesting');
   }
 
-  sqlAnyValueLastTurtle(): string {
-    return this.unsupported('nesting');
+  // Not a nest: the group-set fan-out's last stage reads each measure back
+  // from its group set, and an ungrouped aggregate needs that with no nest.
+  sqlAnyValueLastTurtle(
+    name: string,
+    groupSet: number,
+    sqlName: string
+  ): string {
+    return `MAX(CASE WHEN group_set=${groupSet} THEN ${name} END) as ${sqlName}`;
   }
 
   sqlCoaleseMeasuresInline(): string {
