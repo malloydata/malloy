@@ -3504,6 +3504,22 @@ export class QueryQuery extends QueryField {
         this.fieldDef.location
       );
     }
+    // Read through a join, the row may be missing. Its keys are then NULL,
+    // and match nothing, only where each is a column of the row: an
+    // expression, such as a coalesce, can have a value for a missing row.
+    if (q.context !== this.parent) {
+      const column = (k: Expr) =>
+        k.node === 'field' &&
+        !hasExpression(q.context.getFieldByName(k.path).fieldDef);
+      if (!expr.kids.rowKeys.every(column)) {
+        const through = activeName(q.context.structDef);
+        throw new MalloyCompileError(
+          `A query on '${expr.path.join('.')}' is read through the join '${through}', so each key in its on: must be a column of '${through}', not an expression`,
+          'join-query-not-supported',
+          this.fieldDef.location
+        );
+      }
+    }
     const quote = (n: string) => this.parent.dialect.sqlQuoteIdentifier(n);
     const [stage] = expr.pipeline;
     if (!isQuerySegment(stage)) {

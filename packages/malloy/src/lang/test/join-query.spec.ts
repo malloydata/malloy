@@ -375,6 +375,23 @@ describe('queries on a join_many', () => {
     });
   });
 
+  test('read through a join, a key which is an expression is refused', () => {
+    expect(() =>
+      compiledSQL(withOrders`
+          dimension: k is coalesce(ai, 0)
+          join_many: o2 is ab on o2.ai = k
+          dimension: n is o2 -> { aggregate: c is count() }
+        }
+        source: outer is b extend {
+          join_one: u is users on u.astr = astr
+        }
+        run: outer -> { group_by: u.n }
+      `)
+    ).toThrow(
+      "A query on 'o2' is read through the join 'u', so each key in its on: must be a column of 'u', not an expression"
+    );
+  });
+
   test('a key which reads no field of the row is refused', () => {
     expect(withOrders`
         join_many: o2 is ab on o2.ai = 1
