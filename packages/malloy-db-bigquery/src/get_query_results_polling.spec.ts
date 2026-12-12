@@ -4,6 +4,7 @@
  */
 
 import type {Job, QueryResultsOptions} from '@google-cloud/bigquery';
+import type {QueryOptionsReader} from '@malloydata/malloy';
 import {
   BigQueryConnection,
   getQueryResultsUntilComplete,
@@ -229,9 +230,13 @@ describe('getQueryResultsUntilComplete', () => {
   });
 });
 
-function connectionWithJob(steps: Step[], timeoutMs?: string) {
+function connectionWithJob(
+  steps: Step[],
+  timeoutMs?: string,
+  queryOptions?: QueryOptionsReader
+) {
   const {job, getQueryResults, cancel} = scriptedJob(steps);
-  const conn = new BigQueryConnection('bq', undefined, {timeoutMs});
+  const conn = new BigQueryConnection('bq', queryOptions, {timeoutMs});
   (conn as unknown as {bigQuery: unknown}).bigQuery = {
     createQueryJob: async () => [job],
   };
@@ -286,6 +291,26 @@ describe('buffered BigQuery results', () => {
     });
     expect(second).not.toHaveProperty('startIndex');
     expect(second.wrapIntegers).toBe(first.wrapIntegers);
+  });
+
+  it('uses the default row limit when the reader sets rowLimit to undefined', async () => {
+    const rows = Array.from({length: 12}, (_, i) => ({n: i + 1}));
+    const {conn, getQueryResults} = connectionWithJob(
+      [
+        complete(rows.slice(0, 4), {pageToken: 'p2', totalRows: '12'}),
+        complete(rows.slice(4, 8), {pageToken: 'p3'}),
+        complete(rows.slice(8, 10), {pageToken: 'p4'}),
+        complete(rows.slice(10)),
+      ],
+      undefined,
+      {rowLimit: undefined}
+    );
+    const result = await conn.runSQL('SELECT n');
+    expect(result.rows).toEqual(rows.slice(0, 10));
+    expect(result.totalRows).toBe(12);
+    expect(
+      getQueryResults.mock.calls.map(([options]) => options.maxResults)
+    ).toEqual([10, 6, 2]);
   });
 
   it.each([

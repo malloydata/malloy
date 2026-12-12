@@ -715,7 +715,13 @@ export class BigQueryConnection
       await this.createBigQueryJobAndGetResults(
         sqlCommand,
         perCallLabels ? {labels: perCallLabels} : undefined,
-        {rowLimit: rowLimit ?? defaultOptions.rowLimit, rowIndex},
+        {
+          rowLimit:
+            rowLimit ??
+            defaultOptions.rowLimit ??
+            BigQueryConnection.DEFAULT_QUERY_OPTIONS.rowLimit,
+          rowIndex,
+        },
         abortSignal
       );
 
