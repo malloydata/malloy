@@ -124,6 +124,7 @@ export type {
   RelationBinding,
   RelationBindingKey,
   RelationBindings,
+  RelationSnapshot,
 } from './model';
 export {
   isSourceDef,

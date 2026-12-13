@@ -2375,18 +2375,32 @@ export interface PrepareResultOptions {
 }
 
 /**
+ * A point in a table's history, for a dialect that can read one. Which forms
+ * a dialect accepts is up to `Dialect.sqlTableSnapshot`.
+ *
+ * - `version`: a table version or snapshot id (DuckDB: DuckLake, Iceberg).
+ * - `timestamp`: an ISO 8601 instant with an explicit zone
+ *   (`2026-01-31T12:00:00Z`, `2026-01-31 12:00:00+01:00`).
+ * - `offsetSeconds`: this many seconds before the query runs (BigQuery,
+ *   Snowflake, whose `AT(OFFSET => -n)` takes the same count negated).
+ */
+export type RelationSnapshot =
+  {version: number} | {timestamp: string} | {offsetSeconds: number};
+
+/**
  * What a relation is bound to.
  *
  * - `table`: read this table instead of the relation's own definition.
  *   `tablePath` must be a canonical table path for the dialect (the
- *   `virtualMap` rule).
+ *   `virtualMap` rule). With a `snapshot`, the dialect reads the table as of
+ *   that point.
  * - `live`: compute the relation from its own definition; no later key (a
  *   `build:` entry, a strict manifest) is consulted for it.
  * - `refused`: do not read the relation. Generating SQL that reads it throws
  *   `runtime-relation-refused` with `message`.
  */
 export type RelationBinding =
-  | {kind: 'table'; tablePath: string}
+  | {kind: 'table'; tablePath: string; snapshot?: RelationSnapshot}
   | {kind: 'live'}
   | {kind: 'refused'; message: string};
 

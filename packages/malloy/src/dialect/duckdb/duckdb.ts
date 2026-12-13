@@ -5,6 +5,7 @@
 
 import type {
   Sampling,
+  RelationSnapshot,
   AtomicTypeDef,
   RegexMatchExpr,
   MeasureTimeExpr,
@@ -431,6 +432,20 @@ export class DuckDBDialect extends PostgresBase {
   //   (SUM(DISTINCT ${keySQL} + FLOOR(IFNULL(${value},0)/${precision})::int128) -  SUM(DISTINCT ${keySQL}))*${precision}
   //   `;
   // }
+
+  // DuckLake time travel: a snapshot version or an instant.
+  sqlTableSnapshot(
+    tablePath: string,
+    snapshot: RelationSnapshot
+  ): string | undefined {
+    if ('version' in snapshot) {
+      return `${tablePath} AT (VERSION => ${snapshot.version})`;
+    }
+    if ('timestamp' in snapshot) {
+      return `${tablePath} AT (TIMESTAMP => TIMESTAMPTZ '${snapshot.timestamp}')`;
+    }
+    return undefined;
+  }
 
   // default duckdb to sampling 50K rows.
   sqlSampleTable(tableSQL: string, sample: Sampling | undefined): string {

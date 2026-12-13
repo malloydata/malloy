@@ -654,16 +654,20 @@ once per query; `lookupRelation` (`sql_compiled.ts`) is the one lookup, and
   re-checked per dialect (the Runtime checks it when it loads the manifest).
 - A malformed `relationBindings` entry (not an object, an unknown `kind`, a
   field its kind does not take, a `table` with no `tablePath`, a `refused`
-  with no `message`) is `runtime-relation-binding-invalid`,
+  with no `message`, a bad snapshot) is `runtime-relation-binding-invalid`,
   never read as live.
-- A `table` entry reads a bare table path, whichever input supplied it, so
-  it is a base table to a dialect that samples only base tables. On SQL
+- A `table` entry with no `snapshot` reads a bare table path, whichever
+  input supplied it, so it is a base table to a dialect that samples only
+  base tables. A snapshot read is a subquery, and is sampled as one. On SQL
   Server, a sampled `index` query over a source served from the manifest, or
   over a virtual source served from the `virtualMap`, gets `TABLESAMPLE`;
   before the map, both were read as derived relations and the sample was
   ignored.
 - **`table`** reads another canonical table path, checked with
-  `sqlValidateTableName`.
+  `sqlValidateTableName`. With a `snapshot`, the compiler validates and
+  normalizes it and `Dialect.sqlTableSnapshot` renders the read, wrapped as
+  `(SELECT * FROM …)`; a dialect that returns undefined is
+  `runtime-relation-snapshot-unsupported`.
 - **`live`** computes the relation from its own definition; no later key is
   consulted, so a strict rule does not refuse it. On a virtual source it is
   an error.

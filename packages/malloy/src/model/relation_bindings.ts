@@ -16,6 +16,7 @@ import type {
   SourceDef,
   SourceID,
 } from './malloy_types';
+import {snapshotRelationSQL} from './relation_snapshot';
 
 /**
  * One part of a key, with `\` written `\\` and `:` written `\:`, so the
@@ -204,7 +205,7 @@ export function virtualBindingsOnly(
 
 /** The fields each kind of binding may carry. */
 const BINDING_FIELDS = new Map<unknown, string[]>([
-  ['table', ['kind', 'tablePath']],
+  ['table', ['kind', 'tablePath', 'snapshot']],
   ['live', ['kind']],
   ['refused', ['kind', 'message']],
 ]);
@@ -214,6 +215,7 @@ interface UncheckedBinding {
   kind?: unknown;
   tablePath?: unknown;
   message?: unknown;
+  snapshot?: unknown;
 }
 
 /** The SQL a bound relation reads from. */
@@ -309,7 +311,19 @@ export function boundRelationSQL(
             `canonical table path for ${dialect.name}: ${reason}`
         );
       }
-      return {sql: tablePath as string, isTable: true};
+      if (binding.snapshot === undefined) {
+        return {sql: tablePath as string, isTable: true};
+      }
+      return {
+        sql: snapshotRelationSQL(
+          key,
+          tablePath as string,
+          binding.snapshot,
+          sd,
+          dialect
+        ),
+        isTable: false,
+      };
     }
     default:
       throw invalid(

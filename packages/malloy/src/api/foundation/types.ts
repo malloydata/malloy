@@ -83,7 +83,7 @@ export interface CompileQueryOptions {
   givens?: Record<string, GivenValue>;
   /**
    * The relation map: which relation answers for a source or table, decided
-   * by the host at SQL generation: a table, the
+   * by the host at SQL generation: a table (optionally at a snapshot), the
    * live definition, or a refusal. `virtualMap` and `buildManifest` are
    * normalized into it; an entry here wins a key either also supplies.
    */

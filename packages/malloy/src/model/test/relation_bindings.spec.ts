@@ -463,10 +463,6 @@ describe('relationBindings', () => {
       ['a table with a non-string tablePath', {kind: 'table', tablePath: 7}],
       ['a refusal with no message', {kind: 'refused'}],
       ['a refusal with an empty message', {kind: 'refused', message: ''}],
-      [
-        'a table with a snapshot',
-        {kind: 'table', tablePath: 'lake.a', snapshot: {version: 1}},
-      ],
       ['null', null],
       ['a string', 'lake.a'],
       ['live with a tablePath', {kind: 'live', tablePath: 'lake.a'}],

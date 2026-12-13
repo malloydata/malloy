@@ -8,6 +8,7 @@ import {indent} from '../../model/utils';
 import {sumsIntegers} from '../array_lambdas';
 import type {
   Sampling,
+  RelationSnapshot,
   AtomicTypeDef,
   TypecastExpr,
   MeasureTimeExpr,
@@ -568,6 +569,20 @@ ${indent(sql)}
 
   sqlRegexpMatch(compare: RegexMatchExpr): string {
     return `REGEXP_INSTR(${compare.kids.expr.sql}, ${compare.kids.regex.sql}) != 0`;
+  }
+
+  // Time Travel reads an instant or an offset within the retention period.
+  sqlTableSnapshot(
+    tablePath: string,
+    snapshot: RelationSnapshot
+  ): string | undefined {
+    if ('timestamp' in snapshot) {
+      return `${tablePath} AT(TIMESTAMP => '${snapshot.timestamp}'::TIMESTAMP_TZ)`;
+    }
+    if ('offsetSeconds' in snapshot) {
+      return `${tablePath} AT(OFFSET => -${snapshot.offsetSeconds})`;
+    }
+    return undefined;
   }
 
   sqlSampleTable(tableSQL: string, sample: Sampling | undefined): string {
