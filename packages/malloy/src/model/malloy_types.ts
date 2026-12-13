@@ -1613,6 +1613,23 @@ interface SourceDefBase extends StructDefBase, Filtered, ResultStructMetadata {
    * namespace name (see `sourceNamespaceReference`).
    */
   referenceID?: SourceID;
+  /**
+   * The `sourceID` of the source this one was made from by `extend` (or a
+   * refinement), when that source had one. Set for every kind of source, so
+   * an extension of a `table()` source points at its base too. An
+   * unmodified rename (`source: b is a`) carries its target's `extends`
+   * unchanged. Persistence follows it only for persistable sources; for the
+   * whole chain, renames included, see `ancestors`.
+   */
+  extends?: SourceID;
+  /**
+   * Every named source this one was derived from, nearest first: the source
+   * it extends or renames, then that source's own ancestors. Set in the
+   * translator when the source is made, so it is complete without the
+   * source registry, and it survives import. `source: b is a extend {…}`
+   * and `source: b is a` both give `b` the ancestors `[a, …a's ancestors]`.
+   */
+  ancestors?: SourceID[];
 }
 /** which field is the primary key in this struct */
 export type PrimaryKeyRef = string;
@@ -1701,7 +1718,6 @@ export function isSourceRegistryReference(
 }
 
 export interface PersistableSourceProperties {
-  extends?: SourceID;
   persistent?: boolean;
 }
 

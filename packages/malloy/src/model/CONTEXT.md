@@ -42,8 +42,15 @@ table", which registers every named source by its `sourceID`):
 - **`sourceID`** — the identity of this source's *own definition*. Set for every
   source in `DefineSource`. Unlike `as`, it is captured once at definition and
   preserved across imports, so it is stable identity. The persistence machinery
-  reads it (gated by `isPersistableSourceDef`); `extends` (persistable only)
-  points at the base source's `sourceID`.
+  reads it (gated by `isPersistableSourceDef`).
+- **`extends`** — the `sourceID` of the source this one was made from by
+  `extend`, set in `RefinedSource` for every kind of source (a `table()`
+  extension too). Persistence follows it only for persistable sources.
+- **`ancestors`** — every named source this one derives from, nearest first:
+  the source it extends or renames (`source: b is a` too), then that
+  source's own `ancestors`. Set in `RefinedSource` and `DefineSource`, so
+  the chain is in the IR itself, needs no source-id lookup, and survives
+  import (the registry holds only persistable dependencies of an import).
 - **`referenceID`** — set *only* when this source was created as an unmodified
   reference to another source (`source: a is b`, or a plain join), holding the
   `sourceID` of the *immediately* referenced source. Set in `NamedSource`
