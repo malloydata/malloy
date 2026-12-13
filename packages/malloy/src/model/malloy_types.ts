@@ -2355,6 +2355,114 @@ export interface PrepareResultOptions {
   /** Map from connectionName → virtualName → tablePath for virtual source resolution */
   virtualMap?: VirtualMap;
   resolvedGivens?: Map<GivenID, Expr>;
+  /**
+   * The relation map: what each relation a query reads is bound to; see
+   * `RelationBindings`. `virtualMap` and `buildManifest` are normalized into
+   * it under `virtual:` and `build:` keys, and an entry here wins over theirs.
+   */
+  relationBindings?: RelationBindings;
+  /**
+   * What a persistent source with no `build:` entry does; see
+   * `OnMissingBuild`. `buildManifest.strict: true` normalizes to `'refuse'`;
+   * when both are given and disagree, this option wins.
+   */
+  onMissingBuild?: OnMissingBuild;
+  /**
+   * @internal The normalized map, built once from the options above by
+   * `relationMapOf` and carried down so nested compiles do not rebuild it.
+   */
+  relationMap?: RelationMap;
+}
+
+/**
+ * What a relation is bound to.
+ *
+ * - `table`: read this table instead of the relation's own definition.
+ *   `tablePath` must be a canonical table path for the dialect (the
+ *   `virtualMap` rule).
+ * - `live`: compute the relation from its own definition; no later key (a
+ *   `build:` entry, a strict manifest) is consulted for it.
+ * - `refused`: do not read the relation. Generating SQL that reads it throws
+ *   `runtime-relation-refused` with `message`.
+ */
+export type RelationBinding =
+  | {kind: 'table'; tablePath: string}
+  | {kind: 'live'}
+  | {kind: 'refused'; message: string};
+
+/**
+ * The key of a relation binding. Make one only with `sourceBindingKey`,
+ * `buildBindingKey`, `tableBindingKey` or `virtualBindingKey`: each escapes
+ * `\` as `\\` and `:` as `\:` in every part, so two different parts can
+ * never spell the same key (`a:b` + `c` and `a` + `b:c` stay apart). A key
+ * written by hand is only right when no part contains either character.
+ *
+ * - `source:<sourceID>`: a named source. It also binds every source derived
+ *   from it (see `ancestors`), unless one of those has a binding of its own.
+ * - `build:<buildID>`: a persistable source by the BuildID of its SQL; what a
+ *   `buildManifest` entry is normalized to.
+ * - `table:<connection>:<tablePath>`: a `table()` relation, under whatever
+ *   source reads it.
+ * - `virtual:<connection>:<name>`: a `virtual()` relation; what a
+ *   `virtualMap` entry is normalized to.
+ *
+ * A composite source is not a relation: when a query resolves it, the
+ * chosen input's own source answers, so a composite's `source:` key binds
+ * nothing. Bind its inputs.
+ */
+export type RelationBindingKey =
+  | `source:${SourceID}`
+  | `build:${BuildID}`
+  | `table:${string}:${string}`
+  | `virtual:${string}:${string}`;
+
+/**
+ * Host-supplied bindings, consulted when SQL is generated for each relation
+ * a query reads (the FROM, every join, and every source a `%{ }` embeds).
+ * For each relation the first key with an entry decides: `source:` (its own,
+ * then each ancestor's), then `build:` (persistable sources), then `table:`
+ * (`table()` sources), then `virtual:` (virtual sources). Only `virtual:`
+ * entries enter a BuildID, as `virtualMap` entries always have.
+ */
+export type RelationBindings = ReadonlyMap<RelationBindingKey, RelationBinding>;
+
+/**
+ * The map-level rule for a persistent source that reaches its `build:` key
+ * and finds no entry: `'live'` computes it from its definition (the default),
+ * `'refuse'` refuses it with `runtime-manifest-strict-miss`. A `source:`
+ * entry, including `live`, is tried first and is never refused by this rule.
+ */
+export type OnMissingBuild = 'refuse' | 'live';
+
+/** Which option an entry of the normalized map came from. */
+export type RelationBindingOrigin =
+  'relationBindings' | 'virtualMap' | 'buildManifest';
+
+export interface RelationMapEntry {
+  binding: RelationBinding;
+  /** Decides the error code a bad entry reports, and whether it is checked */
+  from: RelationBindingOrigin;
+}
+
+/**
+ * `relationBindings`, `virtualMap` and `buildManifest` as one map. `strict`
+ * is set when the map's `onMissingBuild` rule is `'refuse'` (from the option,
+ * or from `buildManifest.strict`): a persistent source with no `build:` entry
+ * (and no earlier key) is refused. It carries the manifest's `loadError`.
+ */
+export interface RelationMap {
+  entries: ReadonlyMap<RelationBindingKey, RelationMapEntry>;
+  strict?: {
+    loadError?: string;
+    /** Set by `buildManifest.strict`, or by an explicit `onMissingBuild` */
+    rule: 'strict' | 'onMissingBuild';
+    /** Whether a manifest was given, so the refusal can name it */
+    manifest: boolean;
+  };
+  /** Whether any `build:` entry exists, so a BuildID is worth computing */
+  hasBuildEntries: boolean;
+  /** The options it was built from; a spread that swaps one rebuilds */
+  inputs: [unknown, unknown, unknown, unknown];
 }
 
 type UTD =

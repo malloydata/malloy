@@ -327,6 +327,17 @@ export class Explore extends Entity implements Taggable {
   /**
    * THIS IS A HIGHLY EXPERIMENTAL API AND MAY VANISH OR CHANGE WITHOUT NOTICE
    *
+   * The identity of this source's own definition, as a `source:` key in
+   * `relationBindings` names it (see `sourceBindingKey`); undefined for a
+   * source that was never given a name.
+   */
+  public get sourceID(): string | undefined {
+    return isSourceDef(this._structDef) ? this._structDef.sourceID : undefined;
+  }
+
+  /**
+   * THIS IS A HIGHLY EXPERIMENTAL API AND MAY VANISH OR CHANGE WITHOUT NOTICE
+   *
    * If this source was created as an unmodified reference to another source, a
    * stable identifier of the source it refers to; undefined when this source
    * defines its own shape. Two sources that refer to the same thing share this
@@ -1828,7 +1839,7 @@ export class PersistSource implements Taggable {
 
   /**
    * This source's SQL under `opts`: the bare `SELECT`, not finalized, because
-   * `persistedTableFor` hashes the same unfinalized SELECT to look the table
+   * `lookupRelation` hashes the same unfinalized SELECT to look the table
    * up, and a dialect with a final stage (Postgres) would hash differently.
    *
    * @internal `opts` is whatever the caller passes; `BuildTarget.sql` and
