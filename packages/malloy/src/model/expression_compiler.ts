@@ -209,8 +209,33 @@ function compileExpr<T extends Expr>(
         );
       case 'outputField':
         return generateOutputFieldFragment(resultSet, context, expr, state);
-      case 'function_call':
-        return generateFunctionCallExpression(resultSet, context, expr, state);
+      case 'function_call': {
+        const sql = generateFunctionCallExpression(
+          resultSet,
+          context,
+          expr,
+          state
+        );
+        // An aggregate written as a function (string_agg, stddev, a dialect's
+        // own aggregates) needs the same group_set guard as the built-in
+        // aggregates above. all() and exclude() read it through a window over
+        // every grouping level in the partition; without the guard that window
+        // sees the other levels' values too.
+        const returnType = expr.overload.returnType.expressionType;
+        if (
+          expressionIsAggregate(returnType) &&
+          !expressionIsAnalytic(returnType) &&
+          resultSet.root().isComplexQuery &&
+          resultSet.root().emitsGroupSet
+        ) {
+          let groupSet = resultSet.groupSet;
+          if (state.totalGroupSet !== -1) {
+            groupSet = state.totalGroupSet;
+          }
+          return caseGroup([groupSet], sql);
+        }
+        return sql;
+      }
       case 'spread':
         throw new Error(
           "Internal Error: expandFunctionCall() failed to process node: 'spread'"
