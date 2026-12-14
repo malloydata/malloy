@@ -528,6 +528,8 @@ describe('queries on a join_many', () => {
           ok1 is exists o -> { having: count() > 2 }
           ok2 is exists o -> { having: m > 2 }
           ok3 is exists o -> { having: count() { where: ai > 1 } > 2 }
+          ok4 is exists o -> { having: stddev(ai) > 2 }
+          ok5 is exists o -> { having: round(avg(ai)) > 2 }
       }
     `).toLog(
       errorMessage(

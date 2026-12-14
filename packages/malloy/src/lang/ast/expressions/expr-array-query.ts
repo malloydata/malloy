@@ -448,12 +448,19 @@ function warnedInSource(
 
 /**
  * A field of `source` which `e`, a `having:` after `exists`, reads outside
- * an aggregate, other than a measure: the keyed query is grouped by the
+ * an aggregate or an aggregate function, other than a measure: the keyed query is grouped by the
  * join's keys alone, so it would read a column that is neither grouped nor
  * aggregated.
  */
 function fieldOutsideAggregate(e: Expr, source: SourceDef): string | undefined {
-  if (e.node === 'aggregate' || e.node === 'filteredExpr') return undefined;
+  if (
+    e.node === 'aggregate' ||
+    e.node === 'filteredExpr' ||
+    (e.node === 'function_call' &&
+      expressionIsAggregate(e.overload.returnType.expressionType))
+  ) {
+    return undefined;
+  }
   if (e.node === 'field') {
     let fields = source.fields;
     let f: FieldDef | undefined;
