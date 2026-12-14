@@ -25,6 +25,7 @@ import {
   activeName,
   arrayValueNotOneAggregate,
   expressionIsAggregate,
+  hasExpression,
   mkFieldDef,
   fieldUsageFrom,
   isQuerySegment,
@@ -36,7 +37,7 @@ import {
   getExpandedSegment,
   mergeRefSummaries,
 } from '../../composite-source-utils';
-import {exprWalk} from '../../../model/utils';
+import {exprKids, exprWalk} from '../../../model/utils';
 import {unsupportedStage} from '../../../model/nest-capability';
 import {errorFor} from '../ast-utils';
 import {ErrorFactory} from '../error-factory';
@@ -374,6 +375,16 @@ export class ExprExists extends ExpressionDef {
           );
           continue;
         }
+        const outside = statement.havingClause
+          ? fieldOutsideAggregate(condition.e, join.source)
+          : undefined;
+        if (outside !== undefined) {
+          statement.logError(
+            'exists-having-not-aggregate',
+            `A \`having:\` after \`exists\` reads '${outside}' only inside an aggregate of the rows of '${name}'; use \`where:\` to test each row`
+          );
+          continue;
+        }
         if ((condition.ungroupings ?? []).length > 0) {
           statement.logError(
             'join-query-not-supported',
@@ -427,12 +438,40 @@ function warnedInSource(
       const {name} = join;
       el.logWarning(
         'join-query-cost',
-        `${how === '->' ? 'A query on' : '`exists` on'} '${name}' in a source reads all of '${name}' in each query that uses it; facts about each row cost one read as a source joined with join_one, such as \`${name} -> { group_by: <its key>; aggregate: ... }\`. \`#! nowarn=join_query_cost\` silences this`
+        `${how === '->' ? 'A query on' : '`exists` on'} '${name}' in a source reads all of '${name}' in each query that uses it; facts about each row cost one read as a query on the joined source, grouped by the join's key, joined back with join_one. \`#! nowarn=join_query_cost\` silences this`
       );
       break;
     }
   }
   return value;
+}
+
+/**
+ * A field of `source` which `e`, a `having:` after `exists`, reads outside
+ * an aggregate, other than a measure: the keyed query is grouped by the
+ * join's keys alone, so it would read a column that is neither grouped nor
+ * aggregated.
+ */
+function fieldOutsideAggregate(e: Expr, source: SourceDef): string | undefined {
+  if (e.node === 'aggregate' || e.node === 'filteredExpr') return undefined;
+  if (e.node === 'field') {
+    let fields = source.fields;
+    let f: FieldDef | undefined;
+    for (const name of e.path) {
+      f = fields.find(x => activeName(x) === name);
+      fields = f !== undefined && isSourceDef(f) ? f.fields : [];
+    }
+    const measure =
+      f !== undefined &&
+      hasExpression(f) &&
+      expressionIsAggregate(f.expressionType);
+    return measure ? undefined : e.path.join('.');
+  }
+  for (const kid of exprKids(e)) {
+    const found = fieldOutsideAggregate(kid, source);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 /** A join_many queried with `->` or tested with `exists`. */
@@ -477,6 +516,12 @@ function queriedJoin(
 ): QueriedJoin | JoinError {
   const name = ref.refString;
   const queried = how === '->' ? 'queried with ->' : 'tested with exists';
+  if (entry instanceof JoinSpaceField && entry.join.translatingOn) {
+    return {
+      code: 'join-query-not-supported',
+      message: `'${name}' cannot be ${queried} in its own on:`,
+    };
+  }
   // A join of the source being defined has its `on:` only from here.
   const join =
     entry instanceof JoinSpaceField

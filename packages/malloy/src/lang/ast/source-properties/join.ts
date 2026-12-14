@@ -36,6 +36,19 @@ export abstract class Join
   abstract name: ModelEntryReference;
   abstract getStructDef(parameterSpace: ParameterSpace): JoinFieldDef;
   abstract fixupJoinOn(outer: FieldSpace, inStruct: JoinFieldDef): void;
+
+  // Set while the join's `on:` is translated, so that a query on the join
+  // inside its own `on:` is refused rather than translating the `on:` again.
+  translatingOn = false;
+
+  translateOn(outer: FieldSpace, inStruct: JoinFieldDef): void {
+    this.translatingOn = true;
+    try {
+      this.fixupJoinOn(outer, inStruct);
+    } finally {
+      this.translatingOn = false;
+    }
+  }
   readonly isNoteableObj = true;
   abstract sourceExpr: SourceQueryElement;
   ownAnnotation?: AnnotationsDef;

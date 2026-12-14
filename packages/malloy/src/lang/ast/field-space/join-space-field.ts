@@ -27,12 +27,13 @@ export class JoinSpaceField extends StructSpaceField {
    * gets only once its fields are translated (`DynamicSpace.structDef`): a
    * field of the same source which reads the `on:`, such as a query on the
    * join, asks for it here. The `on:` is translated in the same space, so
-   * once.
+   * once. Asked for inside the `on:` itself, there is none.
    */
-  fieldDefWithOn(): JoinFieldDef {
+  fieldDefWithOn(): JoinFieldDef | undefined {
+    if (this.join.translatingOn) return undefined;
     if (this.withOn === undefined) {
       const def = {...this.fieldDef()};
-      this.join.fixupJoinOn(this.outer, def);
+      this.join.translateOn(this.outer, def);
       this.withOn = def;
     }
     return this.withOn;

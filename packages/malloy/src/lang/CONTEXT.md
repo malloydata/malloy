@@ -239,7 +239,9 @@ source, and the row's side as kids, in the terms of the source which
 declares the join (a join reached through a path is refused for now). The node's field usage is the reads of those kids alone, so the
 join is never activated. Inside the source that declares the join, the join's
 `on:` is translated only after the source's fields (`DynamicSpace.structDef`);
-a field that reads it gets it from `JoinSpaceField.fieldDefWithOn`.
+a field that reads it gets it from `JoinSpaceField.fieldDefWithOn`. While
+the `on:` is translated (`Join.translatingOn`) there is none, so a query on
+the join written in its own `on:` is refused.
 
 A query on a join declared in a source (anything under a `DefineSource`: a
 dimension, the source's `where:`, a view) logs the warning `join-query-cost`

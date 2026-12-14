@@ -502,6 +502,40 @@ describe('queries on a join_many', () => {
     );
   });
 
+  test('a query on a join in its own on: is refused', () => {
+    expect(model`
+      ##! experimental.array_queries
+      source: u is a extend {
+        join_many: o is ab on o.ai = (o -> { aggregate: c is count() })
+      }
+    `).toLog(errorMessage("'o' cannot be queried with -> in its own on:"));
+    expect(model`
+      ##! experimental.array_queries
+      source: u is a extend {
+        join_many: o is ab on o.astr = astr and exists o -> { where: ai > 1 }
+      }
+    `).toLog(errorMessage("'o' cannot be tested with exists in its own on:"));
+  });
+
+  test('a having: after exists reads a field only inside an aggregate', () => {
+    expect(model`
+      ##! experimental.array_queries
+      #! nowarn=join_query_cost
+      source: u is a extend {
+        join_many: o is ab extend { measure: m is count() } on o.astr = astr
+        dimension:
+          bad is exists o -> { having: count() > ai }
+          ok1 is exists o -> { having: count() > 2 }
+          ok2 is exists o -> { having: m > 2 }
+          ok3 is exists o -> { having: count() { where: ai > 1 } > 2 }
+      }
+    `).toLog(
+      errorMessage(
+        "A `having:` after `exists` reads 'ai' only inside an aggregate of the rows of 'o'; use `where:` to test each row"
+      )
+    );
+  });
+
   describe('in a model', () => {
     const cost = (how: string) =>
       warningMessage(
