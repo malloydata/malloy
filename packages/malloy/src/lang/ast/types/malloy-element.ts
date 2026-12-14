@@ -31,6 +31,7 @@ import type {
   MessageCode,
 } from '../../parse-log';
 import {makeLogMessage} from '../../parse-log';
+import {annotationToTag} from '../../../api/foundation/annotation';
 import type {MalloyTranslation} from '../../parse-malloy';
 import type {ModelDataRequest} from '../../translate-response';
 import {errorFor} from '../ast-utils';
@@ -206,6 +207,9 @@ export abstract class MalloyElement {
     parameters: MessageParameterType<T>,
     options?: LogMessageOptions
   ): T {
+    if (options?.severity === 'warn' && this.silences(code)) {
+      return code;
+    }
     const log = makeLogMessage(code, parameters, {
       at: this.location,
       ...options,
@@ -222,6 +226,25 @@ export abstract class MalloyElement {
     }
     this.logger.log(log);
     return code;
+  }
+
+  /**
+   * Whether `#! nowarn=<code>` on this element, or on one it is part of,
+   * silences the warning `code`. The code is written with `_` for `-`
+   * (`#! nowarn=join_query_cost`); a list (`#! nowarn=[a, b]`) names several.
+   */
+  private silences(code: string): boolean {
+    const name = code.replace(/-/g, '_');
+    const silencedBy = (el: MalloyElement | null): boolean => {
+      if (el === null) return false;
+      if (isNoteable(el) && el.ownAnnotation) {
+        const {tag} = annotationToTag(el.ownAnnotation, '!');
+        const nowarn = tag.textArray('nowarn') ?? [tag.text('nowarn')];
+        if (nowarn.includes(name)) return true;
+      }
+      return silencedBy(el.parent);
+    };
+    return silencedBy(this);
   }
 
   logError<T extends MessageCode>(

@@ -3,7 +3,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {TestTranslator, errorMessage, makeModelFunc} from './test-translator';
+import {
+  TestTranslator,
+  errorMessage,
+  makeModelFunc,
+  model,
+  warningMessage,
+} from './test-translator';
 import './parse-expects';
 import {Model} from '../../api/foundation/core';
 import {hasExpression, isQuerySegment} from '../../model';
@@ -18,6 +24,7 @@ import {hasExpression, isQuerySegment} from '../../model';
 const withOrders = makeModelFunc({
   prefix: `
   ##! experimental.array_queries
+  #! nowarn=join_query_cost
   source: users is a extend {
     join_many: orders is ab on orders.astr = astr
 `,
@@ -80,6 +87,7 @@ describe('queries on a join_many', () => {
       makeModelFunc({
         prefix: `
         ##! experimental.row_queries
+        #! nowarn=join_query_cost
         source: users is a extend {
           join_many: orders is ab on orders.astr = astr
       `,
@@ -148,6 +156,7 @@ describe('queries on a join_many', () => {
     expect(() =>
       compiledSQL(withOrders`
         }
+        #! nowarn=join_query_cost
         source: by_self is a extend {
           join_one: self is a on self.astr = astr
           join_many: o is ab on o.astr = self.astr
@@ -206,6 +215,7 @@ describe('queries on a join_many', () => {
     expect(() =>
       compiledSQL(withOrders`
         }
+        #! nowarn=join_query_cost
         source: picky is users extend {
           where: exists orders -> { where: ai > 1 }
         }
@@ -237,6 +247,7 @@ describe('queries on a join_many', () => {
     const t = new TestTranslator(
       `
       given: X :: number is 1
+      #! nowarn=join_query_cost
       source: u is a extend {
         join_many: o is ab on o.astr = astr and o.ai = $X
         dimension: n is o -> { aggregate: c is count() }
@@ -489,5 +500,105 @@ describe('queries on a join_many', () => {
         "'row_only' is a field of the row; the query after 'orders ->' sees only the fields of 'orders'"
       )
     );
+  });
+
+  describe('in a model', () => {
+    const cost = (how: string) =>
+      warningMessage(
+        new RegExp(`^${how} 'o' in a source reads all of 'o' in each query`)
+      );
+
+    test('a query on a join declared in a source is warned', () => {
+      expect(model`
+        ##! experimental.array_queries
+        source: u is a extend {
+          join_many: o is ab on o.astr = astr
+          dimension: n is o -> { aggregate: c is count() }
+        }
+      `).toLog(cost('A query on'));
+    });
+
+    test('exists in a source, in its where: and in its views is warned', () => {
+      expect(model`
+        ##! experimental.array_queries
+        source: u is a extend {
+          join_many: o is ab on o.astr = astr
+          where: exists o -> { where: ai > 1 }
+          view: v is { where: exists o -> { where: ai > 2 }; group_by: astr }
+        }
+      `).toLog(cost('`exists` on'), cost('`exists` on'));
+    });
+
+    test('in a query it is not warned', () => {
+      expect(model`
+        ##! experimental.array_queries
+        source: u is a extend {
+          join_many: o is ab on o.astr = astr
+        }
+        run: u -> {
+          where: exists o -> { where: ai > 1 }
+          group_by: n is o -> { aggregate: c is count() }
+        }
+        run: u extend {
+          dimension: m is o -> { aggregate: c is count() }
+        } -> { group_by: m }
+      `).toTranslate();
+    });
+
+    test('a query on an array in a source is not warned', () => {
+      expect(model`
+        ##! experimental.array_queries
+        source: s is a extend {
+          dimension: total is astruct -> { aggregate: n is column.sum() }
+        }
+      `).toTranslate();
+    });
+
+    test('#! nowarn=join_query_cost on the field silences it', () => {
+      expect(model`
+        ##! experimental.array_queries
+        source: u is a extend {
+          join_many: o is ab on o.astr = astr
+          #! nowarn=join_query_cost
+          dimension: n is o -> { aggregate: c is count() }
+          dimension:
+            #! nowarn=[join_query_cost]
+            m is exists o -> { where: ai > 1 }
+        }
+      `).toTranslate();
+    });
+
+    test('#! nowarn on the source silences it in that source', () => {
+      expect(model`
+        ##! experimental.array_queries
+        #! nowarn=join_query_cost
+        source: u is a extend {
+          join_many: o is ab on o.astr = astr
+          dimension: n is o -> { aggregate: c is count() }
+        }
+      `).toTranslate();
+    });
+
+    test('a ##! line does not silence it for the model', () => {
+      expect(model`
+        ##! experimental.array_queries
+        ##! nowarn=join_query_cost
+        source: u is a extend {
+          join_many: o is ab on o.astr = astr
+          dimension: n is o -> { aggregate: c is count() }
+        }
+      `).toLog(cost('A query on'));
+    });
+
+    test('a nowarn names the warning it silences', () => {
+      expect(model`
+        ##! experimental.array_queries
+        source: u is a extend {
+          join_many: o is ab on o.astr = astr
+          #! nowarn=some_other_warning
+          dimension: n is o -> { aggregate: c is count() }
+        }
+      `).toLog(cost('A query on'));
+    });
   });
 });

@@ -100,6 +100,7 @@ type MessageParameterTypes = {
   'join-query-not-many': string;
   'join-query-key': string;
   'join-query-not-supported': string;
+  'join-query-cost': string;
   'exists-not-filter': string;
   'exists-having-not-aggregate': string;
   'experimental-dialect-not-enabled': {dialect: string};

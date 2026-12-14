@@ -54,6 +54,8 @@ import type {SpaceEntry} from '../types/space-entry';
 import {ExpressionDef} from '../types/expression-def';
 import type {View} from '../view-elements/view';
 import type {ExprIdReference} from './expr-id-reference';
+import type {MalloyElement} from '../types/malloy-element';
+import {DefineSource} from '../statements/define-source';
 
 /**
  * `items -> { aggregate: price.sum() }`: a query run on the elements of an
@@ -95,7 +97,7 @@ export class ExprArrayQuery extends ExpressionDef {
       const join = queriedJoin(this.array, entry, '->');
       return isJoinError(join)
         ? joinErrorValue(this, join)
-        : this.joinQuery(fs, join);
+        : warnedInSource(this, '->', join, this.joinQuery(fs, join));
     }
     const dialect = fs.dialectObj();
     const support = dialect?.arrayQueries;
@@ -393,12 +395,44 @@ export class ExprExists extends ExpressionDef {
     const pipeline = expandedPipeline(join.source, [
       readingJoinedKeys(segment, join),
     ]);
-    return joinQueryValue(
-      joinQueryNode(join, pipeline, true),
-      {type: 'boolean'},
-      join.onGivens
+    return warnedInSource(
+      this,
+      'exists',
+      join,
+      joinQueryValue(
+        joinQueryNode(join, pipeline, true),
+        {type: 'boolean'},
+        join.onGivens
+      )
     );
   }
+}
+
+/**
+ * `value`, a query on a join, with a warning when it is declared in a
+ * source: each query that reads it reads the whole joined source again. In a
+ * query it is a question asked once; in a model, facts about each row are a
+ * source joined with `join_one`, read once. `#! nowarn=join_query_cost`
+ * silences it.
+ */
+function warnedInSource(
+  el: MalloyElement,
+  how: '->' | 'exists',
+  join: QueriedJoin,
+  value: ExprValue
+): ExprValue {
+  if (value.type === 'error') return value;
+  for (let p = el.parent; p; p = p.parent) {
+    if (p instanceof DefineSource) {
+      const {name} = join;
+      el.logWarning(
+        'join-query-cost',
+        `${how === '->' ? 'A query on' : '`exists` on'} '${name}' in a source reads all of '${name}' in each query that uses it; facts about each row cost one read as a source joined with join_one, such as \`${name} -> { group_by: <its key>; aggregate: ... }\`. \`#! nowarn=join_query_cost\` silences this`
+      );
+      break;
+    }
+  }
+  return value;
 }
 
 /** A join_many queried with `->` or tested with `exists`. */

@@ -241,6 +241,12 @@ join is never activated. Inside the source that declares the join, the join's
 `on:` is translated only after the source's fields (`DynamicSpace.structDef`);
 a field that reads it gets it from `JoinSpaceField.fieldDefWithOn`.
 
+A query on a join declared in a source (anything under a `DefineSource`: a
+dimension, the source's `where:`, a view) logs the warning `join-query-cost`
+(`warnedInSource`): each query that reads it reads the whole joined source
+again, where a source joined with `join_one` reads it once. In a `run:` or
+`query:` it is not warned, nor is a query on an array anywhere.
+
 What an entry means, what a path is rooted at, and what the compiler does with
 the four fields are the contract in
 [../model/CONTEXT.md](../model/CONTEXT.md#reference-summaries-and-field-usage).
@@ -283,6 +289,15 @@ Independent of the per-site rejections, the four needs-bearing zones (`importZon
 The `restrictedMode` flag flows: `ParseOptions.restrictedMode` → `MalloyTranslator` constructor → `that.root.restrictedMode` (read by AST nodes via `MalloyElement.isRestricted()`) and `MalloyToAST`'s `restrictedMode` constructor param (passed in by `ASTStep`).
 
 API-level details: [`../api/CONTEXT.md`](../api/CONTEXT.md) and the JSDoc on `ModelMaterializer.loadRestrictedQuery`.
+
+## Silencing a warning
+
+`#! nowarn=<code>` on an element, or on one it is part of, silences that
+warning, the code written with `_` for `-` (`#! nowarn=join_query_cost`); a
+list (`#! nowarn=[a, b]`) names several. `MalloyElement.log` checks it for
+every warning (`silences`), walking up the element's parents to each
+`Noteable`'s own annotation, read on the compiler route `!`. It reaches up
+to a `source:` statement, not to the model: a `##!` line does not silence.
 
 ## Compiler flags and experimental dialects
 
