@@ -298,8 +298,6 @@ export class SQLServerDialect extends Dialect {
     return this.unsupported('nesting');
   }
 
-  // Not a nest: the group-set fan-out's last stage reads each measure back
-  // from its group set, and an ungrouped aggregate needs that with no nest.
   sqlAnyValueLastTurtle(
     name: string,
     groupSet: number,
