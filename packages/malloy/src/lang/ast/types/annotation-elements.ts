@@ -32,10 +32,6 @@ export class ModelAnnotation extends ObjectAnnotation implements DocStatement {
     return this.notes.filter(note => note.text.match(COMPILER_FLAG_PREFIX));
   }
 
-  getCompilerFlagLines(): string[] {
-    return this.getCompilerFlagNotes().map(note => note.text);
-  }
-
   execute(doc: Document): void {
     if (this.isRestricted()) {
       for (const note of this.getCompilerFlagNotes()) {

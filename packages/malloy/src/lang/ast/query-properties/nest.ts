@@ -51,7 +51,12 @@ export class NestFieldDeclaration
       const dialect = fs.dialectObj();
       const unsupported = dialect && unsupportedStage(checkedPipeline, dialect);
       if (unsupported) {
-        this.logError(unsupported, {dialect: dialect.name});
+        const {segment, reason} = unsupported;
+        if (reason === 'nested-first-stage-unsupported') {
+          this.logError(reason, {dialect: dialect.name, stage: segment.type});
+        } else {
+          this.logError(reason, {dialect: dialect.name});
+        }
       }
       const pipelineWithDrillPaths = attachDrillPaths(
         checkedPipeline,

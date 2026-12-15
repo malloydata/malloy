@@ -33,6 +33,12 @@ Values prefixed with `@` are typed:
 were unset. Annotation text can come from someone the application does not
 trust, so turning text into a `Tag` never reads the process environment.
 
+### References
+A MOTLY reference (`$name`) is an error in a `Tag` and copies nothing:
+`x = $y`, `x := $y`, an include `$y` and an array element `$y` each report
+`ref-not-allowed`. The statement holding it does nothing, except that an array
+element is left empty so the array keeps its length.
+
 ### String Values
 ```malloy
 # color=blue

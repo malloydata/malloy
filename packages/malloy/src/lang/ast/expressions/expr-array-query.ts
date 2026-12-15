@@ -287,7 +287,7 @@ export class ExprArrayQuery extends ExpressionDef {
     // The rows are a nest of the keyed query, so the dialect has to be able
     // to nest this pipeline.
     const dialect = fs.dialectObj();
-    const unsupported = dialect && unsupportedStage(pipeline, dialect);
+    const unsupported = dialect && unsupportedStage(pipeline, dialect)?.reason;
     if (dialect && unsupported) {
       return this.loggedErrorExpr(
         'join-query-not-supported',

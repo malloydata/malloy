@@ -132,7 +132,8 @@ export class SnowflakeDialect extends Dialect {
   dontUnionIndex = false;
   supportsQualify = false;
   supportsPipelinesInViews = false;
-  // Snowflake computes a CTE that is read twice once (one WithClause).
+  // Snowflake computes a CTE once, even when the query reads it twice (one
+  // WithClause).
   supportsTailQueries = true;
   supportsComplexFilteredSources = false;
   // A query on an array computes one value, with higher-order functions.

@@ -8,6 +8,8 @@ export interface TagError {
   line: number;
   offset: number;
   code: string;
+  /** Which parse call on the TagParser the error is in, counting from 0. */
+  parseIndex: number;
 }
 
 /**
@@ -462,34 +464,6 @@ export class Tag {
       result.location = this.location;
     }
     return result;
-  }
-
-  /**
-   * Validate all references in this tag tree.
-   * Returns an array of error messages for unresolved references.
-   */
-  validateReferences(): string[] {
-    const errors: string[] = [];
-    this.collectReferenceErrors(errors, []);
-    return errors;
-  }
-
-  /**
-   * Recursively collect reference errors.
-   */
-  collectReferenceErrors(errors: string[], path: string[]): void {
-    if (this.properties) {
-      for (const [key, prop] of Object.entries(this.properties)) {
-        if (!prop.deleted) {
-          prop.collectReferenceErrors(errors, [...path, key]);
-        }
-      }
-    }
-    if (Array.isArray(this.eq)) {
-      this.eq.forEach((el, i) => {
-        el.collectReferenceErrors(errors, [...path, `[${i}]`]);
-      });
-    }
   }
 
   private static escapeProp(str: string) {

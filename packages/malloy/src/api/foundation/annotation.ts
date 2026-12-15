@@ -138,14 +138,8 @@ function parseTaglines(lines: ReadonlyArray<Note>): MalloyTagParse {
       ...noteParse.log.map((e: TagError) => mapMalloyError(e, line))
     );
   }
-  const tag = session.finish();
-  for (const refError of tag.validateReferences()) {
-    allErrs.push({
-      code: 'tag-reference-error',
-      severity: 'warn',
-      message: refError,
-    });
-  }
+  const {tag, log} = session.finishWithLog();
+  allErrs.push(...log.map(e => mapMalloyError(e, lines[e.parseIndex])));
   return {tag, log: allErrs};
 }
 

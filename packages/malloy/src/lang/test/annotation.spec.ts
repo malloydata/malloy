@@ -1589,6 +1589,53 @@ describe('tab-separated annotations round-trip to MOTLY', () => {
   });
 });
 
+describe('MOTLY references in annotations', () => {
+  test('a reference is an error placed at its statement', () => {
+    const note = (text: string, line: number): Note => ({
+      text,
+      at: {
+        url: 'test://x',
+        range: {
+          start: {line, character: 2},
+          end: {line, character: 2 + text.length},
+        },
+      },
+    });
+    const annote: AnnotationsDef = {
+      notes: [note('# a=1\n', 1), note('# b=$a\n', 3)],
+    };
+    const {tag, log} = annotationToTag(annote);
+    expect(tag.has('b')).toBe(false);
+    expect(log).toEqual([
+      expect.objectContaining({
+        severity: 'error',
+        message: expect.stringContaining('not allowed'),
+        at: expect.objectContaining({
+          range: expect.objectContaining({start: {line: 3, character: 4}}),
+        }),
+      }),
+    ]);
+  });
+
+  test('a reference in a compiler flag is an error at its line', () => {
+    const m = new TestTranslator(
+      '##! experimental.givens\n##! x := $y\nsource: s is a'
+    );
+    m.translate();
+    expect(m.problemResponse().problems).toEqual([
+      expect.objectContaining({
+        code: 'tag-parse-error',
+        severity: 'error',
+        at: expect.objectContaining({
+          range: expect.objectContaining({
+            start: expect.objectContaining({line: 1}),
+          }),
+        }),
+      }),
+    ]);
+  });
+});
+
 describe('mapMalloyError body-line column', () => {
   // Construct a multi-line annotation by hand and assert tag-parse error columns
   // map back to source correctly. The opener is at line 5 column 4; the body

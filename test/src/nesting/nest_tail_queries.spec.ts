@@ -3,12 +3,15 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {testDatabase} from '../test_database';
+import {coreDatabase} from '../test_database';
+
+// It runs each query in place and as a tail query on DuckDB itself.
+const db = coreDatabase();
 import '@malloydata/malloy/test/matchers';
 import {wrapTestModel, runQuery} from '@malloydata/malloy/test';
 import '../util/db-jest-matchers';
 
-afterAll(() => testDatabase.shutdown());
+afterAll(() => db.shutdown());
 
 /*
  * A nest of more than one stage runs its later stages as a query of its first
@@ -36,7 +39,7 @@ const model = `
     }
   }
 `;
-const testModel = wrapTestModel(testDatabase, model);
+const testModel = wrapTestModel(db, model);
 
 function rows(data: unknown): string {
   return JSON.stringify(data, (_k, v) =>
@@ -46,7 +49,7 @@ function rows(data: unknown): string {
 
 // Runs `fn` with DuckDB set to run multi-stage nests as tail queries.
 async function asTailQueries<T>(fn: () => Promise<T>): Promise<T> {
-  const dialect = testDatabase.dialect;
+  const dialect = db.dialect;
   const saved = [dialect.supportsPipelinesInViews, dialect.supportsTailQueries];
   dialect.supportsPipelinesInViews = false;
   dialect.supportsTailQueries = true;
@@ -675,7 +678,7 @@ describe('a tail query gives what in place gives', () => {
       }
     `));
 
-    // DuckDB, like Databricks, resolves names without case.
+    // DuckDB, like MySQL, resolves names without case.
     test('a first stage field with the name of a key in other letters', () =>
       bothWays(`
       run: flights -> {
