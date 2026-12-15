@@ -9,9 +9,11 @@
 //     create extension if not exists tsm_system_rows
 //
 
+import {AsyncLocalStorage} from 'async_hooks';
 import type {
   Connection,
   ConnectionConfig,
+  FetchSchemaOptions,
   MalloyQueryData,
   PersistSQLResults,
   PooledConnection,
@@ -178,6 +180,25 @@ function decodeDottedSegments(input: string): string[] | undefined {
   return result.segments.map(s => (s.quoted ? s.value : s.value.toLowerCase()));
 }
 
+/** One `information_schema.columns` row of a table's schema read. */
+type ColumnRow = Record<string, unknown>;
+
+/**
+ * A request's tables in one schema, read together by one catalog query the
+ * first time `fetchTableSchema` needs any of them.
+ */
+interface SchemaBatch {
+  tables: string[];
+  read?: Promise<Map<string, ColumnRow[]>>;
+}
+
+// The column read for one table and for a schema's tables together. The
+// LEFT JOIN supplies an array column's element type.
+const COLUMNS_SELECT = `
+      FROM information_schema.columns c LEFT JOIN information_schema.element_types e
+        ON ((c.table_catalog, c.table_schema, c.table_name, 'TABLE', c.dtd_identifier)
+          = (e.object_catalog, e.object_schema, e.object_name, e.object_type, e.collection_type_identifier))`;
+
 export interface PostgresConnectionOptions
   extends ConnectionConfig, Omit<PostgresConnectionConfiguration, 'ssl'> {
   // Serializable subset only. Full pg TLS options (functions/Buffers) are not
@@ -196,6 +217,12 @@ export class PostgresConnection
   private configReader: PostgresConnectionConfigurationReader = {};
 
   private readonly dialect = new PostgresDialect();
+
+  // The schema batches of the fetchSchemaForTables call in progress, so that
+  // concurrent calls on one connection never share or clobber each other's.
+  private readonly schemaBatches = new AsyncLocalStorage<
+    Map<string, SchemaBatch>
+  >();
 
   constructor(
     options: PostgresConnectionOptions,
@@ -469,14 +496,18 @@ export class PostgresConnection
     structDef: StructDef,
     values?: unknown[]
   ): Promise<void> {
-    const {rows, totalRows} = await this.runPostgresQuery(
+    const {rows} = await this.runPostgresQuery(
       infoQuery,
       SCHEMA_PAGE_SIZE,
       0,
       false,
       values
     );
-    if (!totalRows) {
+    this.addColumnFields(rows, structDef);
+  }
+
+  private addColumnFields(rows: ColumnRow[], structDef: StructDef): void {
+    if (rows.length === 0) {
       throw new Error('Unable to read schema.');
     }
     for (const row of rows) {
@@ -515,21 +546,90 @@ export class PostgresConnection
       return 'Default schema not yet supported in Postgres';
     }
     const [schema, table] = segments.slice(-2);
-    const infoQuery = `
-      SELECT column_name, c.data_type, e.data_type as element_type
-      FROM information_schema.columns c LEFT JOIN information_schema.element_types e
-        ON ((c.table_catalog, c.table_schema, c.table_name, 'TABLE', c.dtd_identifier)
-          = (e.object_catalog, e.object_schema, e.object_name, e.object_type, e.collection_type_identifier))
+    const batch = this.schemaBatches.getStore()?.get(schema);
+
+    try {
+      if (batch?.tables.includes(table)) {
+        const columns = await this.readSchemaBatch(schema, batch);
+        this.addColumnFields(columns.get(table) ?? [], structDef);
+      } else {
+        const infoQuery = `
+      SELECT column_name, c.data_type, e.data_type as element_type${COLUMNS_SELECT}
         WHERE table_name = $1
           AND table_schema = $2
     `;
-
-    try {
-      await this.schemaFromQuery(infoQuery, structDef, [table, schema]);
+        await this.schemaFromQuery(infoQuery, structDef, [table, schema]);
+      }
     } catch (error) {
       return `Error fetching schema for ${tablePath}: ${error.message}`;
     }
     return structDef;
+  }
+
+  /**
+   * Reads a request's tables one catalog query per schema rather than one per
+   * table. Tables are grouped by schema, and the first table of a schema that
+   * the schema cache misses reads every requested table of that schema
+   * together; `fetchTableSchema` answers the rest from that read. A schema
+   * with one table in the request is read as before, and the cache, path
+   * validation and error strings are the base class's.
+   */
+  public override async fetchSchemaForTables(
+    missing: Record<string, string>,
+    options: FetchSchemaOptions
+  ): Promise<{
+    schemas: Record<string, TableSourceDef>;
+    errors: Record<string, string>;
+  }> {
+    const tablesBySchema = new Map<string, Set<string>>();
+    for (const tablePath of Object.values(missing)) {
+      const segments = decodeDottedSegments(tablePath);
+      if (segments === undefined || segments.length < 2) continue;
+      const [schema, table] = segments.slice(-2);
+      const tables = tablesBySchema.get(schema) ?? new Set<string>();
+      tables.add(table);
+      tablesBySchema.set(schema, tables);
+    }
+    const batches = new Map<string, SchemaBatch>();
+    for (const [schema, tables] of tablesBySchema) {
+      if (tables.size > 1) batches.set(schema, {tables: [...tables]});
+    }
+    if (batches.size === 0) {
+      return super.fetchSchemaForTables(missing, options);
+    }
+    return this.schemaBatches.run(batches, () =>
+      super.fetchSchemaForTables(missing, options)
+    );
+  }
+
+  /** The columns of a batch's tables, by table, read once for the batch. */
+  private readSchemaBatch(
+    schema: string,
+    batch: SchemaBatch
+  ): Promise<Map<string, ColumnRow[]>> {
+    batch.read ??= (async () => {
+      const {rows} = await this.runPostgresQuery(
+        `
+      SELECT c.table_name, column_name, c.data_type, e.data_type as element_type${COLUMNS_SELECT}
+        WHERE c.table_schema = $1
+          AND c.table_name = ANY($2::text[])
+        ORDER BY c.table_name, c.ordinal_position
+    `,
+        SCHEMA_PAGE_SIZE,
+        0,
+        false,
+        [schema, batch.tables]
+      );
+      const columns = new Map<string, ColumnRow[]>();
+      for (const row of rows) {
+        const table = row['table_name'] as string;
+        const tableColumns = columns.get(table) ?? [];
+        tableColumns.push(row);
+        columns.set(table, tableColumns);
+      }
+      return columns;
+    })();
+    return batch.read;
   }
 
   public async test(): Promise<void> {
