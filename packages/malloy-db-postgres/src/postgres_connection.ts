@@ -190,6 +190,10 @@ type ColumnRow = Record<string, unknown>;
 interface SchemaBatch {
   tables: string[];
   read?: Promise<Map<string, ColumnRow[]>>;
+  // When the catalog query was sent: the time its columns were observed.
+  readAt?: number;
+  // The table schemas answered from the read, by table path.
+  served: Map<string, StructDef>;
 }
 
 // The column read for one table and for a schema's tables together. The
@@ -552,6 +556,7 @@ export class PostgresConnection
       if (batch?.tables.includes(table)) {
         const columns = await this.readSchemaBatch(schema, batch);
         this.addColumnFields(columns.get(table) ?? [], structDef);
+        batch.served.set(tablePath, structDef);
       } else {
         const infoQuery = `
       SELECT column_name, c.data_type, e.data_type as element_type${COLUMNS_SELECT}
@@ -592,14 +597,33 @@ export class PostgresConnection
     }
     const batches = new Map<string, SchemaBatch>();
     for (const [schema, tables] of tablesBySchema) {
-      if (tables.size > 1) batches.set(schema, {tables: [...tables]});
+      if (tables.size > 1) {
+        batches.set(schema, {tables: [...tables], served: new Map()});
+      }
     }
     if (batches.size === 0) {
       return super.fetchSchemaForTables(missing, options);
     }
-    return this.schemaBatches.run(batches, () =>
+    const result = await this.schemaBatches.run(batches, () =>
       super.fetchSchemaForTables(missing, options)
     );
+    // Without a refreshTimestamp the base class stamps a cache entry with the
+    // time it was filled. A table answered from a batch was observed when the
+    // batch was read, which can be well before that, after reads of other
+    // schemas in between; stamp its entry with the read's time, so that a
+    // refresh asked for after the read reads it again.
+    if (options.refreshTimestamp === undefined) {
+      for (const batch of batches.values()) {
+        if (batch.readAt === undefined) continue;
+        for (const [tablePath, structDef] of batch.served) {
+          const cached = this.schemaCache[tablePath];
+          if (cached?.schema === structDef && cached.timestamp > batch.readAt) {
+            cached.timestamp = batch.readAt;
+          }
+        }
+      }
+    }
+    return result;
   }
 
   /** The columns of a batch's tables, by table, read once for the batch. */
@@ -608,6 +632,7 @@ export class PostgresConnection
     batch: SchemaBatch
   ): Promise<Map<string, ColumnRow[]>> {
     batch.read ??= (async () => {
+      batch.readAt = Date.now();
       const {rows} = await this.runPostgresQuery(
         `
       SELECT c.table_name, column_name, c.data_type, e.data_type as element_type${COLUMNS_SELECT}

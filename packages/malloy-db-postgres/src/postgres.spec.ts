@@ -294,6 +294,52 @@ describe('postgres batched table schema reads', () => {
     expect(Object.keys(result.schemas).sort()).toEqual(['a', 'b', 'c']);
     await batched.close();
   });
+
+  it('caches a batched table as of its read, so a later refresh reads it again', async () => {
+    const batched = new PooledPostgresConnection('postgres');
+    const realNow = Date.now.bind(Date);
+    let skew = 0;
+    const clock = jest
+      .spyOn(Date, 'now')
+      .mockImplementation(() => realNow() + skew);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const passThrough = (PooledPostgresConnection.prototype as any)
+      .runPostgresQuery;
+    const run = jest
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .spyOn(batched as any, 'runPostgresQuery')
+      .mockImplementation(async (...args: unknown[]) => {
+        // The lookup of the other schema's table, between the batch's two
+        // tables, takes a minute.
+        if ((args[4] as unknown[] | undefined)?.[0] === 'solo') skew += 60_000;
+        return passThrough.apply(batched, args);
+      });
+    const catalogCallsSince = (from: number) =>
+      run.mock.calls
+        .slice(from)
+        .filter(([sql]) => String(sql).includes('information_schema.columns'))
+        .length;
+    try {
+      const before = realNow();
+      await batched.fetchSchemaForTables(
+        {a: `${schema}.t1`, b: `${other}.solo`, c: `${schema}.t2`},
+        {}
+      );
+      expect(catalogCallsSince(0)).toBe(2);
+      // t2 was observed with t1, before the minute-long lookup: a refresh
+      // asked for half a minute after that read reads it again.
+      const from = run.mock.calls.length;
+      await batched.fetchSchemaForTables(
+        {c: `${schema}.t2`},
+        {refreshTimestamp: before + 30_000}
+      );
+      expect(catalogCallsSince(from)).toBe(1);
+    } finally {
+      clock.mockRestore();
+      run.mockRestore();
+      await batched.close();
+    }
+  });
 });
 
 /**
