@@ -231,6 +231,39 @@ describe('array queries', () => {
     `).toMatchResult(tm, {wrong: 0, same: true});
   });
 
+  test.when(anyValue)('exists tests an array inside the elements', async () => {
+    // 41 states have a county with a seaplane base
+    await expect(`
+      run: states -> {
+        aggregate: n is count() {
+          where: exists by_county -> {
+            where: by_fac_type.fac_type = 'SEAPLANE BASE'
+          }
+        }
+      }
+    `).toMatchResult(tm, {n: 41});
+  });
+
+  test.when(anyValue)(
+    'exists with a having: which is null is false',
+    async () => {
+      // Most states have no county above 8000 ft, so high.max() is null
+      await expect(`
+      run: states -> {
+        aggregate:
+          high is count() {
+            where: exists by_county -> { having: high.max() > 9000 }
+          }
+          not_high is count() {
+            where: (exists by_county -> {
+              having: high.max() > 9000
+            }) = false
+          }
+      }
+    `).toMatchResult(tm, {high: 2, not_high: 57});
+    }
+  );
+
   test.when(supported)('in a group_by', async () => {
     await expect(`
       run: movies -> {

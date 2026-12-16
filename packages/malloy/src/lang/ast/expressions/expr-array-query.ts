@@ -499,8 +499,16 @@ export class ExprExists extends ExpressionDef {
       node: '>',
       kids: {left: counted, right: {node: 'numberLiteral', literal: '0'}},
     };
+    // A having: which is null (a max() of nothing) leaves the test false,
+    // as a group a HAVING drops is.
     const tested = having.reduce<Expr>(
-      (left, h) => ({node: 'and', kids: {left, right: h.e}}),
+      (left, h) => ({
+        node: 'and',
+        kids: {
+          left,
+          right: {node: 'coalesce', kids: {left: h.e, right: {node: 'false'}}},
+        },
+      }),
       some
     );
     const field: FieldDef =
@@ -524,7 +532,9 @@ export class ExprExists extends ExpressionDef {
       filterList: having.length === 0 ? [] : where,
       outputStruct: {...elements, fields: [field]},
       isRepeated: false,
+      // The stage's own count(), which reads each element once.
       refSummary: mergeRefSummaries(
+        mkRefSummary({fieldUsage: [{path: [], uniqueKeyRequirement: true}]}),
         ...[...where, ...having].map(c => c.refSummary)
       ),
     };
