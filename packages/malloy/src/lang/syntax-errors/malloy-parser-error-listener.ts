@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+import {Lexer} from 'antlr4ts';
 import type {ANTLRErrorListener, Token} from 'antlr4ts';
+import {MalloyLexer} from '../lib/Malloy/MalloyLexer';
 import {MalloyParser} from '../lib/Malloy/MalloyParser';
 import type {ErrorCase} from './custom-error-messages';
 import {checkCustomErrorMessage} from './custom-error-messages';
@@ -323,6 +325,47 @@ export class MalloyParserErrorListener implements ANTLRErrorListener<Token> {
       {
         at: {url: this.sourceURL, range},
       }
+    );
+  }
+}
+
+/**
+ * Reports lexer errors to the problem log instead of the console.
+ *
+ * antlr4ts' default lexer listener prints its message with console.error,
+ * and that message quotes all the text it could not read. In Malloy only a
+ * `"""` block with no closing `"""` makes the lexer fail, and then the text
+ * quoted runs from the opening `"""` to the end of the source. The message
+ * logged here says what is wrong and where, and quotes none of the text.
+ */
+export class MalloyLexerErrorListener implements ANTLRErrorListener<number> {
+  constructor(
+    readonly messages: MessageLogger,
+    readonly sourceURL: string
+  ) {}
+
+  syntaxError(
+    recognizer: unknown,
+    _offendingSymbol: number | undefined,
+    line: number,
+    charPositionInLine: number,
+    _message: string,
+    _e: unknown
+  ): void {
+    const errAt = {line: line - 1, character: charPositionInLine};
+    const message =
+      recognizer instanceof Lexer && recognizer._mode === MalloyLexer.SQL_MODE
+        ? 'Missing closing \'"""\''
+        : 'Unrecognized text';
+    this.messages.log(
+      makeLogMessage(
+        'syntax-error',
+        {message},
+        {
+          severity: 'error',
+          at: {url: this.sourceURL, range: {start: errAt, end: errAt}},
+        }
+      )
     );
   }
 }

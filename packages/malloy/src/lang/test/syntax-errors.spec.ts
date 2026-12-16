@@ -451,4 +451,24 @@ describe('custom error messages', () => {
       );
     });
   });
+
+  describe('unterminated """ block', () => {
+    test('says the closing """ is missing', () => {
+      expect('source: s is _db_.sql("""SELECT 1 -- some text').toLogAtLeast(
+        errorMessage('Missing closing \'"""\'')
+      );
+    });
+
+    test('does not print the source', () => {
+      const consoleError = jest.spyOn(console, 'error').mockImplementation();
+      try {
+        expect(
+          'source: s is _db_.sql("""SELECT secret FROM t -- some text'
+        ).toLogAtLeast(errorMessage('Missing closing \'"""\''));
+        expect(consoleError).not.toHaveBeenCalled();
+      } finally {
+        consoleError.mockRestore();
+      }
+    });
+  });
 });
