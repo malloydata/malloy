@@ -582,7 +582,9 @@ describe('queries on a join_many', () => {
           }
         `
       ).toLog(
-        errorMessage(/The presto dialect cannot test this array with exists: /)
+        errorMessage(
+          'The presto dialect cannot test an array with a `having:` after `exists`; test the value with a query on the array, such as `astruct -> { aggregate: n is count() } > 2`'
+        )
       );
     });
 

@@ -539,7 +539,9 @@ export class ExprExists extends ExpressionDef {
     if (notOneAggregate !== undefined) {
       return this.loggedErrorExpr(
         'array-query-not-in-place',
-        `The ${dialect?.name} dialect cannot test this array with exists: ${notOneAggregate}`
+        having.length > 0
+          ? `The ${dialect?.name} dialect cannot test an array with a \`having:\` after \`exists\`; test the value with a query on the array, such as \`${name} -> { aggregate: n is count() } > 2\``
+          : `The ${dialect?.name} dialect cannot test this array with exists: ${notOneAggregate}`
       );
     }
     const query: ArrayQueryExpr = {
