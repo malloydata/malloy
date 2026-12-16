@@ -11,7 +11,7 @@
 [![npm downloads](https://img.shields.io/npm/dm/@malloydata/malloy)](https://www.npmjs.com/package/@malloydata/malloy)
 [![GitHub Stars](https://img.shields.io/github/stars/malloydata/malloy?style=social)](https://github.com/malloydata/malloy/stargazers)
 
-[Try in Browser](https://github.dev/malloydata/try-malloy/airports.malloy) · [Quickstart](https://docs.malloydata.dev/documentation/user_guides/basic.html) · [Docs](https://docs.malloydata.dev/documentation/) · [Slack](https://malloydata.github.io/slack) · [YouTube](https://www.youtube.com/channel/UCfN2td1dzf-fKmVtaDjacsg)
+[Try in Browser](https://github.dev/malloydata/try-malloy/airports.malloy) · [Quickstart](https://docs.malloydata.dev/documentation/user_guides/basic.html) · [Docs](https://docs.malloydata.dev/documentation/) · [Slack](https://docs.malloydata.dev/slack) · [YouTube](https://www.youtube.com/channel/UCfN2td1dzf-fKmVtaDjacsg)
 
 <img src=".github/images/malloy-logo.png" alt="Malloy" width="160"/>
 
@@ -185,9 +185,23 @@ These are two simple examples. The [10-minute quickstart](https://docs.malloydat
 
 ## Community
 
-- **[Slack](https://malloydata.github.io/slack)**: ask questions, share models, meet other users
+- **[Slack](https://docs.malloydata.dev/slack)**: ask questions, share models, meet other users
 - **[GitHub Issues](https://github.com/malloydata/malloy/issues)**: bug reports and feature requests
 - **[YouTube](https://www.youtube.com/channel/UCfN2td1dzf-fKmVtaDjacsg)**: demos and tutorials
+
+---
+
+## Building something Malloy-like?
+
+We love seeing people build on the ideas behind Malloy, including whole new implementations of the language. If you're building one, we have one request, from one set of Malloy champions to another: please don't call it Malloy.
+
+The name is a promise. When a person or an AI agent learns it is talking to Malloy, it should be able to just write Malloy — not work out *which* Malloy, and keep a private table of what each one supports. The web spent years doing exactly that, because "JavaScript" meant something different in every browser, and we want to spare Malloy users that.
+
+Mature languages keep that promise with a written spec and a conformance suite that any implementation can measure itself against, sometimes with levels of compliance. Malloy will get there, but it isn't there yet: the language is still evolving, and some key features are still experimental. Until then, Malloy is what's in this repository, and there is no meaningful way for another implementation to say it is Malloy, or a subset of Malloy.
+
+So give your project a name of its own, and describe it as a Malloy-like language: "*CoolName*, a new engine for a Malloy-like language," for example.
+
+We're all trying to help Malloy succeed, and right now part of that is being protective of the word "Malloy." If you're building something, come tell us about it on [Slack](https://docs.malloydata.dev/slack) — we'd love to hear what you're learning.
 
 ---
 
