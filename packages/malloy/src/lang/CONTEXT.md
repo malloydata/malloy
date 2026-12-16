@@ -246,6 +246,13 @@ of the source which declares the join.
 - The query's first stage also reads the joined side of the keys, so the
   joins a key's definition reads are joined in the query on the join.
 
+`exists array -> { where: ...; having: ... }` on an array is a query on the
+elements of one value (`arrayQuery`): `count() { where: ... } > 0`, one
+aggregate any dialect that queries an array computes; with a `having:`, the
+stage keeps the elements that pass the `where:` and the value is
+`count() > 0 and <having>`, refused where an array's value takes one
+aggregate.
+
 A query on a join declared in a source (a dimension, the source's `where:`, a
 view) logs the warning `join-query-cost`: each query that reads it reads the
 whole joined source again, where a source of per-row facts joined with
