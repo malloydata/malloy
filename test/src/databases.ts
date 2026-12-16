@@ -88,12 +88,12 @@ export const databases: Record<string, DatabaseEntry> = {
     canStream: false,
     connectionTests: 'packages/malloy-db-databricks/**',
   },
-  // Experimental. CI runs only the shared files it passes; none yet.
+  // Experimental. CI runs only the shared files it passes.
   sqlserver: {
     dialect: 'sqlserver',
     canStream: true,
     connectionTests: 'packages/malloy-db-sqlserver/**',
-    dbAllPassing: [],
+    dbAllPassing: ['filters/having.db-all.spec.ts'],
   },
   // The shared suite through DuckDB, against the test data loaded into SQL
   // Server.
