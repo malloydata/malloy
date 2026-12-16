@@ -1202,6 +1202,18 @@ export interface JoinBase {
   accessModifier?: NonDefaultAccessModifierLabel | undefined;
 }
 
+/** A joined source as a source of its own, without what makes it a join. */
+export function sourceOfJoin(join: SourceDef & Partial<JoinBase>): SourceDef {
+  const {
+    join: _join,
+    matrixOperation: _matrixOperation,
+    onExpression: _onExpression,
+    accessModifier: _accessModifier,
+    ...source
+  } = join;
+  return source;
+}
+
 export type Joinable =
   | CompositeSourceDef
   | TableSourceDef

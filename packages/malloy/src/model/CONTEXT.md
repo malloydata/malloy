@@ -518,44 +518,31 @@ as a tail query on DuckDB, with its flags flipped, and compares the results.
 
 **Queries on a join.** `join -> { ... }` and `exists join -> { ... }` on a
 `join_many` are a `joinQuery` node, whose value is a value of the row. A stage
-that compiles one gets a column of a keyed query: a query on the joined source
-grouped by the join's keys, from its `on:` (`joinQuerySQL`, `JoinQueryJoin`).
-One-value queries on the same join of the same row, in one timezone, are
-columns of one keyed query; `exists` and queries that give rows have their own.
+that reads one joins a keyed query: a query on the joined source grouped by
+the join's keys, joined back to the row on them. One-value queries on the
+same join of the same row, in one timezone, share one keyed query; `exists`
+and queries that give rows have their own.
 
-Rules that hold across files:
+Invariants:
 
-- The join itself is never activated: the node's field usage is the row's side
-  of the keys (`kids.rowKeys`), so the row is not fanned out to the join.
-- The translator refuses, for now, a query on a join reached through a path
-  (`user.orders -> { ... }`). A dimension holding a query on a join can be read
-  through a join (`user.is_repeat`); for a row that join leaves unmatched, its
-  keys are null, so it is the query's value over no rows, not null. Read
-  that way, each row key has to be a column (`joinQuerySQL`): an expression,
-  such as a coalesce, can have a value for a missing row.
-- A row key never reads the join, also through the dimensions it names
-  (`structsRead`), which would fan the row out; `joinQuerySQL` refuses one.
-- The translator adds the joined side of the keys to the first stage's reads
-  (`readingJoinedKeys` in `expr-array-query.ts`), so expanding it activates
-  the joins a key's definition reads.
-- Keyed queries are joined only when the stage's FROM is written (`fromSQL`),
-  after every expression of the stage is compiled; a stage that compiles no
-  `joinQuery` node gets the FROM it would have without them. `generateSQLJoins`
-  generates the FROM as clauses, each with the structs it brings into scope
-  (`FromClause`). A keyed join goes right after the clause that brings in the
-  last struct its row keys read, through the dimensions they name
-  (`structsRead`). A clause that reads a keyed join placed at or after it is
-  refused: a joined source's `where:` that reads a query on a join keyed
-  through that source, an unnest of a query's rows whose key reads a join of
-  the same source, since a source's arrays are joined before its other joins,
-  or a join whose `on:` reads a query keyed through that join.
-- The keyed query's segments are built in `query_query.ts` (`keyedStage`, and
-  `tailQuerySegment` for rows), as a tail query's are: a field the translator
-  adds to a `QuerySegment` has to be carried there too. Its timezone is the
-  query's own `timezone:`, else that of the result which reads it. The keys
-  decide which rows belong to the row, which the `on:` does in the reader's
-  timezone, so a query with a timezone of its own needs each joined key to be
-  a column.
+- The join is never activated: the row reads only its side of the keys, so
+  it is not fanned out to the join.
+- A row key never reads the join, also through the dimensions it names.
+- A keyed join goes right after the FROM clause that brings in the last
+  struct its keys read, through the dimensions they name. Keyed joins are
+  placed once every expression of the stage is compiled, so a stage with no
+  query on a join gets the FROM it had without them; a clause that reads a
+  keyed join placed at or after it is refused.
+- A query with its own `timezone:` needs its joined keys to be columns: the
+  `on:` decides which rows belong to the row in the reader's timezone.
+
+Read through a join (`user.is_repeat`), a row that join leaves unmatched has
+null keys, which match nothing, so the value is the query's value over no
+rows, not null. Each row key must then be a column, since an expression, such
+as a coalesce, can have a value for a missing row.
+
+The keyed query's segments are built as a tail query's are: a field the
+translator adds to a `QuerySegment` has to be carried into them too.
 
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is

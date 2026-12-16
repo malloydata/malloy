@@ -56,6 +56,7 @@ import {
   activeName,
   fieldIsIntrinsic,
   isJoinedSource,
+  sourceOfJoin,
   isBasicArray,
   arrayQueryReturnsValue,
   isIndexSegment,
@@ -74,6 +75,7 @@ import {
   exprWalk,
   filterKind,
   havingReadsUngrouped,
+  pathToKey,
 } from './utils';
 import type {FilterKind} from './utils';
 import type {JoinInstance} from './join_instance';
@@ -392,11 +394,25 @@ interface FromClause {
 
 /**
  * What a query on a join computes, as a string: two written in different
- * places, the same otherwise, have the same definition.
+ * places, the same otherwise, have the same definition. A value which is a
+ * source location (`DocumentLocation`) is left out, whatever its key; every
+ * other value counts.
  */
 function definitionOf(ir: unknown): string {
-  return JSON.stringify(ir, (key, value) =>
-    key === 'at' || key === 'location' ? undefined : value
+  return JSON.stringify(ir, (_key, value) =>
+    isDocumentLocation(value) ? undefined : value
+  );
+}
+
+function isDocumentLocation(value: unknown): value is DocumentLocation {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Object.keys(value).length === 2 &&
+    'url' in value &&
+    typeof value.url === 'string' &&
+    'range' in value &&
+    typeof value.range === 'object'
   );
 }
 
@@ -434,26 +450,26 @@ function keyedStage(
     isRepeated: true,
     ...readingKeys(segment, keys),
   };
-  return {...keyed, ...readingJoinedKeys(keyed, joinedKeys)};
+  return {...keyed, ...withJoinedKeyReads(keyed, joinedKeys)};
 }
 
 /**
- * `segment`'s expanded usage, with the reads of `joinedKeys`, fields of its
- * source, and the joins they read through.
+ * `segment`'s expanded usage and active joins, with the reads of
+ * `joinedKeys`, fields of its source, and the joins they read through.
  */
-function readingJoinedKeys(
+function withJoinedKeyReads(
   segment: QuerySegment,
   joinedKeys: string[][]
 ): Pick<QuerySegment, 'expandedFieldUsage' | 'activeJoins'> {
   const joins = new Map<string, ActiveJoin>();
   for (const j of segment.activeJoins ?? []) {
-    joins.set(JSON.stringify(j.path), j);
+    joins.set(pathToKey('join', j.path), j);
   }
   for (const path of joinedKeys) {
     for (let i = 1; i < path.length; i++) {
       const through = path.slice(0, i);
-      if (!joins.has(JSON.stringify(through))) {
-        joins.set(JSON.stringify(through), {path: through});
+      if (!joins.has(pathToKey('join', through))) {
+        joins.set(pathToKey('join', through), {path: through});
       }
     }
   }
@@ -1345,6 +1361,13 @@ export class QueryQuery extends QueryField {
    * subquery: the arrays placed outside it (`arrayPlacement`) are collected
    * there instead of being written, and the outermost subquery writes them
    * after itself.
+   *
+   * With `clauses`, the SQL is not returned: this join, and then each of its
+   * children, is pushed onto `clauses` as a clause of its own with the
+   * structs it brings into scope, and the return value is ''. A filtered
+   * join's subquery is one clause, with everything inside it. While a clause
+   * is written, `writingFromClause` is its index, so a query on a join read
+   * in it, in an `on:`, records which clause reads it.
    */
   generateSQLJoinBlock(
     stageWriter: StageWriter,
@@ -3497,11 +3520,10 @@ export class QueryQuery extends QueryField {
    */
   private joinQuerySQL(q: JoinQueryRead): string {
     const {expr} = q;
+    const name = expr.path.join('.');
     if (this.joinQueriesWritten) {
-      throw new MalloyCompileError(
-        `Internal Error: the query on '${expr.path.join('.')}' was compiled after its stage's FROM was written`,
-        'join-query-not-supported',
-        this.fieldDef.location
+      throw new Error(
+        `Internal Error: the query on '${name}' was compiled after its stage's FROM was written`
       );
     }
     // Read through a join, the row may be missing. Its keys are then NULL,
@@ -3511,11 +3533,12 @@ export class QueryQuery extends QueryField {
       const column = (k: Expr) =>
         k.node === 'field' &&
         !hasExpression(q.context.getFieldByName(k.path).fieldDef);
-      if (!expr.kids.rowKeys.every(column)) {
+      const i = expr.kids.rowKeys.findIndex(k => !column(k));
+      if (i >= 0) {
         const through = activeName(q.context.structDef);
         throw new MalloyCompileError(
-          `A query on '${expr.path.join('.')}' is read through the join '${through}', so each key in its on: must be a column of '${through}', not an expression`,
-          'join-query-not-supported',
+          `A query on '${name}' is read through the join '${through}', so '${name}.${expr.joinedKeys[i].join('.')}' in its on: must be compared with a column of '${through}', not an expression`,
+          'join-query-key',
           this.fieldDef.location
         );
       }
@@ -3525,10 +3548,17 @@ export class QueryQuery extends QueryField {
     // out to it.
     const underJoin = (s: QueryStruct | undefined): boolean =>
       s !== undefined && (s === q.join || underJoin(s.parent));
-    if ([...this.structsRead(q.context, expr.kids.rowKeys)].some(underJoin)) {
+    const readsJoin = expr.kids.rowKeys
+      .flatMap(k => [...exprWalk(k)])
+      .find(
+        n =>
+          n.node === 'field' &&
+          [...this.structsRead(q.context, [n])].some(underJoin)
+      );
+    if (readsJoin?.node === 'field') {
       throw new MalloyCompileError(
-        `A query on '${expr.path.join('.')}' cannot be keyed on a field which reads '${expr.path.join('.')}'; the other side of each equality in its on: must read only this source`,
-        'join-query-not-supported',
+        `A query on '${name}' cannot be keyed on '${readsJoin.path.join('.')}', which reads '${name}'; the other side of each equality in its on: must read only this source`,
+        'join-query-key',
         this.fieldDef.location
       );
     }
@@ -3542,16 +3572,17 @@ export class QueryQuery extends QueryField {
     // The keys say which rows of the join belong to the row, which the
     // join's on: decides in the row's timezone. A query in a timezone of its
     // own computes its keys in that one, so they have to be columns.
-    if (
+    const expressionKey =
       stage.queryTimezone !== undefined &&
-      stage.queryTimezone !== q.resultSet.getQueryInfo().queryTimezone &&
-      expr.joinedKeys.some(k =>
-        hasExpression(q.join.getFieldByName(k).fieldDef)
-      )
-    ) {
+      stage.queryTimezone !== q.resultSet.getQueryInfo().queryTimezone
+        ? expr.joinedKeys.find(k =>
+            hasExpression(q.join.getFieldByName(k).fieldDef)
+          )
+        : undefined;
+    if (expressionKey !== undefined) {
       throw new MalloyCompileError(
-        `A query on '${expr.path.join('.')}' with its own timezone: needs each key in its on: to be a column of '${expr.path.join('.')}', not an expression`,
-        'join-query-not-supported',
+        `A query on '${name}' with its own timezone: needs each key in its on: to be a column of '${name}', and '${name}.${expressionKey.join('.')}' is an expression`,
+        'join-query-key',
         this.fieldDef.location
       );
     }
@@ -3737,7 +3768,7 @@ export class QueryQuery extends QueryField {
         readBy === place
           ? `A query on '${jq.name}' cannot be read in the join of '${by}', because its key reads '${by}'; read it outside that join`
           : `A query on '${jq.name}' cannot be read by '${by}', which is joined before '${through}', the join its key reads`,
-        'join-query-not-supported',
+        'join-query-placement',
         this.fieldDef.location
       );
     }
@@ -3763,13 +3794,7 @@ export class QueryQuery extends QueryField {
           `Internal Error: a query on '${jq.name}', which is not a joined source`
         );
       }
-      const {
-        join: _join,
-        matrixOperation: _matrixOperation,
-        onExpression: _onExpression,
-        accessModifier: _accessModifier,
-        ...source
-      } = joinDef;
+      const source = sourceOfJoin(joinDef);
       const keys = jq.joinedKeys.map((path, i): FieldDef => {
         const f = jq.join.getFieldByName(path).fieldDef;
         if (!isAtomic(f)) {
@@ -3819,7 +3844,7 @@ export class QueryQuery extends QueryField {
             sql: join(
               compile('~join_rows~', {
                 ...nested,
-                ...readingJoinedKeys(nested, jq.joinedKeys),
+                ...withJoinedKeyReads(nested, jq.joinedKeys),
               })
             ),
           };
@@ -3845,7 +3870,7 @@ export class QueryQuery extends QueryField {
           // aggregate, so no join is INNER.
           const activeJoins = new Map<string, ActiveJoin>();
           for (const j of jq.stages.flatMap(st => st.activeJoins ?? [])) {
-            activeJoins.set(JSON.stringify(j.path), {path: j.path});
+            activeJoins.set(pathToKey('join', j.path), {path: j.path});
           }
           const fields = [...jq.values.values()];
           const values: QuerySegment = {

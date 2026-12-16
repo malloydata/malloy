@@ -232,22 +232,25 @@ the expanded query, every stage and nest (`computeQueryGivenUsage`), as for
 any query.
 
 A query on a join (`join -> { ... }` on a `join_many`, and `exists join -> {
-where: ...; having: ... }`, both in `expressions/expr-array-query.ts`) holds a
-query too, run on the joined source. Its node (`joinQuery`) carries the join's
-keys, taken from its `on:` (`joinKeys`): the joined side as paths in the joined
-source, and the row's side as kids, in the terms of the source which
-declares the join (a join reached through a path is refused for now). The node's field usage is the reads of those kids alone, so the
-join is never activated. Inside the source that declares the join, the join's
-`on:` is translated only after the source's fields (`DynamicSpace.structDef`);
-a field that reads it gets it from `JoinSpaceField.fieldDefWithOn`. While
-the `on:` is translated (`Join.translatingOn`) there is none, so a query on
-the join written in its own `on:` is refused.
+where: ...; having: ... }`) holds a query too, run on the joined source. Its
+node (`joinQuery`) carries the join's keys, taken from its `on:`: the joined
+side as paths in the joined source, and the row's side as kids, in the terms
+of the source which declares the join.
 
-A query on a join declared in a source (anything under a `DefineSource`: a
-dimension, the source's `where:`, a view) logs the warning `join-query-cost`
-(`warnedInSource`): each query that reads it reads the whole joined source
-again, where a source joined with `join_one` reads it once. In a `run:` or
-`query:` it is not warned, nor is a query on an array anywhere.
+- The node's field usage is the reads of the row's side alone, so the join is
+  never activated.
+- A join reached through a path (`user.orders -> { ... }`) is refused.
+- Inside the source that declares the join, the join's `on:` is translated
+  after the source's fields; a query on the join written in its own `on:` is
+  refused.
+- The query's first stage also reads the joined side of the keys, so the
+  joins a key's definition reads are joined in the query on the join.
+
+A query on a join declared in a source (a dimension, the source's `where:`, a
+view) logs the warning `join-query-cost`: each query that reads it reads the
+whole joined source again, where a source of per-row facts joined with
+`join_one` reads it once. In a `run:` or `query:` it is not warned, nor is a
+query on an array anywhere.
 
 What an entry means, what a path is rooted at, and what the compiler does with
 the four fields are the contract in
@@ -296,10 +299,10 @@ API-level details: [`../api/CONTEXT.md`](../api/CONTEXT.md) and the JSDoc on `Mo
 
 `#! nowarn=<code>` on an element, or on one it is part of, silences that
 warning, the code written with `_` for `-` (`#! nowarn=join_query_cost`); a
-list (`#! nowarn=[a, b]`) names several. `MalloyElement.log` checks it for
-every warning (`silences`), walking up the element's parents to each
-`Noteable`'s own annotation, read on the compiler route `!`. It reaches up
-to a `source:` statement, not to the model: a `##!` line does not silence.
+list (`#! nowarn=[a, b]`) names several. It is checked for every warning as
+it is logged, on the element's own annotation and each enclosing one, read
+on the compiler route `!`, up to the `source:` statement: a `##!` line does
+not silence.
 
 ## Compiler flags and experimental dialects
 

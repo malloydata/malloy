@@ -20,6 +20,7 @@ import type {
 import {
   TD,
   isSourceDef,
+  sourceOfJoin,
   arrayQueryOnlyAggregates,
   arrayQueryReturnsValue,
   activeName,
@@ -45,6 +46,9 @@ import {StaticSourceSpace} from '../field-space/static-space';
 import {JoinSpaceField} from '../field-space/join-space-field';
 import {ExpressionJoin} from '../source-properties/join';
 import {Filter} from '../query-properties/filters';
+import {GroupBy} from '../query-properties/group-by';
+import {ProjectStatement} from '../query-properties/project-statement';
+import {QOpDescView} from '../view-elements/qop-desc-view';
 import type {QOpDesc} from '../query-properties/qop-desc';
 import {StructSpaceFieldBase} from '../field-space/struct-space-field-base';
 import type {ExprValue} from '../types/expr-value';
@@ -229,6 +233,21 @@ export class ExprArrayQuery extends ExpressionDef {
    */
   private joinQuery(fs: FieldSpace, join: QueriedJoin): ExprValue {
     const {name, source} = join;
+    // A query of one stage of `aggregate:` alone is one value per row, with
+    // no groups for a `having:` to filter.
+    if (this.view instanceof QOpDescView) {
+      const props = this.view.operation.list;
+      const having = props.find(p => p instanceof Filter && p.havingClause);
+      const grouped = props.some(
+        p => p instanceof GroupBy || p instanceof ProjectStatement
+      );
+      if (having !== undefined && !grouped) {
+        return having.loggedErrorExpr(
+          'join-query-shape',
+          `A query on '${name}' which gives one value has no groups for a \`having:\` to filter; to count only some rows, put a \`where:\` on the aggregate (\`count() { where: ... }\`), and to test the rows, use \`exists ${name} -> { having: ... }\``
+        );
+      }
+    }
     const {pipeline: written, outputStruct} = this.view.pipelineComp(
       new ArrayElementSpace(source, fs, name, `the fields of '${name}'`)
     );
@@ -256,7 +275,7 @@ export class ExprArrayQuery extends ExpressionDef {
         (segment.expandedUngroupings ?? []).length > 0
       ) {
         return this.loggedErrorExpr(
-          'join-query-not-supported',
+          'join-query-shape',
           `all() and exclude() have nothing to ungroup in a query on '${name}' which gives one value; use the aggregate itself`
         );
       }
@@ -268,7 +287,7 @@ export class ExprArrayQuery extends ExpressionDef {
     const other = pipeline.find(s => !isQuerySegment(s));
     if (other !== undefined) {
       return this.loggedErrorExpr(
-        'join-query-not-supported',
+        'join-query-shape',
         `A query on '${name}' takes stages of \`group_by:\`, \`aggregate:\` and \`select:\`, not \`${other.type}:\``
       );
     }
@@ -280,24 +299,25 @@ export class ExprArrayQuery extends ExpressionDef {
         arrayQueryOnlyAggregates(last))
     ) {
       return this.loggedErrorExpr(
-        'join-query-not-supported',
+        'join-query-shape',
         `A query on '${name}' gives one value from one stage of \`aggregate:\` with one field, or rows from a last stage with \`group_by:\` or \`select:\``
       );
     }
     // The rows are a nest of the keyed query, so the dialect has to be able
     // to nest this pipeline.
     const dialect = fs.dialectObj();
-    const unsupported = dialect && unsupportedStage(pipeline, dialect)?.reason;
+    const unsupported = dialect && unsupportedStage(pipeline, dialect);
     if (dialect && unsupported) {
-      return this.loggedErrorExpr(
-        'join-query-not-supported',
-        unsupported === 'nesting-unsupported'
-          ? `The ${dialect.name} dialect cannot return the rows of a query on '${name}'; one stage of \`aggregate:\` with one field gives a value`
-          : unsupported === 'nested-multi-stage-unsupported'
-            ? `The ${dialect.name} dialect cannot return the rows of a query on '${name}' with more than one stage`
-            : unsupported === 'nested-projection-limit-unsupported'
-              ? `The ${dialect.name} dialect cannot return the rows of a query on '${name}' from a \`select:\` with \`limit:\`; use \`group_by:\` with \`limit:\``
-              : `The ${dialect.name} dialect cannot return the rows of this query on '${name}' (${unsupported})`
+      const {segment, reason} = unsupported;
+      const nest = `the rows of a query on '${name}'`;
+      return errorFor(
+        reason === 'nested-first-stage-unsupported'
+          ? this.logError(reason, {
+              dialect: dialect.name,
+              stage: segment.type,
+              nest,
+            })
+          : this.logError(reason, {dialect: dialect.name, nest})
       );
     }
     return joinQueryValue(
@@ -387,7 +407,7 @@ export class ExprExists extends ExpressionDef {
         }
         if ((condition.ungroupings ?? []).length > 0) {
           statement.logError(
-            'join-query-not-supported',
+            'join-query-shape',
             `all() and exclude() have nothing to ungroup after \`exists ${name} ->\`; use the aggregate itself`
           );
           continue;
@@ -438,7 +458,7 @@ function warnedInSource(
       const {name} = join;
       el.logWarning(
         'join-query-cost',
-        `${how === '->' ? 'A query on' : '`exists` on'} '${name}' in a source reads all of '${name}' in each query that uses it; facts about each row cost one read as a query on the joined source, grouped by the join's key, joined back with join_one. \`#! nowarn=join_query_cost\` silences this`
+        `\`${how === '->' ? '' : 'exists '}${name} -> { … }\` in a source reads all of '${name}' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! nowarn=join_query_cost\``
       );
       break;
     }
@@ -462,12 +482,7 @@ function fieldOutsideAggregate(e: Expr, source: SourceDef): string | undefined {
     return undefined;
   }
   if (e.node === 'field') {
-    let fields = source.fields;
-    let f: FieldDef | undefined;
-    for (const name of e.path) {
-      f = fields.find(x => activeName(x) === name);
-      fields = f !== undefined && isSourceDef(f) ? f.fields : [];
-    }
+    const f = fieldAt(source, e.path);
     const measure =
       f !== undefined &&
       hasExpression(f) &&
@@ -494,7 +509,7 @@ interface QueriedJoin {
 }
 
 interface JoinError {
-  code: 'join-query-not-many' | 'join-query-not-supported' | 'join-query-key';
+  code: 'join-query-not-many' | 'join-query-unsupported' | 'join-query-key';
   message: string;
   // The join's own `on:` already reported it.
   reported?: true;
@@ -525,7 +540,7 @@ function queriedJoin(
   const queried = how === '->' ? 'queried with ->' : 'tested with exists';
   if (entry instanceof JoinSpaceField && entry.join.translatingOn) {
     return {
-      code: 'join-query-not-supported',
+      code: 'join-query-unsupported',
       message: `'${name}' cannot be ${queried} in its own on:`,
     };
   }
@@ -536,16 +551,16 @@ function queriedJoin(
       : entry instanceof StructSpaceFieldBase
         ? entry.fieldDef()
         : undefined;
+  // Both callers looked up a source.
   if (join === undefined || !isSourceDef(join)) {
-    return {
-      code: 'join-query-not-supported',
-      message: `'${name}' cannot be ${queried}`,
-    };
+    throw new Error(
+      `INTERNAL ERROR IN TRANSLATION: '${name}' is not a source to be ${queried}`
+    );
   }
   if (ref.fieldReference.path.length > 1) {
     return {
-      code: 'join-query-not-supported',
-      message: `'${name}' is reached through a join; for now only a join_many of the source itself can be ${queried}`,
+      code: 'join-query-unsupported',
+      message: `'${name}' is reached through a join; only a join_many of the source itself can be ${queried}`,
     };
   }
   if (join.join !== 'many') {
@@ -556,8 +571,8 @@ function queriedJoin(
   }
   if (join.type === 'composite') {
     return {
-      code: 'join-query-not-supported',
-      message: `'${name}' joins a composite source, which cannot be ${queried} yet`,
+      code: 'join-query-unsupported',
+      message: `'${name}' joins a composite source, which cannot be ${queried}`,
     };
   }
   const on = join.onExpression;
@@ -602,27 +617,19 @@ function queriedJoin(
   );
   if (passesParameter) {
     return {
-      code: 'join-query-not-supported',
-      message: `'${name}' is given a parameter of this source, and cannot be ${queried} yet`,
+      code: 'join-query-unsupported',
+      message: `'${name}' is given a parameter of this source, and cannot be ${queried}`,
     };
   }
-  const {
-    join: _join,
-    matrixOperation: _matrixOperation,
-    onExpression: _onExpression,
-    accessModifier: _accessModifier,
-    ...source
-  } = join;
   return {
     name,
-    source,
+    source: sourceOfJoin(join),
     path: ref.fieldReference.path,
     keys,
     onGivens: join.refSummary?.givenUsage ?? [],
   };
 }
 
-/** The node for a query, `pipeline`, on the rows of `join`. */
 /**
  * `stage`, the first of a query on a join, reading the join's side of its
  * keys too, which the query on the join is grouped by: expanding the stage
@@ -639,6 +646,7 @@ function readingJoinedKeys(stage: PipeSegment, join: QueriedJoin): PipeSegment {
   };
 }
 
+/** The node for a query, `pipeline`, on the rows of `join`. */
 function joinQueryNode(
   join: QueriedJoin,
   pipeline: PipeSegment[],

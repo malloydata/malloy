@@ -6,6 +6,7 @@
 import {
   TestTranslator,
   errorMessage,
+  getFieldDef,
   makeModelFunc,
   model,
   warningMessage,
@@ -39,8 +40,9 @@ function compiledSQL(m: ReturnType<typeof withOrders>): string {
 
 function dimension(m: ReturnType<typeof withOrders>, name: string) {
   const users = m.translator.getSourceDef('users');
-  const f = users?.fields.find(f => (f.as ?? f.name) === name);
-  if (f === undefined || !hasExpression(f)) {
+  if (users === undefined) throw new Error('no source users');
+  const f = getFieldDef(users, name);
+  if (!hasExpression(f)) {
     throw new Error(`no dimension ${name}`);
   }
   return f;
@@ -77,9 +79,7 @@ describe('queries on a join_many', () => {
       throw new Error('expected a query segment');
     }
     expect(segment.activeJoins ?? []).toEqual([]);
-    expect(
-      (segment.expandedFieldUsage ?? []).some(u => u.path[0] === 'orders')
-    ).toBe(false);
+    expect(segment).hasExpandedFieldUsage([['n'], ['astr']]);
   });
 
   test('experimental.row_queries turns it on too', () => {
@@ -149,7 +149,10 @@ describe('queries on a join_many', () => {
       }
       run: users -> { group_by: astr, n, m }
     `);
-    expect(sql.match(/LEFT JOIN/g)).toHaveLength(2);
+    // One keyed query, and its row over no rows.
+    expect(sql).toContain('__jq0');
+    expect(sql).toContain('__jqe0');
+    expect(sql).not.toContain('__jq1');
   });
 
   test('an unnest before the join its key reads is refused', () => {
@@ -229,7 +232,7 @@ describe('queries on a join_many', () => {
     );
   });
 
-  test('a join_many reached through a join is refused, for now', () => {
+  test('a join_many reached through a join is refused', () => {
     expect(withOrders`
         }
         source: outer is b extend {
@@ -238,7 +241,7 @@ describe('queries on a join_many', () => {
         }
     `).toLog(
       errorMessage(
-        "'u.orders' is reached through a join; for now only a join_many of the source itself can be queried with ->"
+        "'u.orders' is reached through a join; only a join_many of the source itself can be queried with ->"
       )
     );
   });
@@ -316,7 +319,7 @@ describe('queries on a join_many', () => {
     });
   });
 
-  describe('refused for now', () => {
+  describe('refused', () => {
     test('an on: which is not equalities', () => {
       expect(withOrders`
           join_many: o2 is ab on o2.ai > ai
@@ -365,7 +368,7 @@ describe('queries on a join_many', () => {
         `
       ).toLog(
         errorMessage(
-          "The presto dialect cannot return the rows of a query on 'orders' with more than one stage"
+          "'presto' does not support a multi-stage pipeline ('->') in the rows of a query on 'orders'"
         )
       );
     });
@@ -399,7 +402,7 @@ describe('queries on a join_many', () => {
         run: outer -> { group_by: u.n }
       `)
     ).toThrow(
-      "A query on 'o2' is read through the join 'u', so each key in its on: must be a column of 'u', not an expression"
+      "A query on 'o2' is read through the join 'u', so 'o2.ai' in its on: must be compared with a column of 'u', not an expression"
     );
   });
 
@@ -413,7 +416,7 @@ describe('queries on a join_many', () => {
         run: users -> { group_by: n }
       `)
     ).toThrow(
-      "A query on 'o2' cannot be keyed on a field which reads 'o2'; the other side of each equality in its on: must read only this source"
+      "A query on 'o2' cannot be keyed on 'k', which reads 'o2'; the other side of each equality in its on: must read only this source"
     );
   });
 
@@ -444,7 +447,7 @@ describe('queries on a join_many', () => {
         run: users -> { group_by: n }
       `)
     ).toThrow(
-      "A query on 'o2' with its own timezone: needs each key in its on: to be a column of 'o2', not an expression"
+      "A query on 'o2' with its own timezone: needs each key in its on: to be a column of 'o2', and 'o2.h' is an expression"
     );
   });
 
@@ -475,7 +478,7 @@ describe('queries on a join_many', () => {
       `
     ).toLog(
       errorMessage(
-        "'tagged' is given a parameter of this source, and cannot be queried with -> yet"
+        "'tagged' is given a parameter of this source, and cannot be queried with ->"
       )
     );
   });
@@ -517,6 +520,20 @@ describe('queries on a join_many', () => {
     `).toLog(errorMessage("'o' cannot be tested with exists in its own on:"));
   });
 
+  test('a having: in a query which gives one value is refused', () => {
+    expect(withOrders`
+        dimension: n is orders -> {
+          aggregate: c is count()
+          having: c > 10
+        }
+      }
+    `).toLog(
+      errorMessage(
+        "A query on 'orders' which gives one value has no groups for a `having:` to filter; to count only some rows, put a `where:` on the aggregate (`count() { where: ... }`), and to test the rows, use `exists orders -> { having: ... }`"
+      )
+    );
+  });
+
   test('a having: after exists reads a field only inside an aggregate', () => {
     expect(model`
       ##! experimental.array_queries
@@ -541,7 +558,7 @@ describe('queries on a join_many', () => {
   describe('in a model', () => {
     const cost = (how: string) =>
       warningMessage(
-        new RegExp(`^${how} 'o' in a source reads all of 'o' in each query`)
+        `\`${how}o -> { … }\` in a source reads all of 'o' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! nowarn=join_query_cost\``
       );
 
     test('a query on a join declared in a source is warned', () => {
@@ -551,7 +568,7 @@ describe('queries on a join_many', () => {
           join_many: o is ab on o.astr = astr
           dimension: n is o -> { aggregate: c is count() }
         }
-      `).toLog(cost('A query on'));
+      `).toLog(cost(''));
     });
 
     test('exists in a source, in its where: and in its views is warned', () => {
@@ -562,7 +579,7 @@ describe('queries on a join_many', () => {
           where: exists o -> { where: ai > 1 }
           view: v is { where: exists o -> { where: ai > 2 }; group_by: astr }
         }
-      `).toLog(cost('`exists` on'), cost('`exists` on'));
+      `).toLog(cost('exists '), cost('exists '));
     });
 
     test('in a query it is not warned', () => {
@@ -623,7 +640,7 @@ describe('queries on a join_many', () => {
           join_many: o is ab on o.astr = astr
           dimension: n is o -> { aggregate: c is count() }
         }
-      `).toLog(cost('A query on'));
+      `).toLog(cost(''));
     });
 
     test('a nowarn names the warning it silences', () => {
@@ -634,7 +651,7 @@ describe('queries on a join_many', () => {
           #! nowarn=some_other_warning
           dimension: n is o -> { aggregate: c is count() }
         }
-      `).toLog(cost('A query on'));
+      `).toLog(cost(''));
     });
   });
 });

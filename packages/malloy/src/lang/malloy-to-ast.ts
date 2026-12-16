@@ -92,14 +92,13 @@ type AnnotatedCtx = ParserRuleContext & {
   annotation: () => parse.AnnotationContext[];
 };
 
+// `array -> { ... }` and queries on a join; `row_queries` turns it on too.
+const ARRAY_QUERIES = ['array_queries', 'row_queries'];
+
 /**
  * ANTLR visitor pattern parse tree traversal. Generates a Malloy
  * AST from an ANTLR parse tree.
  */
-
-// `array -> { ... }` and queries on a join; `row_queries` turns it on too.
-const ARRAY_QUERIES = ['array_queries', 'row_queries'];
-
 export class MalloyToAST
   extends AbstractParseTreeVisitor<ast.MalloyElement>
   implements MalloyParserVisitor<ast.MalloyElement>
