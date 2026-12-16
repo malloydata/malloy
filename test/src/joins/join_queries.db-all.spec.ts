@@ -488,6 +488,13 @@ describe('rows', () => {
         top_dest: [],
         long_routes: [],
       });
+      // Inside the query too, where a database can tell null from [].
+      await expect(`
+      run: carriers -> {
+        where: code = 'AQ' and top_dest is not null
+        select: code
+      }
+    `).toMatchResult(rowsTestModel, {code: 'AQ'});
     }
   );
 });

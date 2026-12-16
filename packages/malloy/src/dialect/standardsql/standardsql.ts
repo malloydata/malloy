@@ -338,9 +338,10 @@ ${indent(sql)}
     return `SELECT ARRAY((SELECT AS STRUCT * FROM ${lastStageName}))\n`;
   }
 
-  // BigQuery returns a NULL array as [].
+  // BigQuery returns a NULL array as [] only in its results; inside the
+  // query it is still NULL, so `is null` would see it.
   sqlArrayOrEmpty(arraySQL: string): string {
-    return arraySQL;
+    return `COALESCE(${arraySQL}, [])`;
   }
 
   sqlCreateFunctionCombineLastStageRecord(lastStageName: string): string {
