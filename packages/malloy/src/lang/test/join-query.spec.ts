@@ -555,6 +555,49 @@ describe('queries on a join_many', () => {
     );
   });
 
+  describe('exists on an array', () => {
+    test('is a query on the elements of one value', () => {
+      const sql = compiledSQL(
+        model`
+          ##! experimental.array_queries
+          run: a -> {
+            where: exists astruct -> { where: column > 1 }
+            select: ai
+          }
+        `
+      );
+      expect(sql).not.toMatch(/__jq/);
+    });
+
+    test('having: on a dialect which computes it with array functions', () => {
+      expect(
+        makeModelFunc({
+          prefix: `
+          ##! experimental.array_queries
+        `,
+        })`
+          run: _presto_.table('aTable') -> {
+            where: exists astruct -> { having: count() > 1 }
+            select: ai
+          }
+        `
+      ).toLog(
+        errorMessage(/The presto dialect cannot test this array with exists: /)
+      );
+    });
+
+    test('a field which is neither an array nor a join_many', () => {
+      expect(model`
+        ##! experimental.array_queries
+        run: a -> { where: exists astr -> { where: ai > 1 }; select: ai }
+      `).toLog(
+        errorMessage(
+          "'astr' is not an array or a join_many; exists takes an array or a join_many"
+        )
+      );
+    });
+  });
+
   describe('in a model', () => {
     const cost = (how: string) =>
       warningMessage(

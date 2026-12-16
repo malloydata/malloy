@@ -4,6 +4,7 @@
  */
 
 import type {
+  ArrayDef,
   ArrayQueryExpr,
   Expr,
   ExpressionValueTypeDef,
@@ -359,10 +360,13 @@ export class ExprExists extends ExpressionDef {
     const entry = lookup.found;
     const def =
       entry instanceof StructSpaceFieldBase ? entry.fieldDef() : undefined;
+    if (!lookup.isOutputField && def?.type === 'array') {
+      return this.existsInArray(fs, def);
+    }
     if (lookup.isOutputField || def === undefined || !isSourceDef(def)) {
       return this.loggedErrorExpr(
         'join-query-not-many',
-        `'${name}' is not a join_many; exists takes a join_many`
+        `'${name}' is not an array or a join_many; exists takes an array or a join_many`
       );
     }
     const join = queriedJoin(this.join, entry, 'exists');
@@ -375,46 +379,8 @@ export class ExprExists extends ExpressionDef {
       name,
       `the fields of '${name}'`
     );
-    const filterList: FilterCondition[] = [];
-    for (const statement of this.test.list) {
-      if (!(statement instanceof Filter)) {
-        statement.logError(
-          'exists-not-filter',
-          'The query after `exists` takes only `where:` and `having:`'
-        );
-        continue;
-      }
-      for (const condition of statement.getFilterList(space)) {
-        if (
-          statement.havingClause &&
-          !expressionIsAggregate(condition.expressionType)
-        ) {
-          statement.logError(
-            'exists-having-not-aggregate',
-            `A \`having:\` after \`exists\` tests the aggregates of the rows of '${name}' for one row; use \`where:\` to test each row`
-          );
-          continue;
-        }
-        const outside = statement.havingClause
-          ? fieldOutsideAggregate(condition.e, join.source)
-          : undefined;
-        if (outside !== undefined) {
-          statement.logError(
-            'exists-having-not-aggregate',
-            `A \`having:\` after \`exists\` reads '${outside}' only inside an aggregate of the rows of '${name}'; use \`where:\` to test each row`
-          );
-          continue;
-        }
-        if ((condition.ungroupings ?? []).length > 0) {
-          statement.logError(
-            'join-query-shape',
-            `all() and exclude() have nothing to ungroup after \`exists ${name} ->\`; use the aggregate itself`
-          );
-          continue;
-        }
-        filterList.push(condition);
-      }
-    }
+    const {where, having} = this.conditions(space, join.source);
+    const filterList = [...where, ...having];
     const segment: PipeSegment = {
       type: 'reduce',
       queryFields: [],
@@ -436,6 +402,173 @@ export class ExprExists extends ExpressionDef {
         join.onGivens
       )
     );
+  }
+
+  /**
+   * The test's `where:` and `having:` conditions, translated in `space`, the
+   * rows' own fields. A `having:` tests aggregates of the rows, and reads a
+   * field of `rows` only inside an aggregate.
+   */
+  private conditions(
+    space: FieldSpace,
+    rows: SourceDef
+  ): {where: FilterCondition[]; having: FilterCondition[]} {
+    const name = this.join.refString;
+    const where: FilterCondition[] = [];
+    const having: FilterCondition[] = [];
+    for (const statement of this.test.list) {
+      if (!(statement instanceof Filter)) {
+        statement.logError(
+          'exists-not-filter',
+          'The query after `exists` takes only `where:` and `having:`'
+        );
+        continue;
+      }
+      for (const condition of statement.getFilterList(space)) {
+        if (
+          statement.havingClause &&
+          !expressionIsAggregate(condition.expressionType)
+        ) {
+          statement.logError(
+            'exists-having-not-aggregate',
+            `A \`having:\` after \`exists\` tests the aggregates of the rows of '${name}' for one row; use \`where:\` to test each row`
+          );
+          continue;
+        }
+        const outside = statement.havingClause
+          ? fieldOutsideAggregate(condition.e, rows)
+          : undefined;
+        if (outside !== undefined) {
+          statement.logError(
+            'exists-having-not-aggregate',
+            `A \`having:\` after \`exists\` reads '${outside}' only inside an aggregate of the rows of '${name}'; use \`where:\` to test each row`
+          );
+          continue;
+        }
+        if ((condition.ungroupings ?? []).length > 0) {
+          statement.logError(
+            'join-query-shape',
+            `all() and exclude() have nothing to ungroup after \`exists ${name} ->\`; use the aggregate itself`
+          );
+          continue;
+        }
+        (statement.havingClause ? having : where).push(condition);
+      }
+    }
+    return {where, having};
+  }
+
+  /**
+   * `exists array -> { where: ...; having: ... }`: a query on the elements
+   * of one value. With only `where:`, it is `count() { where: ... } > 0`,
+   * one aggregate, which every dialect that queries an array can compute;
+   * with `having:`, the stage keeps the elements that pass the `where:`
+   * and its value is `count() > 0 and <having>`.
+   */
+  private existsInArray(fs: FieldSpace, arrayDef: ArrayDef): ExprValue {
+    const name = this.join.refString;
+    const dialect = fs.dialectObj();
+    if (dialect !== undefined && dialect.arrayQueries === undefined) {
+      return this.loggedErrorExpr(
+        'array-query-not-supported',
+        `The ${dialect.name} dialect cannot test an array with exists`
+      );
+    }
+    const arrayValue = this.join.getExpression(fs);
+    const elements: NestSourceDef = {
+      type: 'nest_source',
+      name: arrayDef.name,
+      pipeSQL: '',
+      fields: arrayDef.fields,
+      connection: fs.connectionName(),
+      dialect: fs.dialectName(),
+    };
+    const space = new ArrayElementSpace(
+      elements,
+      fs,
+      name,
+      'the fields of its elements'
+    );
+    const {where, having} = this.conditions(space, elements);
+    const count: Expr = {node: 'aggregate', function: 'count', e: {node: ''}};
+    const counted: Expr =
+      having.length === 0 && where.length > 0
+        ? {node: 'filteredExpr', kids: {e: count, filterList: where}}
+        : count;
+    const some: Expr = {
+      node: '>',
+      kids: {left: counted, right: {node: 'numberLiteral', literal: '0'}},
+    };
+    const tested = having.reduce<Expr>(
+      (left, h) => ({node: 'and', kids: {left, right: h.e}}),
+      some
+    );
+    const field: FieldDef =
+      having.length === 0
+        ? {
+            type: 'number',
+            numberType: 'integer',
+            name: '__count',
+            e: counted,
+            expressionType: 'aggregate',
+          }
+        : {
+            type: 'boolean',
+            name: '__exists',
+            e: tested,
+            expressionType: 'aggregate',
+          };
+    const segment: PipeSegment = {
+      type: 'reduce',
+      queryFields: [field],
+      filterList: having.length === 0 ? [] : where,
+      outputStruct: {...elements, fields: [field]},
+      isRepeated: false,
+      refSummary: mergeRefSummaries(
+        ...[...where, ...having].map(c => c.refSummary)
+      ),
+    };
+    const pipeline = expandedPipeline(elements, [segment]);
+    const [stage] = pipeline;
+    const notOneAggregate =
+      dialect !== undefined &&
+      !dialect.arrayQueryHasSubquery() &&
+      isQuerySegment(stage)
+        ? arrayValueNotOneAggregate(stage)
+        : undefined;
+    if (notOneAggregate !== undefined) {
+      return this.loggedErrorExpr(
+        'array-query-not-in-place',
+        `The ${dialect?.name} dialect cannot test this array with exists: ${notOneAggregate}`
+      );
+    }
+    const query: ArrayQueryExpr = {
+      node: 'arrayQuery',
+      kids: {array: arrayValue.value},
+      pipeline,
+    };
+    const reads = mergeRefSummaries(
+      arrayValue.refSummary,
+      mkRefSummary({
+        fieldUsage: readsThroughArray(
+          this.join.fieldReference.path,
+          elements.fields,
+          segment
+        ),
+        givenUsage: computeQueryGivenUsage(pipeline),
+      })
+    );
+    return computedExprValue({
+      value:
+        having.length === 0
+          ? {
+              node: '>',
+              kids: {left: query, right: {node: 'numberLiteral', literal: '0'}},
+            }
+          : query,
+      dataType: {type: 'boolean'},
+      from: [{...arrayValue, refSummary: reads}],
+    });
   }
 }
 
