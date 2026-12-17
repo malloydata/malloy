@@ -60,6 +60,7 @@ import {
   expressionIsAnalytic,
   isTemporalType,
   fieldUsageFrom,
+  mkFieldDef,
 } from './malloy_types';
 import {
   AndChain,
@@ -1007,7 +1008,9 @@ export class QueryQuery extends QueryField {
             case 'sql native':
             case 'record':
             case 'array': {
-              fields.push({...fOut, ...common});
+              // The stage writes the column under its output name, so a
+              // renamed field is read by that name in the next stage.
+              fields.push({...mkFieldDef(fOut, name), ...common});
               break;
             }
             default:
