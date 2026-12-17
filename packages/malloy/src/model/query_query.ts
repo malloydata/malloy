@@ -349,17 +349,12 @@ interface Stream {
 }
 
 /**
- * A query on the rows of a join, grouped by the join's keys, which a stage
- * joins to its rows on those keys (`QueryQuery.joinQuerySQL`):
- * - `values`: the one-value queries on the join, each a column, `values`,
- *   with its `where:` as a filter on its aggregate;
- * - `exists`: the keys which pass an `exists` test, its one stage;
- * - `rows`: one query which gives rows, nested under the keys as
- *   `tailName`.
+ * A keyed query: a query on the rows of a join, grouped by the join's keys,
+ * which a stage joins to its rows on those keys (`joinQueryJoins`). What
+ * every kind has; each kind is one of `KeyedQuery`.
  */
-interface JoinQueryJoin {
-  kind: 'values' | 'exists' | 'rows';
-  // What tells two queries of a kind apart; equal ones share one.
+interface KeyedQueryBase {
+  // What tells two keyed queries of a kind apart; equal ones share one.
   definition: string;
   // The join, as written.
   name: string;
@@ -372,19 +367,42 @@ interface JoinQueryJoin {
   // `extend:`, and a keyed stage always extends the source with its keys.
   timezone: string | undefined;
   keys: string[];
-  tailName: string;
   alias: string;
-  emptyAlias: string;
   // The structs of the stage's FROM which its row keys read; it is joined
   // after them.
   structsRead: Set<QueryStruct>;
   // The first clause of the stage's FROM which reads it, if any.
   readByClause?: number;
-  // `values`: each value's stage; otherwise the query's pipeline.
+}
+
+/**
+ * The one-value queries on a join: each value a column, with its `where:`
+ * as a filter on its aggregate; a row whose keys match nothing reads the
+ * same columns over no rows, `emptyAlias`.
+ */
+interface ValuesKeyedQuery extends KeyedQueryBase {
+  kind: 'values';
+  emptyAlias: string;
+  // Each value's stage.
   stages: QuerySegment[];
-  // `values`: each value's field, named as its column, by its definition.
+  // Each value's field, named as its column, by its definition.
   values: Map<string, AtomicFieldDef>;
 }
+
+/** The keys whose rows pass an `exists` test, its one stage. */
+interface ExistsKeyedQuery extends KeyedQueryBase {
+  kind: 'exists';
+  pipeline: QuerySegment[];
+}
+
+/** One query which gives rows, nested under the keys as `tailName`. */
+interface RowsKeyedQuery extends KeyedQueryBase {
+  kind: 'rows';
+  pipeline: QuerySegment[];
+  tailName: string;
+}
+
+type KeyedQuery = ValuesKeyedQuery | ExistsKeyedQuery | RowsKeyedQuery;
 
 /** A clause of a stage's FROM and the structs it brings into scope. */
 interface FromClause {
@@ -546,7 +564,7 @@ export class QueryQuery extends QueryField {
   // The queries on joins (`join -> { ... }`) this stage reads: each is
   // joined to the stage's rows after every expression of the stage is
   // compiled (`joinQuerySQL` records them, `joinQueryJoins` writes them).
-  private joinQueries: JoinQueryJoin[] = [];
+  private joinQueries: KeyedQuery[] = [];
   private joinQueriesWritten = false;
   // This stage's FROM, once its joins are generated (`generateSQLJoins`),
   // and while they are, the index of the clause being written.
@@ -3515,7 +3533,7 @@ export class QueryQuery extends QueryField {
   /**
    * SQL for `join -> { ... }` or `exists join -> { ... }` read in this
    * stage: a column of a query on the joined source grouped by the join's
-   * keys (`JoinQueryJoin`), which `fromSQL` joins to the stage's rows on
+   * keys (`KeyedQuery`), which `fromSQL` joins to the stage's rows on
    * them. `rowKeys` are the SQL of the row's side of the keys.
    */
   private joinQuerySQL(q: JoinQueryRead): string {
@@ -3587,11 +3605,26 @@ export class QueryQuery extends QueryField {
       );
     }
     if (expr.exists) {
-      const jq = this.joinQueryFor(q, 'exists', definitionOf(expr.pipeline));
+      const jq = this.joinQueryFor<ExistsKeyedQuery>(
+        q,
+        'exists',
+        definitionOf(expr.pipeline),
+        base => ({...base, kind: 'exists', pipeline: queryStages(expr)})
+      );
       return `(${jq.alias}.${quote(jq.keys[0])} IS NOT NULL)`;
     }
     if (!arrayQueryReturnsValue(expr.pipeline)) {
-      const jq = this.joinQueryFor(q, 'rows', definitionOf(expr.pipeline));
+      const jq = this.joinQueryFor<RowsKeyedQuery>(
+        q,
+        'rows',
+        definitionOf(expr.pipeline),
+        (base, unused) => ({
+          ...base,
+          kind: 'rows',
+          pipeline: queryStages(expr),
+          tailName: unused('__tail'),
+        })
+      );
       return this.parent.dialect.sqlArrayOrEmpty(
         `${jq.alias}.${quote(jq.tailName)}`
       );
@@ -3609,10 +3642,17 @@ export class QueryQuery extends QueryField {
     }
     // Values share one query; one which `extend:`s the joined source
     // shares only with the same query.
-    const jq = this.joinQueryFor(
+    const jq = this.joinQueryFor<ValuesKeyedQuery>(
       q,
       'values',
-      stage.extendSource === undefined ? '' : definitionOf(expr.pipeline)
+      stage.extendSource === undefined ? '' : definitionOf(expr.pipeline),
+      base => ({
+        ...base,
+        kind: 'values',
+        emptyAlias: `__jqe${this.joinQueries.length}`,
+        stages: [],
+        values: new Map(),
+      })
     );
     // The stage's `where:` filters its own aggregate, which over the rows of
     // one key is the same value.
@@ -3638,22 +3678,24 @@ export class QueryQuery extends QueryField {
   }
 
   /**
-   * The query on a join of this stage that `q` reads: one already made for
-   * the same `kind` and `definition`, on the same join of the same row in
-   * the same timezone, or a new one.
+   * The keyed query of this stage that `q` reads: one already made for the
+   * same `kind` and `definition`, on the same join of the same row in the
+   * same timezone, or a new one, which `make` finishes from what every kind
+   * has; `unused` gives it a column name the joined source does not use.
    */
-  private joinQueryFor(
+  private joinQueryFor<T extends KeyedQuery>(
     q: JoinQueryRead,
-    kind: JoinQueryJoin['kind'],
-    definition: string
-  ): JoinQueryJoin {
+    kind: T['kind'],
+    definition: string,
+    make: (base: KeyedQueryBase, unused: (name: string) => string) => T
+  ): T {
     const {join, rowKeys, expr} = q;
     const [stage] = expr.pipeline;
     const timezone =
       (isQuerySegment(stage) ? stage.queryTimezone : undefined) ??
       q.resultSet.getQueryInfo().queryTimezone;
     let jq = this.joinQueries.find(
-      j =>
+      (j): j is T =>
         j.kind === kind &&
         j.definition === definition &&
         j.join === join &&
@@ -3670,23 +3712,20 @@ export class QueryQuery extends QueryField {
         taken.add(name);
         return name;
       };
-      const n = this.joinQueries.length;
-      jq = {
-        kind,
-        definition,
-        name: expr.path.join('.'),
-        join,
-        rowKeys,
-        joinedKeys: expr.joinedKeys,
-        timezone,
-        keys: expr.joinedKeys.map((_, i) => unused(`__k${i}`)),
-        tailName: unused('__tail'),
-        alias: `__jq${n}`,
-        emptyAlias: `__jqe${n}`,
-        structsRead: this.structsRead(q.context, expr.kids.rowKeys),
-        stages: kind === 'values' ? [] : queryStages(expr),
-        values: new Map(),
-      };
+      jq = make(
+        {
+          definition,
+          name: expr.path.join('.'),
+          join,
+          rowKeys,
+          joinedKeys: expr.joinedKeys,
+          timezone,
+          keys: expr.joinedKeys.map((_, i) => unused(`__k${i}`)),
+          alias: `__jq${this.joinQueries.length}`,
+          structsRead: this.structsRead(q.context, expr.kids.rowKeys),
+        },
+        unused
+      );
       this.joinQueries.push(jq);
     }
     if (this.writingFromClause !== undefined) {
@@ -3749,7 +3788,7 @@ export class QueryQuery extends QueryField {
   }
 
   /** The clause of `clauses` which `jq` is joined right after. */
-  private joinQueryPlace(jq: JoinQueryJoin, clauses: FromClause[]): number {
+  private joinQueryPlace(jq: KeyedQuery, clauses: FromClause[]): number {
     let place = 0;
     for (const struct of jq.structsRead) {
       const i = clauses.findIndex(c => c.structs.includes(struct));
@@ -3788,7 +3827,7 @@ export class QueryQuery extends QueryField {
    */
   protected joinQueryJoins(
     stageWriter: StageWriter
-  ): {jq: JoinQueryJoin; sql: string}[] {
+  ): {jq: KeyedQuery; sql: string}[] {
     this.joinQueriesWritten = true;
     const dialect = this.parent.dialect;
     const quote = (n: string) => dialect.sqlQuoteIdentifier(n);
@@ -3819,12 +3858,12 @@ export class QueryQuery extends QueryField {
         .join(' AND ');
       const join = (stage: string) =>
         ` LEFT JOIN ${stage} AS ${jq.alias}\n  ON ${on}\n`;
-      const [first, ...later] = jq.stages;
       switch (jq.kind) {
         case 'rows': {
           // `{ group_by: keys; nest: tail is <the pipeline> }`, built as a
           // tail query is.
-          const last = jq.stages[jq.stages.length - 1];
+          const [first, ...later] = jq.pipeline;
+          const last = jq.pipeline[jq.pipeline.length - 1];
           const tail: FieldDef = {
             type: 'array',
             join: 'many',
@@ -3854,9 +3893,10 @@ export class QueryQuery extends QueryField {
             ),
           };
         }
-        case 'exists':
+        case 'exists': {
           // The keys whose rows pass the test, its own `where:` and
           // `having:`.
+          const [first] = jq.pipeline;
           return {
             jq,
             sql: join(
@@ -3870,7 +3910,9 @@ export class QueryQuery extends QueryField {
               )
             ),
           };
+        }
         case 'values': {
+          const [first] = jq.stages;
           // Every value's reads. Each value's `where:` filters only its own
           // aggregate, so no join is INNER.
           const activeJoins = new Map<string, ActiveJoin>();

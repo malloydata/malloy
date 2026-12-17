@@ -67,17 +67,20 @@ import {DefineSource} from '../statements/define-source';
 import {SourceDesc} from '../types/source-desc';
 
 /**
- * `items -> { aggregate: price.sum() }`: a query run on the elements of an
- * array of the current row, whose one result is a value of that row.
+ * A row query, `rows -> { ... }`: a query run on the rows which belong to
+ * the current row, whose one result is a value of that row. The rows are
+ * the elements of an array of the row (`items -> { aggregate:
+ * price.sum() }`), or the rows a `join_many` matches for it
+ * (`orders -> { aggregate: order_count }`, `joinQuery`).
  *
- * The view runs with the array's elements as its source: a record's fields,
- * or `value` and `each` for an array of scalars. One stage of `aggregate:`
- * alone, with one field, returns that field's value; any other query
- * returns its rows, as an array of records, where the dialect returns
- * arrays (`ArrayQuerySupport.arrays`). One stage of `aggregate:` with
- * several fields, which would be a record, is refused.
+ * On an array, the view runs with the array's elements as its source: a
+ * record's fields, or `value` and `each` for an array of scalars. One stage
+ * of `aggregate:` alone, with one field, returns that field's value; any
+ * other query returns its rows, as an array of records, where the dialect
+ * returns arrays (`ArrayQuerySupport.arrays`). One stage of `aggregate:`
+ * with several fields, which would be a record, is refused.
  */
-export class ExprArrayQuery extends ExpressionDef {
+export class ExprRowQuery extends ExpressionDef {
   elementType = 'arrayQuery';
 
   constructor(
@@ -132,7 +135,7 @@ export class ExprArrayQuery extends ExpressionDef {
       dialect: fs.dialectName(),
     };
     const {pipeline: written, outputStruct} = this.view.pipelineComp(
-      new ArrayElementSpace(
+      new RowQuerySpace(
         elements,
         fs,
         this.array.refString,
@@ -253,7 +256,7 @@ export class ExprArrayQuery extends ExpressionDef {
       }
     }
     const {pipeline: written, outputStruct} = this.view.pipelineComp(
-      new ArrayElementSpace(source, fs, name, `the fields of '${name}'`)
+      new RowQuerySpace(source, fs, name, `the fields of '${name}'`)
     );
     const pipeline = expandedPipeline(
       source,
@@ -384,7 +387,7 @@ export class ExprExists extends ExpressionDef {
     if (isJoinError(join)) {
       return joinErrorValue(this, join);
     }
-    const space = new ArrayElementSpace(
+    const space = new RowQuerySpace(
       join.source,
       fs,
       name,
@@ -494,7 +497,7 @@ export class ExprExists extends ExpressionDef {
       connection: fs.connectionName(),
       dialect: fs.dialectName(),
     };
-    const space = new ArrayElementSpace(
+    const space = new RowQuerySpace(
       elements,
       fs,
       name,
@@ -676,6 +679,15 @@ function givesRows(stage: QuerySegment): boolean {
   );
 }
 
+/**
+ * A key of a join: a field of the joined source, `joined`, its path there,
+ * equal to `row`, an expression which reads nothing of it.
+ */
+interface JoinKey {
+  joined: string[];
+  row: Expr;
+}
+
 /** A join_many queried with `->` or tested with `exists`. */
 interface QueriedJoin {
   name: string;
@@ -683,7 +695,7 @@ interface QueriedJoin {
   source: SourceDef;
   // The join, from the row the query is written in.
   path: string[];
-  keys: {joined: string[]; row: Expr}[];
+  keys: JoinKey[];
   // The givens the join's `on:` reads, which the row's side of a key can
   // read too.
   onGivens: GivenUsage;
@@ -774,13 +786,14 @@ function queriedJoin(
       reported: true,
     };
   }
-  const keys = joinKeys(on, activeName(join));
-  if (typeof keys === 'string') {
+  const found = joinKeys(on, activeName(join));
+  if ('noKeys' in found) {
     return {
       code: 'join-query-key',
-      message: `'${name}' cannot be ${queried}: ${keys}`,
+      message: `'${name}' cannot be ${queried}: ${found.noKeys}`,
     };
   }
+  const {keys} = found;
   // A key which reads no field of the row would match the same joined rows
   // for a row which is not there, read through a join which matched
   // nothing.
@@ -872,18 +885,19 @@ function joinQueryValue(
 }
 
 /**
- * The source of a query on an array: the fields of its elements. A name
- * that is not one of them but is a field or parameter of the row is
- * reported as such, since the query after `->` sees only the elements.
+ * The source of a row query: the fields of an array's elements, or of the
+ * joined source. A name that is not one of them but is a field or parameter
+ * of the row is reported as such, since the query after `->` sees only the
+ * rows it queries, `sees`.
  */
-class ArrayElementSpace extends StaticSourceSpace {
+class RowQuerySpace extends StaticSourceSpace {
   constructor(
-    elements: SourceDef,
+    rows: SourceDef,
     private readonly row: FieldSpace,
-    private readonly arrayName: string,
+    private readonly name: string,
     private readonly sees: string
   ) {
-    super(elements, 'public');
+    super(rows, 'public');
   }
 
   explainMissing(path: FieldName[]): LookupError | undefined {
@@ -901,7 +915,7 @@ class ArrayElementSpace extends StaticSourceSpace {
         : 'a field of the row';
     return {
       error: {
-        message: `'${head.refString}' is ${what}; the query after '${this.arrayName} ->' sees only ${this.sees}`,
+        message: `'${head.refString}' is ${what}; the query after '${this.name} ->' sees only ${this.sees}`,
         code: 'field-not-found',
         at: head,
       },
@@ -963,18 +977,20 @@ function readsThroughArray(
 
 /**
  * The keys of a join whose `on:` is equalities joined by `and`, each with a
- * field of the joined source, `joinName`, on one side (`joined`, its path in
- * the joined source) and an expression which reads nothing of it on the
- * other (`row`). Otherwise why there are none.
+ * field of the joined source, `joinName`, on one side and an expression
+ * which reads nothing of it on the other. Otherwise why there are none,
+ * `noKeys`.
  */
 function joinKeys(
   on: Expr | undefined,
   joinName: string
-): {joined: string[]; row: Expr}[] | string {
+): {keys: JoinKey[]} | {noKeys: string} {
   if (on === undefined) {
-    return 'it has no on: to take its key from';
+    return {noKeys: 'it has no on: to take its key from'};
   }
   const unparen = (e: Expr): Expr => (e.node === '()' ? unparen(e.e) : e);
+  // As the compiler's `conjuncts` splits a filter, and also inside
+  // parentheses.
   const conditions: Expr[] = [];
   const split = (e: Expr) => {
     const c = unparen(e);
@@ -988,10 +1004,10 @@ function joinKeys(
   split(on);
   const readsJoin = (e: Expr) =>
     [...exprWalk(e)].some(n => n.node === 'field' && n.path[0] === joinName);
-  const keys: {joined: string[]; row: Expr}[] = [];
+  const keys: JoinKey[] = [];
   for (const c of conditions) {
     if (c.node !== '=') {
-      return 'its on: must be equalities joined by and';
+      return {noKeys: 'its on: must be equalities joined by and'};
     }
     const sides = [unparen(c.kids.left), unparen(c.kids.right)];
     const j = sides.findIndex(
@@ -1000,11 +1016,13 @@ function joinKeys(
     const joined = sides[j];
     const row = sides[1 - j];
     if (j < 0 || joined.node !== 'field' || readsJoin(row)) {
-      return `each equality in its on: must have a field of '${joinName}' on one side, and nothing of '${joinName}' on the other`;
+      return {
+        noKeys: `each equality in its on: must have a field of '${joinName}' on one side, and nothing of '${joinName}' on the other`,
+      };
     }
     keys.push({joined: joined.path.slice(1), row});
   }
-  return keys;
+  return {keys};
 }
 
 /**

@@ -223,7 +223,7 @@ step 2. Nothing in the translator should read one while it is still building
 IR, and no node should compute a closure of its own; a node that forwards
 another node's references takes its `refSummary` through `mapFieldUsage`.
 
-A query on an array (`ExprArrayQuery`, `array -> { ... }`) is the one node that
+A query on an array (`ExprRowQuery`, `array -> { ... }`) is the one node that
 holds a whole query: the query on the elements is finished IR when the node is
 built, and is expanded there against the elements. The node's field usage is
 its first stage's `refSummary` re-rooted through the array with

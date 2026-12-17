@@ -1687,7 +1687,7 @@ export class MalloyToAST
     const view = stages.reduce((base, op) =>
       this.astAt(new ast.ViewArrow(base, op), pcx)
     );
-    const query = new ast.ExprArrayQuery(array, view);
+    const query = new ast.ExprRowQuery(array, view);
     return this.astAt(query, pcx);
   }
 
