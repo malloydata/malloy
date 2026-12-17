@@ -3817,12 +3817,12 @@ export class QueryQuery extends QueryField {
       const through = activeName(clauses[place].structs[0].structDef);
       throw new MalloyCompileError(
         jq.readByPart === 'where'
-          ? `'${by}' joins a source whose \`where:\` reads a query on '${jq.name}'; a source like that cannot be joined`
+          ? `A query on '${jq.name}' in the \`where:\` of a joined source, '${by}', is not supported; filter on a source of per-row facts instead`
           : jq.readByPart === 'on'
             ? readBy === place
-              ? `A query on '${jq.name}' cannot be read in the \`on:\` of '${by}', because its key reads '${by}'`
-              : `A query on '${jq.name}' cannot be read in the \`on:\` of '${by}', because its key reads '${through}', which is joined after '${by}'`
-            : `The rows of the query on '${jq.name}' cannot be unnested here, because its key reads '${through}'; read them as an array, without unnesting them`,
+              ? `A query on '${jq.name}' in the \`on:\` of '${by}', keyed through '${by}', is not supported`
+              : `A query on '${jq.name}' in the \`on:\` of '${by}', keyed through '${through}', which is joined after it, is not supported`
+            : `Unnesting the rows of a query on '${jq.name}', keyed through '${through}', is not supported; read them as an array instead`,
         'join-query-placement',
         this.fieldDef.location
       );

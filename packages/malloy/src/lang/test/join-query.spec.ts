@@ -168,7 +168,7 @@ describe('queries on a join_many', () => {
         run: by_self -> { group_by: top.ai }
       `)
     ).toThrow(
-      "The rows of the query on 'o' cannot be unnested here, because its key reads 'self'; read them as an array, without unnesting them"
+      "Unnesting the rows of a query on 'o', keyed through 'self', is not supported; read them as an array instead"
     );
   });
 
@@ -293,7 +293,7 @@ describe('queries on a join_many', () => {
         run: s -> { group_by: lc.astr }
       `)
     ).toThrow(
-      "A query on 'o' cannot be read in the `on:` of 'lc', because its key reads 'lc'"
+      "A query on 'o' in the `on:` of 'lc', keyed through 'lc', is not supported"
     );
   });
 
@@ -310,7 +310,7 @@ describe('queries on a join_many', () => {
         run: s -> { group_by: top.astr }
       `)
     ).toThrow(
-      "A query on 'o' cannot be read in the `on:` of 'top', because its key reads 'c', which is joined after 'top'"
+      "A query on 'o' in the `on:` of 'top', keyed through 'c', which is joined after it, is not supported"
     );
   });
 
@@ -328,7 +328,7 @@ describe('queries on a join_many', () => {
         run: outer -> { group_by: picky.astr }
       `)
     ).toThrow(
-      "'picky' joins a source whose `where:` reads a query on 'orders'; a source like that cannot be joined"
+      "A query on 'orders' in the `where:` of a joined source, 'picky', is not supported; filter on a source of per-row facts instead"
     );
   });
 
