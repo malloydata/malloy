@@ -64,7 +64,11 @@ jest.mock('@/component/util', () => ({
 import {
   getXAxisSettings,
   getChartLayoutSettings,
+  getHorizontalBarLayout,
+  getHorizontalBarPlotHeight,
 } from './chart-layout-settings';
+import type {ChartLayoutSettings} from './chart-layout-settings';
+import type {Config} from 'vega';
 import type {ChartSizeConfig} from '@/component/chart/resolve-chart-display';
 import type {RenderMetadata} from '@/component/render-result-metadata';
 import type {Field, NestField} from '@/data_tree';
@@ -383,5 +387,101 @@ describe('getChartLayoutSettings (dual-axis / combo)', () => {
       expect(s.yAxis.tickCount).toBeUndefined();
       expect(s.y2Axis!.tickCount).toBe(2);
     });
+  });
+});
+
+describe('getHorizontalBarLayout', () => {
+  beforeEach(() => {
+    resetScaleBehavior();
+    textWidths.clear();
+    textWidths.set('Short', 50);
+    textWidths.set('very long category label', 160);
+    textWidths.set('...', 10);
+    textWidths.set('0', 6);
+    textWidths.set('97', 20);
+    textWidths.set('100', 30);
+    // The scale stub returns this as the rounded-out ("nice") domain.
+    scaleBehavior.domain = [0, 100];
+  });
+
+  const measureField = {isBasic: () => false} as unknown as Field;
+
+  // Only the chart width is read from the ordinary layout.
+  function horizontal(maxCategoryLabel: string, vegaConfig?: Config) {
+    return getHorizontalBarLayout({
+      chartSettings: {totalWidth: 400} as unknown as ChartLayoutSettings,
+      maxCategoryLabel,
+      measureField,
+      measureDomain: [0, 97],
+      vegaConfig,
+    });
+  }
+
+  // Default paddings: label 6, category title 10, title height 12, plus the
+  // 4px label-to-title gap and 8px slack. So left = label band + 40.
+  // The label cap is 30% of the 400px chart width = 120px.
+
+  test('a short label is not cut off and sets the band width', () => {
+    const s = horizontal('Short');
+    expect(s.categoryAxis.labelLimit).toBe(0);
+    expect(s.categoryAxis.labelBand).toBe(50);
+    expect(s.categoryAxis.labelMaxBand).toBe(130); // cap + ellipsis
+    expect(s.padding.left).toBe(90);
+  });
+
+  test('a label over the 30% cap is cut off at the cap', () => {
+    const s = horizontal('very long category label');
+    expect(s.categoryAxis.labelLimit).toBe(120);
+    expect(s.categoryAxis.labelBand).toBe(130); // cap + ellipsis
+    expect(s.padding.left).toBe(170);
+  });
+
+  test('tick labels are measured from the rounded-out domain, not the data max', () => {
+    // The data max is 97 but the axis draws "100": right padding is half
+    // of "100" (30px), not half of "97" (20px).
+    const s = horizontal('Short');
+    expect(s.padding.right).toBe(15);
+    // Plot width 400 - 90 - 15 = 295; each tick needs 30 + 24 px.
+    expect(s.measureAxis.tickCount).toBe(5);
+    // Bottom: label height 12 + label padding 6 + title padding 16 + title 12.
+    expect(s.measureAxis.height).toBe(46);
+    expect(s.measureAxis.labelHeight).toBe(12);
+    expect(s.padding.bottom).toBe(46);
+  });
+
+  test('the bars share the chart height less the top room and the measure axis', () => {
+    const chartSettings = {totalHeight: 300} as unknown as ChartLayoutSettings;
+    // 300 - 16 top - 46 measure axis.
+    expect(getHorizontalBarPlotHeight(chartSettings)).toBe(238);
+    // A larger title padding makes the axis taller and the plot shorter.
+    expect(
+      getHorizontalBarPlotHeight(chartSettings, {axisX: {titlePadding: 26}})
+    ).toBe(228);
+  });
+
+  test('wide tick labels leave room at the right and get fewer ticks', () => {
+    scaleBehavior.domain = [0, 1000000];
+    textWidths.set('1000000', 50);
+    const s = horizontal('Short');
+    expect(s.padding.right).toBe(25);
+    // Plot width 400 - 90 - 25 = 285; each tick needs 50 + 24 px.
+    expect(s.measureAxis.tickCount).toBe(3);
+  });
+
+  test('title padding falls back to vegaConfig.title.offset', () => {
+    const s = horizontal('Short', {title: {offset: 20}});
+    expect(s.measureAxis.titlePadding).toBe(20);
+    expect(s.categoryAxis.titlePadding).toBe(24); // + 4px gap
+    expect(s.padding.left).toBe(50 + 6 + 20 + 12 + 4 + 8);
+  });
+
+  test('axisX/axisY title padding wins over title.offset', () => {
+    const s = horizontal('Short', {
+      title: {offset: 20},
+      axisX: {titlePadding: 3},
+      axisY: {titlePadding: 5},
+    });
+    expect(s.measureAxis.titlePadding).toBe(3);
+    expect(s.categoryAxis.titlePadding).toBe(9);
   });
 });

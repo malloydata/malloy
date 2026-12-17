@@ -10,6 +10,7 @@ import {walkFields} from '@/util';
 import {convertLegacyToVizTag} from '@/component/tag-utils';
 import {
   defaultBarChartSettings,
+  isBarChartOrient,
   type BarChartSettings,
 } from './bar-chart-settings';
 
@@ -107,6 +108,13 @@ export function getBarChartSettings(
   }
 
   const isStack = vizTag.has('stack');
+
+  // An unknown orient falls back to vertical; the validator reports it.
+  const orientText = vizTag.text('orient');
+  const orient =
+    orientText !== undefined && isBarChartOrient(orientText)
+      ? orientText
+      : defaultBarChartSettings.orient;
 
   // Parse top level tags from viz properties
   if (vizTag.text('x')) {
@@ -271,6 +279,7 @@ export function getBarChartSettings(
     yChannel,
     seriesChannel,
     isStack,
+    orient,
     interactive,
     hideReferences,
     disableEmbedded,
