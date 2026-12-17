@@ -119,7 +119,7 @@ export class PostgresDialect extends PostgresBase {
   }
 
   sqlAnyValue(groupSet: number, fieldName: string): string {
-    return `MAX(${fieldName})`;
+    return `MAX(CASE WHEN group_set=${groupSet} THEN ${fieldName} END)`;
   }
 
   mapFields(fieldList: DialectFieldList): string {
