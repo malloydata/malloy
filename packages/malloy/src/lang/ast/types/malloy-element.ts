@@ -298,10 +298,17 @@ export abstract class MalloyElement {
     }
   }
 
+  /** Iterative: a recursive generator's `yield*` chain costs size × depth. */
   *walk(): Generator<MalloyElement> {
-    for (const child of this.allChildren()) {
-      yield child;
-      yield* child.walk();
+    const stack = [this.allChildren()];
+    while (stack.length > 0) {
+      const child = stack[stack.length - 1].next();
+      if (child.done) {
+        stack.pop();
+      } else {
+        yield child.value;
+        stack.push(child.value.allChildren());
+      }
     }
   }
 
