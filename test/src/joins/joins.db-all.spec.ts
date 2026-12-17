@@ -46,6 +46,34 @@ it('join dependencies tracked from annotated references', async () => {
   });
 });
 
+describe('select: join.*', () => {
+  it('joins the join it reads through', async () => {
+    await expect(`
+      run: aircraft -> {
+        where: tail_num = 'N10036'
+        select: aircraft_models.*
+      }
+    `).toMatchResult(testModel, {
+      aircraft_model_code: '7100510',
+      manufacturer: 'PIPER',
+      model: 'J3C-65',
+    });
+  });
+
+  it('joins the join beside a field of the source', async () => {
+    await expect(`
+      run: aircraft -> {
+        where: tail_num = 'N10036'
+        select: tail_num, aircraft_models.*
+      }
+    `).toMatchResult(testModel, {
+      tail_num: 'N10036',
+      manufacturer: 'PIPER',
+      model: 'J3C-65',
+    });
+  });
+});
+
 it('joined filtered sources', async () => {
   await expect(`
       source: a_models is db.table('malloytest.aircraft_models') extend {
