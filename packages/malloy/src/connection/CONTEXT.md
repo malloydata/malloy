@@ -15,7 +15,7 @@ The connection subsystem provides database backend abstractions, a centralized r
 
 Any `tablePath` reaching a connection — through `fetchSchemaForTables`, a `virtualMap` entry, or a `BuildManifestEntry.tableName` — is supposed to already be the canonical SQL form produced by `Dialect.sqlValidateTableName`. The translator validates user-supplied paths at translation time (see `dialect/CONTEXT.md` → *Table-path validation contract*) and stores the canonical form on `StructDef.tablePath`; the compiler splices it into `FROM` clauses verbatim with no further quoting.
 
-Manifest paths are checked at `Manifest.update`/`loadText` and the runtime's manifest read and query path. The legacy `fetchSchemaForTable` adapter and `BaseConnection.fetchSchemaForTables` reject noncanonical paths for their connection's dialect. Virtual-map paths are checked at substitution in `QueryQuery.getStructSourceSQL`.
+Manifest paths are checked at `Manifest.update`/`loadText` and the runtime's manifest read and query path. The legacy `fetchSchemaForTable` adapter and `BaseConnection.fetchSchemaForTables` reject noncanonical paths for their connection's dialect. Virtual-map paths, and `relationBindings` table paths, are checked at substitution, in `QueryQuery.relationSQL` (a FROM or a join) and in `expandPersistableSource` (a `%{ }` embed), with the executing query's dialect.
 
 The validators live in `validate_table_path.ts`:
 

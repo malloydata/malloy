@@ -42,8 +42,15 @@ table", which registers every named source by its `sourceID`):
 - **`sourceID`** — the identity of this source's *own definition*. Set for every
   source in `DefineSource`. Unlike `as`, it is captured once at definition and
   preserved across imports, so it is stable identity. The persistence machinery
-  reads it (gated by `isPersistableSourceDef`); `extends` (persistable only)
-  points at the base source's `sourceID`.
+  reads it (gated by `isPersistableSourceDef`).
+- **`extends`** — the `sourceID` of the source this one was made from by
+  `extend`, set in `RefinedSource` for every kind of source (a `table()`
+  extension too). Persistence follows it only for persistable sources.
+- **`ancestors`** — every named source this one derives from, nearest first:
+  the source it extends or renames (`source: b is a` too), then that
+  source's own `ancestors`. Set in `RefinedSource` and `DefineSource`, so
+  the chain is in the IR itself, needs no source-id lookup, and survives
+  import (the registry holds only persistable dependencies of an import).
 - **`referenceID`** — set *only* when this source was created as an unmodified
   reference to another source (`source: a is b`, or a plain join), holding the
   `sourceID` of the *immediately* referenced source. Set in `NamedSource`
@@ -608,6 +615,67 @@ The compiler supports multiple SQL dialects through a plugin architecture.
 
 Each dialect has its own implementation in `packages/malloy/src/dialect/`.
 
+## Relation bindings: one relation map
+
+`PrepareResultOptions.relationBindings` is the relation map: for each base
+relation a query reads (the FROM, each join, and each persistable source a
+`%{ }` embeds) it decides which relation answers. `virtualMap` and
+`buildManifest` are normalized into it by `relationMapOf`
+(`relation_bindings.ts`): a `virtualMap` entry becomes a `virtual:` entry, a
+manifest entry a `build:` entry. The map-level rule `onMissingBuild`
+(`'refuse' | 'live'`, default `'live'`) says what a persistent source with no
+`build:` entry does; `buildManifest.strict: true` normalizes to `'refuse'`,
+and an explicit `onMissingBuild` wins when both are given. An explicit
+`relationBindings` entry wins a key a legacy option also supplies. Keys are
+made only with the helpers (`sourceBindingKey`, `buildBindingKey`,
+`tableBindingKey`, `virtualBindingKey`), which escape `\` and `:` in every
+part, so two different parts never spell one key. `QueryModelImpl.getStructFromRef` attaches the map to the options
+once per query; `lookupRelation` (`sql_compiled.ts`) is the one lookup, and
+`QueryQuery.relationSQL` and `expandPersistableSource` both call it.
+
+- **Keys**, tried in order, first hit wins: `source:<sourceID>` of the
+  relation's own source, then of each of its `ancestors` (nearest first);
+  then `build:<BuildID>` for a persistent source (computed only when the map
+  has `build:` entries or `onMissingBuild: 'refuse'`, and the connection has
+  a digest; the Runtime computes digests, and applies the persistence-flag
+  gate, whenever either holds, manifest or not);
+  then `table:<connection>:<tablePath>` for a `table()` relation, or
+  `virtual:<connection>:<name>` for a virtual one. The keys come from the
+  relation's IR alone, so a FROM, a join, a `%{ }` embed and an imported
+  source all resolve the same way. A composite is not a relation:
+  resolution replaces it with the chosen input's IR, so its own `source:`
+  key binds nothing; bind its inputs.
+- **Misses.** A persistent source with no entry under
+  `onMissingBuild: 'refuse'` is refused with `runtime-manifest-strict-miss`
+  and today's strict message. A virtual source with no entry
+  is `runtime-virtual-map-missing`. Anything else is read as declared.
+- Each entry remembers which option supplied it, so a bad `virtualMap` path
+  keeps `runtime-virtual-map-invalid`, and a manifest table name is not
+  re-checked per dialect (the Runtime checks it when it loads the manifest).
+- A malformed `relationBindings` entry (not an object, an unknown `kind`, a
+  field its kind does not take, a `table` with no `tablePath`, a `refused`
+  with no `message`) is `runtime-relation-binding-invalid`,
+  never read as live.
+- A `table` entry reads a bare table path, whichever input supplied it, so
+  it is a base table to a dialect that samples only base tables. On SQL
+  Server, a sampled `index` query over a source served from the manifest, or
+  over a virtual source served from the `virtualMap`, gets `TABLESAMPLE`;
+  before the map, both were read as derived relations and the sample was
+  ignored.
+- **`table`** reads another canonical table path, checked with
+  `sqlValidateTableName`.
+- **`live`** computes the relation from its own definition; no later key is
+  consulted, so a strict rule does not refuse it. On a virtual source it is
+  an error.
+- **`refused`** throws `runtime-relation-refused` with the host's message.
+- **Only `virtual:` entries enter a BuildID**, as `virtualMap` entries always
+  have: `buildIdOptions` keeps them and drops every other kind, so a BuildID
+  is the same whatever a host binds by `source:`, `build:` or `table:`. A
+  `virtual:` entry a persistent source depends on is read while its BuildID
+  is computed: a different table changes the BuildID, and a `refused` or
+  `live` entry throws there, even when the source has a stored table. A
+  missing `virtualMap` entry throws there today in the same way.
+
 ## Compilation Output
 
 The compiler produces two key outputs:
@@ -662,6 +730,7 @@ src/model/
 ├── field_instance.ts             # Field instances during compilation
 ├── join_instance.ts              # Join instances during compilation
 ├── persist_utils.ts              # Persistence/build-plan utilities ([doc/persist/internal.md](../doc/persist/internal.md))
+├── relation_bindings.ts          # Host relation bindings: keys, lookup, bound SQL
 ├── source_def_utils.ts           # SourceDef manipulation utilities
 ├── utils.ts                      # General compilation utilities (mkModelDef, etc.)
 ├── index.ts                      # Barrel exports

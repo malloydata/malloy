@@ -8,15 +8,34 @@ import type {
   GivenID,
   GivenUsage,
   PrepareResultOptions,
+  RelationBindings,
+  RelationMap,
   SQLSourceDef,
   SQLPhraseSegment,
   PersistableSourceDef,
   Query,
+  SourceDef,
   VirtualMap,
 } from './malloy_types';
-import {isSegmentSQL, isSegmentSource, safeRecordGet} from './malloy_types';
+import {
+  isPersistableSourceDef,
+  isSegmentSQL,
+  isSegmentSource,
+  safeRecordGet,
+} from './malloy_types';
 import {mkBuildID} from './source_def_utils';
 import {MalloyCompileError} from './malloy_compile_error';
+import {getDialect} from '../dialect';
+import type {RelationBindingHit} from './relation_bindings';
+import {
+  boundRelationSQL,
+  buildBindingKey,
+  firstHit,
+  kindKeys,
+  relationMapOf,
+  sourceKeys,
+  virtualBindingsOnly,
+} from './relation_bindings';
 
 /**
  * Callback type for compiling a Query to SQL.
@@ -92,78 +111,120 @@ function expandSegment(
  * build order would change the key, so this type cannot carry one;
  * `mkBuildTargets` takes it for the same reason.
  *
- * `virtualMap` decides which table a virtual source reads. `resolvedGivens`
- * is the value of every given the SQL reads, supplied or defaulted; both sides
- * produce it through `bindGivens`, so equal values give the same key and
- * different values give different keys.
+ * `virtualMap`, and the `virtual:` entries of `relationBindings`, decide
+ * which table a virtual source reads. `resolvedGivens` is the value of every
+ * given the SQL reads, supplied or defaulted; both sides produce it through
+ * `bindGivens`, so equal values give the same key and different values give
+ * different keys.
  */
 export interface BuildIdOptions {
   virtualMap?: VirtualMap;
+  relationBindings?: RelationBindings;
   resolvedGivens?: Map<GivenID, Expr>;
 }
 
 /** Project compile options down to what a BuildID is computed under. */
 export function buildIdOptions(opts: PrepareResultOptions): BuildIdOptions {
-  return {virtualMap: opts.virtualMap, resolvedGivens: opts.resolvedGivens};
+  return {
+    virtualMap: opts.virtualMap,
+    relationBindings: virtualBindingsOnly(opts.relationBindings),
+    resolvedGivens: opts.resolvedGivens,
+  };
 }
 
 /**
- * Ask the manifest what table backs a persistable source.
+ * The entry that decides how a base relation is read, from the one relation
+ * map (`relationMapOf`). The first key with an entry wins:
  *
- * Every place the compiler needs SQL for a persistable source goes through
- * here, so the rule is stated once: a source marked persistent is looked up
- * by BuildID, a hit yields the table, a miss under `strict` throws, and
- * anything else falls through to the source's own SQL.
+ * 1. `source:` its own sourceID, then each ancestor's, nearest first;
+ * 2. `build:` its BuildID, for a source marked persistent, when the map has
+ *    `build:` entries or a strict rule and the connection has a digest. A
+ *    miss under the strict rule is a `refused` entry;
+ * 3. `table:` for a `table()` relation;
+ * 4. `virtual:` for a virtual relation, where a miss is an error: a virtual
+ *    source has no definition of its own to fall back to.
  *
- * @return The table name, canonical SQL as the manifest supplied it, or
- *         undefined when the caller should emit the source's own SQL.
+ * Undefined means no entry: the caller reads the relation's own definition.
  */
-export function persistedTableFor(
+export function lookupRelation(
+  sd: SourceDef,
+  opts: PrepareResultOptions | undefined,
+  compileQuery: CompileQueryCallback
+): RelationBindingHit | undefined {
+  const map = relationMapOf(opts);
+  const bySource = firstHit(map, sourceKeys(sd));
+  if (bySource !== undefined) return bySource;
+  if (isPersistableSourceDef(sd)) {
+    const byBuild = buildHit(sd, map, opts ?? {}, compileQuery);
+    if (byBuild !== undefined) return byBuild;
+  }
+  const byKind = firstHit(map, kindKeys(sd));
+  if (byKind === undefined && sd.type === 'virtual') {
+    throw new MalloyCompileError(
+      `No virtual-map entry for virtual source '${sd.name}' ` +
+        `on connection '${sd.connection}'. ` +
+        'Supply the entry in `virtualMap` when compiling or running the model.',
+      'runtime-virtual-map-missing',
+      sd.location
+    );
+  }
+  return byKind;
+}
+
+/**
+ * A persistable source's `build:` entry. Its key is the BuildID of the
+ * source's SQL under `buildIdOptions`, so only `virtual:` entries reach it.
+ */
+function buildHit(
   source: PersistableSourceDef,
+  map: RelationMap,
   opts: PrepareResultOptions,
   compileQuery: CompileQueryCallback
-): string | undefined {
-  const {buildManifest, connectionDigests} = opts;
-  if (!buildManifest || !connectionDigests || !source.persistent) {
-    return undefined;
-  }
+): RelationBindingHit | undefined {
+  const {connectionDigests} = opts;
+  if (!source.persistent || !connectionDigests) return undefined;
+  if (!map.hasBuildEntries && map.strict === undefined) return undefined;
   const connDigest = safeRecordGet(connectionDigests, source.connection);
-  if (connDigest === undefined) {
-    return undefined;
-  }
+  if (connDigest === undefined) return undefined;
 
   const buildId = mkBuildID(
     connDigest,
     getSourceSQL(source, compileQuery, buildIdOptions(opts))
   );
-  const entry = buildManifest.entries[buildId];
-  if (entry) {
-    return entry.tableName;
-  }
+  const key = buildBindingKey(buildId);
+  const hit = firstHit(map, [key]);
+  if (hit !== undefined || map.strict === undefined) return hit;
 
-  if (buildManifest.strict) {
-    // `sourceID` is deleted, not inherited, when a source is modified, so it
-    // either names this source or is absent. `as` and `extends` survive a
-    // modification and would name the base, so neither stands in for it.
-    const named = source.sourceID
-      ? `Persisted source '${source.sourceID}'`
-      : 'Persisted source';
-    const perValue =
-      givenUsageOfRelation(source).length > 0
-        ? ' This source reads givens, and no table was built for the given ' +
-          'values this query supplies.'
-        : '';
-    const base =
-      `${named} not found in manifest (buildId: ${buildId}); ` +
-      'strict manifest mode forbids fallback to live compilation.' +
-      perValue;
-    throw new MalloyCompileError(
-      buildManifest.loadError ? `${base}\n  ${buildManifest.loadError}` : base,
-      'runtime-manifest-strict-miss',
-      source.location
-    );
-  }
-  return undefined;
+  // `sourceID` is deleted, not inherited, when a source is modified, so it
+  // either names this source or is absent. `as` and `extends` survive a
+  // modification and would name the base, so neither stands in for it.
+  const named = source.sourceID
+    ? `Persisted source '${source.sourceID}'`
+    : 'Persisted source';
+  const perValue =
+    givenUsageOfRelation(source).length > 0
+      ? ' This source reads givens, and no table was built for the given ' +
+        'values this query supplies.'
+      : '';
+  // The strict-manifest text is unchanged; a rule set by `onMissingBuild`,
+  // or with no manifest at all, says so instead of naming a manifest.
+  const {loadError, rule, manifest} = map.strict;
+  const missing = manifest
+    ? `not found in manifest (buildId: ${buildId})`
+    : `has no build: entry (buildId: ${buildId})`;
+  const why =
+    rule === 'strict'
+      ? 'strict manifest mode forbids fallback to live compilation.'
+      : "onMissingBuild: 'refuse' forbids fallback to live compilation.";
+  const base = `${named} ${missing}; ${why}${perValue}`;
+  return {
+    key,
+    binding: {
+      kind: 'refused',
+      message: loadError ? `${base}\n  ${loadError}` : base,
+    },
+    from: 'buildManifest',
+  };
 }
 
 /**
@@ -192,15 +253,15 @@ function expandPersistableSource(
   opts: PrepareResultOptions,
   compileQuery: CompileQueryCallback
 ): string {
-  // A segment has to be usable as a subquery, so a hit is wrapped.
-  const tableName = persistedTableFor(source, opts, compileQuery);
-  if (tableName !== undefined) {
-    return `(SELECT * FROM ${tableName})`;
+  // The relation map decides first, as it does in a FROM clause. A segment
+  // has to be usable as a subquery, so a table is wrapped.
+  const hit = lookupRelation(source, opts, compileQuery);
+  const bound =
+    hit && boundRelationSQL(hit, source, getDialect(source.dialect));
+  if (bound !== undefined) {
+    return bound.isTable ? `(SELECT * FROM ${bound.sql})` : bound.sql;
   }
-
-  // No manifest or not found - expand inline as subquery
-  const sql = getSourceSQL(source, compileQuery, opts);
-  return `(${sql})`;
+  return `(${getSourceSQL(source, compileQuery, opts)})`;
 }
 
 /**

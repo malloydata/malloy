@@ -9,7 +9,7 @@ import {
   isPersistableSourceDef,
   isSourceDef,
 } from '../../../model/malloy_types';
-import {mkSourceID} from '../../../model/source_def_utils';
+import {lineageThrough, mkSourceID} from '../../../model/source_def_utils';
 import {checkPersistAnnotation} from '../../../model/persist_utils';
 import {ErrorFactory} from '../error-factory';
 import type {HasParameter} from '../parameters/has-parameter';
@@ -79,6 +79,11 @@ export class DefineSource
       // defines its own shape (table/sql/query, or a modified/extended source,
       // which DynamicSpace cleared).
       entry.sourceID = mkSourceID(this.name, this.location?.url);
+      // An unmodified rename derives from the source it names, as an
+      // extension does; record it so the lineage reaches through renames.
+      if (entry.referenceID !== undefined) {
+        entry.ancestors = lineageThrough(entry.referenceID, entry.ancestors);
+      }
       if (isPersistableSourceDef(entry)) {
         entry.persistent = checkPersistAnnotation(entry).persist;
       }

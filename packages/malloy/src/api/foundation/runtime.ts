@@ -1426,12 +1426,28 @@ export class QueryMaterializer extends FluentState<PreparedQuery> {
         // Empty non-strict manifest — nothing to substitute, skip persistence checks
         buildManifest = undefined;
       }
-      if (buildManifest) {
+      // `build:` keys and a refusing `onMissingBuild` are looked up without a
+      // manifest, so they need the same digests and the same flag.
+      const buildKeys = [
+        ...(mergedOptions.relationBindings?.keys() ?? []),
+      ].some(key => key.startsWith('build:'));
+      const buildRule = buildKeys || mergedOptions.onMissingBuild === 'refuse';
+      if (buildManifest || buildRule) {
         // Resolved model annotations (the import/extend fold), so the
         // `experimental.persistence` flag carries across extend.
         const modelTag =
           preparedQuery.model.modelAnnotations.parseAsTag('!').tag;
         if (!modelTag.has('experimental', 'persistence')) {
+          if (buildRule) {
+            throw new MalloyCompileError(
+              '`relationBindings` has `build:` keys, or `onMissingBuild` is ' +
+                "'refuse', but the model is missing " +
+                '`##! experimental.persistence`. Add the flag to the model, ' +
+                'or leave both out for this query.',
+              'runtime-manifest-needs-persistence-flag',
+              undefined
+            );
+          }
           if (explicitManifest) {
             // Explicitly passed non-empty manifest requires persistence support
             throw new MalloyCompileError(
@@ -1446,7 +1462,7 @@ export class QueryMaterializer extends FluentState<PreparedQuery> {
           buildManifest = undefined;
         }
       }
-      if (buildManifest) {
+      if (buildManifest || buildRule) {
         const plan = preparedQuery.model.getBuildPlan();
         const connectionNames = new Set(
           Object.values(plan.sources).map(s => s.connectionName)

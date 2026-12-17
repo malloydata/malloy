@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import {withRelationMap} from './relation_bindings';
 import {QueryQuery} from './query_query';
 import type {
   ModelDef,
@@ -85,7 +86,9 @@ export class QueryModelImpl implements QueryModel, ModelRootInterface {
     sourceArguments: Record<string, Argument> | undefined,
     prepareResultOptions?: PrepareResultOptions
   ): QueryStruct {
-    prepareResultOptions ??= {};
+    // Normalize the relation options into one map here, where a query's
+    // options enter the compiler, so every relation below reads it.
+    prepareResultOptions = withRelationMap(prepareResultOptions ?? {});
     if (typeof structRef === 'string') {
       const ret = this.getStructByName(structRef);
       return new QueryStruct(

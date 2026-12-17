@@ -95,7 +95,8 @@ import {
 } from './field_instance';
 import type * as Malloy from '@malloydata/malloy-interfaces';
 import type {CompileQueryCallback} from './sql_compiled';
-import {getCompiledSQL, persistedTableFor} from './sql_compiled';
+import {getCompiledSQL, lookupRelation} from './sql_compiled';
+import {boundRelationSQL} from './relation_bindings';
 import {MalloyCompileError} from './malloy_compile_error';
 import {
   nestStrategy,
@@ -1033,87 +1034,73 @@ export class QueryQuery extends QueryField {
   }
 
   getStructSourceSQL(qs: QueryStruct, stageWriter: StageWriter): string {
+    return this.relationSQL(qs, stageWriter).sql;
+  }
+
+  /**
+   * The SQL a query reads a relation from, and whether it is a bare table
+   * (which a dialect may sample in place). The relation map (`relationMapOf`:
+   * `relationBindings`, `virtualMap` and `buildManifest` as one map) decides
+   * first; with no entry, or a `live` one, the relation's own kind does.
+   */
+  relationSQL(
+    qs: QueryStruct,
+    stageWriter: StageWriter
+  ): {sql: string; isTable: boolean} {
+    const sd = qs.structDef;
+    // Only a base relation can be bound: a table, virtual, SQL or query
+    // source. A pipeline stage, nest or composite is not a relation a host
+    // chooses.
+    if (
+      sd.type === 'table' ||
+      sd.type === 'virtual' ||
+      sd.type === 'sql_select' ||
+      sd.type === 'query_source'
+    ) {
+      const opts = qs.prepareResultOptions;
+      const hit = lookupRelation(sd, opts, this.isolatedQueryCompiler());
+      const bound = hit && boundRelationSQL(hit, sd, this.parent.dialect);
+      if (bound !== undefined) {
+        return bound;
+      }
+    }
+    return {
+      sql: this.ownRelationSQL(qs, stageWriter),
+      isTable: sd.type === 'table',
+    };
+  }
+
+  /** A relation's own SQL, when the relation map has no entry for it. */
+  private ownRelationSQL(qs: QueryStruct, stageWriter: StageWriter): string {
     switch (qs.structDef.type) {
       case 'table':
         // tablePath is canonical SQL — translator pre-validated.
         return qs.structDef.tablePath;
-      case 'virtual': {
-        const virtualMap = qs.prepareResultOptions?.virtualMap;
-        const tablePath = virtualMap
-          ?.get(qs.structDef.connection)
-          ?.get(qs.structDef.name);
-        if (tablePath === undefined) {
-          throw new MalloyCompileError(
-            `No virtual-map entry for virtual source '${qs.structDef.name}' ` +
-              `on connection '${qs.structDef.connection}'. ` +
-              'Supply the entry in `virtualMap` when compiling or running the model.',
-            'runtime-virtual-map-missing',
-            qs.structDef.location
-          );
-        }
-        // Check the binding immediately before SQL substitution, using the
-        // executing query's dialect. Other entries in the map may be unused.
-        const dialect = this.parent.dialect;
-        const checked = dialect.sqlValidateTableName(tablePath);
-        if (!checked.ok || checked.canonical !== tablePath) {
-          const reason = checked.ok
-            ? `use the canonical path ${checked.canonical}`
-            : checked.error;
-          throw new MalloyCompileError(
-            `virtualMap entry '${qs.structDef.connection}.${qs.structDef.name}' ` +
-              `has table path ${JSON.stringify(tablePath)}, which is not a ` +
-              `canonical table path for ${dialect.name}: ${reason}`,
-            'runtime-virtual-map-invalid',
-            qs.structDef.location
-          );
-        }
-        return tablePath;
-      }
       case 'composite':
         // TODO: throw an error here; not simple because we call into this
         // code currently before the composite source is resolved in some cases
         return '{COMPOSITE SOURCE}';
       case 'finalize':
         return qs.structDef.name;
-      case 'sql_select': {
-        // A hit is a table name, which is what a FROM clause wants; the
-        // inline form is a SELECT and has to be parenthesized to sit there.
-        const tableName = persistedTableFor(
-          qs.structDef,
-          qs.prepareResultOptions ?? {},
-          this.isolatedQueryCompiler()
-        );
-        if (tableName !== undefined) {
-          return tableName;
-        }
+      case 'sql_select':
+        // The inline form is a SELECT and has to be parenthesized to sit in
+        // a FROM clause.
         return `(${getCompiledSQL(
           qs.structDef,
           qs.prepareResultOptions ?? {},
           this.isolatedQueryCompiler()
         )})`;
-      }
       case 'nest_source':
         return qs.structDef.pipeSQL;
-      case 'query_source': {
-        const tableName = persistedTableFor(
-          qs.structDef,
-          qs.prepareResultOptions ?? {},
-          this.isolatedQueryCompiler()
-        );
-        if (tableName !== undefined) {
-          return tableName;
-        }
-
-        // Not in manifest - compile normally
-        const ret = this.compileQueryToStages(
+      case 'query_source':
+        return this.compileQueryToStages(
           qs.structDef.query,
           qs.prepareResultOptions,
           stageWriter,
           qs.parent !== undefined
-        );
-        return ret.lastStageName;
-      }
+        ).lastStageName;
       default:
+        // A virtual source with no entry already threw in `lookupRelation`.
         throw new Error(
           `Cannot create SQL StageWriter from '${activeName(qs.structDef)}' type '${qs.structDef.type}`
         );
@@ -1604,12 +1591,13 @@ export class QueryQuery extends QueryField {
     const [[, ji]] = this.rootResult.joins;
     const qs = ji.queryStruct;
     // Joins
-    let structSQL = this.getStructSourceSQL(qs, stageWriter);
+    const relation = this.relationSQL(qs, stageWriter);
+    let structSQL = relation.sql;
     if (isIndexSegment(this.firstSegment)) {
       structSQL = this.parent.dialect.sqlSampleTable(
         structSQL,
         this.firstSegment.sample,
-        qs.structDef.type === 'table'
+        relation.isTable
       );
       if (this.firstSegment.sample) {
         const d = this.parent.dialect;

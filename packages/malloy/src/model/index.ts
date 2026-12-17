@@ -54,6 +54,13 @@ export {
   givenUsageOfRelation,
 } from './sql_compiled';
 export type {BuildIdOptions} from './sql_compiled';
+export {
+  sourceBindingKey,
+  buildBindingKey,
+  tableBindingKey,
+  virtualBindingKey,
+  relationBindingKeys,
+} from './relation_bindings';
 export {MalloyCompileError} from './malloy_compile_error';
 export {
   mkSourceID,
