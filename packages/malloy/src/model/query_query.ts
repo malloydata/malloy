@@ -366,10 +366,10 @@ interface JoinQueryJoin {
   join: QueryStruct;
   rowKeys: string[];
   joinedKeys: string[][];
-  // The arrow's own `timezone:`, else that of the result which reads it,
-  // never the joined source's. It is set on every keyed stage; `makeQuery`
-  // gives the source's timezone only to a stage without `extend:`, and a
-  // keyed stage always extends the source with its keys.
+  // A query on a join's own `timezone:`, else that of the result which reads
+  // it, never the joined source's. It is set on every keyed stage;
+  // `makeQuery` gives the source's timezone only to a stage without
+  // `extend:`, and a keyed stage always extends the source with its keys.
   timezone: string | undefined;
   keys: string[];
   tailName: string;
@@ -3762,12 +3762,17 @@ export class QueryQuery extends QueryField {
     }
     const readBy = jq.readByClause;
     if (readBy !== undefined && readBy <= place) {
-      const by = activeName(clauses[readBy].structs[0].structDef);
+      const byDef = clauses[readBy].structs[0].structDef;
+      const by = activeName(byDef);
       const through = activeName(clauses[place].structs[0].structDef);
       throw new MalloyCompileError(
-        readBy === place
-          ? `A query on '${jq.name}' cannot be read in the join of '${by}', because its key reads '${by}'; read it outside that join`
-          : `A query on '${jq.name}' cannot be read by '${by}', which is joined before '${through}', the join its key reads`,
+        jq.kind === 'rows'
+          ? `The rows of the query on '${jq.name}' cannot be unnested here, because its key reads '${through}'; read them as an array, without unnesting them`
+          : isSourceDef(byDef) && (byDef.filterList?.length ?? 0) > 0
+            ? `'${by}' joins a source whose \`where:\` reads a query on '${jq.name}'; a source like that cannot be joined`
+            : readBy === place
+              ? `A query on '${jq.name}' cannot be read in the \`on:\` of '${by}', because its key reads '${by}'`
+              : `A query on '${jq.name}' cannot be read in the \`on:\` of '${by}', because its key reads '${through}', which is joined after '${by}'`,
         'join-query-placement',
         this.fieldDef.location
       );

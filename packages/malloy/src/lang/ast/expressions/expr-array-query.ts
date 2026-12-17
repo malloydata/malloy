@@ -4,6 +4,7 @@
  */
 
 import type {
+  QuerySegment,
   ArrayDef,
   ArrayQueryExpr,
   Expr,
@@ -27,6 +28,7 @@ import {
   activeName,
   arrayValueNotOneAggregate,
   expressionIsAggregate,
+  expressionIsScalar,
   hasExpression,
   mkFieldDef,
   fieldUsageFrom,
@@ -62,6 +64,7 @@ import type {View} from '../view-elements/view';
 import type {ExprIdReference} from './expr-id-reference';
 import type {MalloyElement} from '../types/malloy-element';
 import {DefineSource} from '../statements/define-source';
+import {SourceDesc} from '../types/source-desc';
 
 /**
  * `items -> { aggregate: price.sum() }`: a query run on the elements of an
@@ -262,13 +265,19 @@ export class ExprArrayQuery extends ExpressionDef {
     );
     const value = joinQueryNode(join, pipeline, false);
 
+    // A field with an error, reported where it is written, is left out of
+    // its stage; a stage written with no fields at all is `partial`.
+    if (
+      pipeline.some(st => isQuerySegment(st) && st.queryFields.length === 0)
+    ) {
+      return errorFor('a query on a join with an error in it');
+    }
     const [result] = outputStruct.fields;
     const [segment] = pipeline;
     if (arrayQueryReturnsValue(pipeline) && result !== undefined) {
       if (!TD.isAtomic(result)) {
-        return this.loggedErrorExpr(
-          'array-query-not-scalar',
-          `Internal error in the translator: the aggregate \`${result.name}\` of a query on a join is a ${result.type}, not a value`
+        throw this.internalError(
+          `the aggregate \`${result.name}\` of a query on a join is a ${result.type}, not a value`
         );
       }
       if (
@@ -283,8 +292,14 @@ export class ExprArrayQuery extends ExpressionDef {
       return joinQueryValue(value, TD.atomicDef(result), join.onGivens);
     }
     // Any other query gives rows, an array of records: the query compiler
-    // nests it in a query grouped by the keys. A last stage of only
-    // `aggregate:` would be a nest of one record.
+    // nests it in a query grouped by the keys. A last stage with no
+    // `group_by:` or `select:` would be a nest of one record.
+    if (pipeline.some(s => s.type === 'partial')) {
+      return this.loggedErrorExpr(
+        'join-query-shape',
+        `A query on '${name}' needs a \`group_by:\`, \`aggregate:\` or \`select:\``
+      );
+    }
     const other = pipeline.find(s => !isQuerySegment(s));
     if (other !== undefined) {
       return this.loggedErrorExpr(
@@ -293,12 +308,7 @@ export class ExprArrayQuery extends ExpressionDef {
       );
     }
     const last = pipeline[pipeline.length - 1];
-    if (
-      result === undefined ||
-      (isQuerySegment(last) &&
-        last.type === 'reduce' &&
-        arrayQueryOnlyAggregates(last))
-    ) {
+    if (result === undefined || (isQuerySegment(last) && !givesRows(last))) {
       return this.loggedErrorExpr(
         'join-query-shape',
         `A query on '${name}' gives one value from one stage of \`aggregate:\` with one field, or rows from a last stage with \`group_by:\` or \`select:\``
@@ -335,10 +345,11 @@ export class ExprArrayQuery extends ExpressionDef {
 
 /**
  * `exists orders -> { where: ...; having: ... }`: whether the rows a
- * `join_many` matches for the current row, after the `where:`, are there
- * and, grouped by the join's keys, pass the `having:`. A row the join
- * matches nothing for is false. The query compiler writes it as a query of
- * the keys which pass, joined to the row (`JoinQueryExpr.exists`).
+ * `join_many` matches for the current row, or the elements of an array of
+ * the row, after the `where:`, are there and pass the `having:`. A row with
+ * none is false. On a join, the query compiler writes it as a query of the
+ * keys which pass, joined to the row (`JoinQueryExpr.exists`); on an array,
+ * it is a query on the elements of one value (`existsInArray`).
  */
 export class ExprExists extends ExpressionDef {
   elementType = 'exists';
@@ -441,7 +452,7 @@ export class ExprExists extends ExpressionDef {
         if (outside !== undefined) {
           statement.logError(
             'exists-having-not-aggregate',
-            `A \`having:\` after \`exists\` reads '${outside}' only inside an aggregate of the rows of '${name}'; use \`where:\` to test each row`
+            `'${outside}' is read outside an aggregate in the \`having:\` after \`exists ${name} ->\`; put it inside an aggregate, or test each row with \`where:\``
           );
           continue;
         }
@@ -586,7 +597,8 @@ export class ExprExists extends ExpressionDef {
 
 /**
  * `value`, a query on a join, with a warning when it is declared in a
- * source: each query that reads it reads the whole joined source again. In a
+ * source's own fields, `where:` or views: each query that reads it reads the
+ * whole joined source again. In a
  * query it is a question asked once; in a model, facts about each row are a
  * source joined with `join_one`, read once. `#! nowarn=join_query_cost`
  * silences it.
@@ -598,12 +610,18 @@ function warnedInSource(
   value: ExprValue
 ): ExprValue {
   if (value.type === 'error') return value;
+  // Only in a source's own definitions, inside its `extend { ... }`: a
+  // source defined by a query, `source: facts is users -> { ... }`, is the
+  // source of per-row facts the warning recommends.
+  let inDefinitions = false;
   for (let p = el.parent; p; p = p.parent) {
+    if (p instanceof SourceDesc) inDefinitions = true;
     if (p instanceof DefineSource) {
+      if (!inDefinitions) break;
       const {name} = join;
       el.logWarning(
         'join-query-cost',
-        `\`${how === '->' ? '' : 'exists '}${name} -> { … }\` in a source reads all of '${name}' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! nowarn=join_query_cost\``
+        `\`${how === '->' ? '' : 'exists '}${name} -> { ... }\` in a source reads all of '${name}' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! nowarn=join_query_cost\``
       );
       break;
     }
@@ -613,9 +631,9 @@ function warnedInSource(
 
 /**
  * A field of `source` which `e`, a `having:` after `exists`, reads outside
- * an aggregate or an aggregate function, other than a measure: the keyed query is grouped by the
- * join's keys alone, so it would read a column that is neither grouped nor
- * aggregated.
+ * an aggregate or an aggregate function, other than a measure: the keyed
+ * query is grouped by the join's keys alone, so it would read a column that
+ * is neither grouped nor aggregated.
  */
 function fieldOutsideAggregate(e: Expr, source: SourceDef): string | undefined {
   if (
@@ -641,6 +659,23 @@ function fieldOutsideAggregate(e: Expr, source: SourceDef): string | undefined {
   return undefined;
 }
 
+/**
+ * Whether `stage`, the last of a query on a join, gives rows: a `select:`,
+ * or a `group_by:` among its fields. `aggregate:`, `nest:` and
+ * `calculate:` alone give one row, a record.
+ */
+function givesRows(stage: QuerySegment): boolean {
+  return (
+    stage.type === 'project' ||
+    stage.queryFields.some(
+      f =>
+        f.type === 'fieldref' ||
+        (f.type !== 'turtle' &&
+          (!hasExpression(f) || expressionIsScalar(f.expressionType)))
+    )
+  );
+}
+
 /** A join_many queried with `->` or tested with `exists`. */
 interface QueriedJoin {
   name: string;
@@ -649,7 +684,8 @@ interface QueriedJoin {
   // The join, from the row the query is written in.
   path: string[];
   keys: {joined: string[]; row: Expr}[];
-  // The givens the join's `on:` reads, which the row's side of a key can.
+  // The givens the join's `on:` reads, which the row's side of a key can
+  // read too.
   onGivens: GivenUsage;
 }
 
@@ -729,6 +765,7 @@ function queriedJoin(
     entry.join.joinOn !== undefined;
   if (
     (on === undefined && written) ||
+    (entry instanceof JoinSpaceField && entry.join.onFailed) ||
     (on !== undefined && [...exprWalk(on)].some(e => e.node === 'error'))
   ) {
     return {
@@ -891,9 +928,9 @@ function expandedPipeline(
 /**
  * What the first stage of a query on an array reads from the elements: the
  * field usage of the stage's own `refSummary`, re-rooted through the array,
- * `arrayPath`. Each path is a weak reference
- * (`inPlaceDepth`): it names the array and the element fields it reads, and
- * activates no join from the array down. Expanding the row's query follows
+ * `arrayPath`. Each path is a weak reference (`inPlaceDepth`): it names the
+ * array and the element fields it reads, and activates no join from the
+ * array down. Expanding the row's query follows
  * a computed element field from there, keeping it weak.
  *
  * What the stage needs to compute its own aggregates, over the elements, is
@@ -972,9 +1009,9 @@ function joinKeys(
 
 /**
  * `segment`, with a measure of `source`, or of the stage's own `extend:`,
- * named alone in `aggregate:`
- * (`aggregate: order_count`) written as a field computed from it
- * (`order_count is order_count`), which says that it is an aggregate.
+ * named alone in `aggregate:` (`aggregate: order_count`), written as a field
+ * computed from it (`order_count is order_count`), which says that it is an
+ * aggregate.
  */
 function namedMeasures(segment: PipeSegment, source: SourceDef): PipeSegment {
   if (!isQuerySegment(segment) || segment.type !== 'reduce') return segment;

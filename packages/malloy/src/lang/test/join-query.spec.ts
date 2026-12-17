@@ -168,7 +168,7 @@ describe('queries on a join_many', () => {
         run: by_self -> { group_by: top.ai }
       `)
     ).toThrow(
-      "A query on 'o' cannot be read by 'top', which is joined before 'self', the join its key reads"
+      "The rows of the query on 'o' cannot be unnested here, because its key reads 'self'; read them as an array, without unnesting them"
     );
   });
 
@@ -182,6 +182,60 @@ describe('queries on a join_many', () => {
     `;
     expect(m).toTranslate();
     expect(dimension(m, 'n')).toMatchObject({type: 'number'});
+  });
+
+  test.each([
+    ['only a nest:', '{ nest: by_ai is { group_by: ai } }'],
+    [
+      'aggregate: and calculate:',
+      '{ aggregate: c is count(); calculate: r is rank() }',
+    ],
+    [
+      'aggregate: and nest:',
+      '{ aggregate: c is count(); nest: x is { group_by: ai } }',
+    ],
+    [
+      'a later stage of aggregate: and nest:',
+      '{ group_by: ai } -> { aggregate: c is count(); nest: x is { group_by: ai } }',
+    ],
+  ])('a last stage of %s is refused', (_name, query) => {
+    expect(withOrders`
+        dimension: n is ${`orders -> ${query}`}
+      }
+    `).toLog(
+      errorMessage(
+        "A query on 'orders' gives one value from one stage of `aggregate:` with one field, or rows from a last stage with `group_by:` or `select:`"
+      )
+    );
+  });
+
+  test.each([['{ }'], ['{ where: ai > 5 }'], ['{ limit: 5 }']])(
+    'a query with no fields, %s, is refused',
+    query => {
+      expect(withOrders`
+        dimension: n is ${`orders -> ${query}`}
+      }
+    `).toLog(
+        errorMessage(
+          "A query on 'orders' needs a `group_by:`, `aggregate:` or `select:`"
+        )
+      );
+    }
+  );
+
+  test('an error in the query is reported once', () => {
+    expect(withOrders`
+        dimension: n is orders -> { aggregate: c is max(nope) }
+      }
+    `).toLog(errorMessage("'nope' is not defined"));
+  });
+
+  test("an error in the join's on: is reported once", () => {
+    expect(withOrders`
+        join_many: o2 is ab on o2.ats = ad
+        dimension: n is o2 -> { aggregate: c is count() }
+      }
+    `).toLog(errorMessage('Cannot compare a timestamp to a date'));
   });
 
   test('a stage which is not group_by:, aggregate: or select: is refused', () => {
@@ -214,7 +268,7 @@ describe('queries on a join_many', () => {
     `).toLog(errorMessage('join conditions must be boolean expressions'));
   });
 
-  test('an arrow read in the join of the struct its key reads is refused', () => {
+  test('a joined source whose where: reads a query on its own join is refused', () => {
     expect(() =>
       compiledSQL(withOrders`
         }
@@ -228,7 +282,7 @@ describe('queries on a join_many', () => {
         run: outer -> { group_by: picky.astr }
       `)
     ).toThrow(
-      "A query on 'orders' cannot be read in the join of 'picky', because its key reads 'picky'; read it outside that join"
+      "'picky' joins a source whose `where:` reads a query on 'orders'; a source like that cannot be joined"
     );
   });
 
@@ -550,7 +604,7 @@ describe('queries on a join_many', () => {
       }
     `).toLog(
       errorMessage(
-        "A `having:` after `exists` reads 'ai' only inside an aggregate of the rows of 'o'; use `where:` to test each row"
+        "'ai' is read outside an aggregate in the `having:` after `exists o ->`; put it inside an aggregate, or test each row with `where:`"
       )
     );
   });
@@ -603,7 +657,7 @@ describe('queries on a join_many', () => {
   describe('in a model', () => {
     const cost = (how: string) =>
       warningMessage(
-        `\`${how}o -> { … }\` in a source reads all of 'o' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! nowarn=join_query_cost\``
+        `\`${how}o -> { ... }\` in a source reads all of 'o' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! nowarn=join_query_cost\``
       );
 
     test('a query on a join declared in a source is warned', () => {
@@ -640,6 +694,18 @@ describe('queries on a join_many', () => {
         run: u extend {
           dimension: m is o -> { aggregate: c is count() }
         } -> { group_by: m }
+      `).toTranslate();
+    });
+
+    test('a source defined by a query is not warned', () => {
+      expect(model`
+        ##! experimental.array_queries
+        source: u is a extend {
+          join_many: o is ab on o.astr = astr
+        }
+        source: facts is u -> {
+          group_by: astr, k is o -> { aggregate: c is count() }
+        }
       `).toTranslate();
     });
 

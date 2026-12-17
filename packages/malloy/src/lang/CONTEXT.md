@@ -241,8 +241,9 @@ of the source which declares the join.
   never activated.
 - A join reached through a path (`user.orders -> { ... }`) is refused.
 - Inside the source that declares the join, the join's `on:` is translated
-  after the source's fields; a query on the join written in its own `on:` is
-  refused.
+  after the source's fields, or earlier, when a field which holds a query on
+  the join is translated (`fieldDefWithOn`); a query on the join written in
+  its own `on:` is refused.
 - The query's first stage also reads the joined side of the keys, so the
   joins a key's definition reads are joined in the query on the join.
 

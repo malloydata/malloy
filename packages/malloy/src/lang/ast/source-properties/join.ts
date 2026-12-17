@@ -40,13 +40,20 @@ export abstract class Join
   // Set while the join's `on:` is translated, so that a query on the join
   // inside its own `on:` is refused rather than translating the `on:` again.
   translatingOn = false;
+  // Translating the `on:` logged an error, so a query on the join need
+  // not report its keys too.
+  onFailed = false;
 
   translateOn(outer: FieldSpace, inStruct: JoinFieldDef): void {
+    const errors = () =>
+      this.logger.getLog().filter(m => m.severity === 'error').length;
+    const before = errors();
     this.translatingOn = true;
     try {
       this.fixupJoinOn(outer, inStruct);
     } finally {
       this.translatingOn = false;
+      this.onFailed ||= errors() > before;
     }
   }
   readonly isNoteableObj = true;

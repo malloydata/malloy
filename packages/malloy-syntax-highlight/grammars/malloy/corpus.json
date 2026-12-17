@@ -547,6 +547,17 @@
       ]
     },
     {
+      "name": "keyword coverage: exists",
+      "code": "where: exists orders -> { where: x > 1 }",
+      "expect": [
+        {
+          "text": "exists",
+          "lexer": "EXISTS",
+          "scope": "keyword.operator.malloy"
+        }
+      ]
+    },
+    {
       "name": "distinct is an expression keyword inside count(distinct …)",
       "code": "aggregate: c is count(distinct flight_id)",
       "expect": [

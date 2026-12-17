@@ -238,7 +238,7 @@ describe('where a keyed join goes in FROM', () => {
 });
 
 describe('timezones', () => {
-  it("an arrow's own timezone: is its own", async () => {
+  it("a query on a join's own timezone: is its own", async () => {
     await expect(`
       run: carriers_with_flights -> {
         where: code = 'AA'
@@ -269,7 +269,7 @@ describe('timezones', () => {
     `).toMatchResult(testModel, {n: 158});
   });
 
-  it("the row query's timezone: reaches the arrow", async () => {
+  it("the row query's timezone: reaches a query on a join", async () => {
     await expect(`
       run: carriers_with_flights -> {
         timezone: 'Asia/Tokyo'
