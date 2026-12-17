@@ -1,0 +1,37 @@
+// An explicit viz wins over every chart tag on the same field.
+
+source: products is duckdb.table("static/data/products.parquet") extend {
+  measure:
+    product_count is count()
+    avg_retail is retail_price.avg()
+    total_retail is retail_price.sum()
+    avg_cost is cost.avg()
+
+  #(story) story="viz=table over big_value"
+  # big_value viz=table
+  view: viz_table_over_big_value is {
+    aggregate: product_count, avg_retail
+  }
+
+  #(story) story="viz=scatter over bar_chart"
+  # bar_chart viz=scatter
+  view: viz_scatter_over_bar is {
+    group_by: brand
+    aggregate: avg_retail, avg_cost
+    limit: 40
+  }
+}
+
+source: state_sales is duckdb.sql("""
+  SELECT * FROM (VALUES
+    ('California', 39538), ('Texas', 29145), ('Florida', 21538),
+    ('New York', 20201), ('Illinois', 12812), ('Washington', 7614)
+  ) AS t(state, sales)
+""") extend {
+  #(story) story="viz=table over shape_map"
+  # shape_map viz=table
+  view: viz_table_over_shape_map is {
+    group_by: state
+    aggregate: total_sales is sales.sum()
+  }
+}
