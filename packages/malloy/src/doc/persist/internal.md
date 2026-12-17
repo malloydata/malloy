@@ -53,7 +53,7 @@ string: generated under the same context, through the same code path, never
 finalized, and never with a manifest in hand. Enforced by routing both through
 `PersistSource._compileSQL` under a `BuildIdOptions` — a type that cannot carry
 a manifest — with the given values bound by `bindGivens` on both sides
-(`mkBuildTargets` for the build, `persistedTableFor` for the query). Pinned by
+(`mkBuildTargets` for the build, `lookupRelation` for the query). Pinned by
 `persist.spec.ts` ("and the query finds the table the plan named", and the
 per-value tests under "a persisted source that reads a given").
 
@@ -201,14 +201,19 @@ Each target closes over the options and the digests it was keyed with, so
 
 ### Substitution
 
-`persistedTableFor` (`model/sql_compiled.ts`) is the only lookup. It runs for a
-`persistent` source when the compile has both a manifest and connection
-digests, recomputes the key under `buildIdOptions(opts)` — the query's context
-minus the manifest — and returns the table name on a hit, throws
-`runtime-manifest-strict-miss` on a strict miss, and returns nothing otherwise
-so the caller emits the source's own SQL. Its two callers are
-`getStructSourceSQL` (`model/query_query.ts`), for the FROM clause and joins,
-and `expandPersistableSource` (`model/sql_compiled.ts`), for `%{ }` segments.
+`lookupRelation` (`model/sql_compiled.ts`) is the only lookup, over the one
+relation map that `relationBindings`, `virtualMap` and the manifest are
+normalized into (see `model/CONTEXT.md`). For a `persistent` source, when the
+map has `build:` entries or a strict rule and the compile has connection
+digests, it recomputes the key under `buildIdOptions(opts)` — the query's
+context minus the manifest — and looks up `build:<BuildID>`. A miss under a
+strict manifest is a refusal with `runtime-manifest-strict-miss`; otherwise
+the caller emits the source's own SQL. Its two callers are `relationSQL`
+(`model/query_query.ts`), for the FROM clause and joins, and
+`expandPersistableSource` (`model/sql_compiled.ts`), for `%{ }` segments. A
+`source:` entry is tried first, so a bound source (`table`, `live` or
+`refused`) never reaches its `build:` key, and a strict manifest does not
+throw for it. Only `virtual:` entries are part of a BuildID.
 `QueryQueryRaw` does not look up: a `conn.sql(...)` at the run site is unnamed
 and so never persistent.
 
@@ -277,7 +282,7 @@ Where a name lives.
 |---|---|---|
 | `BuildID` | `model/malloy_types.ts` | Manifest key: hash of connection digest and SQL |
 | `BuildManifest` | `model/malloy_types.ts` | `BuildID` → table name, plus `strict` and `loadError` |
-| `BuildIdOptions` | `model/sql_compiled.ts` | The context a BuildID's SQL is generated under: `virtualMap`, `resolvedGivens` |
+| `BuildIdOptions` | `model/sql_compiled.ts` | The context a BuildID's SQL is generated under: `virtualMap`, `virtual:` bindings, `resolvedGivens` |
 | `BuildTarget` | `api/foundation/types.ts` | One table, every source that maps onto it, `buildSQL()`, `readsGivens` |
 | `BuildTargetOptions` | `api/foundation/types.ts` | A build's givens and `virtualMap`, over the Runtime's |
 | `BuildTargets` | `api/foundation/types.ts` | What `getBuildTargets` returns |
@@ -315,7 +320,7 @@ Where a name lives.
 | `mkSourceID`, `mkBuildID` | `model/source_def_utils.ts` | Identity constructors |
 | `resolveSourceID`, `resolveSourceRef` | `model/source_def_utils.ts` | Registry lookup |
 | `isPersistableSourceDef` | `model/malloy_types.ts` | The persistable test |
-| `persistedTableFor` | `model/sql_compiled.ts` | The lookup: BuildID → table, or the strict throw |
+| `lookupRelation` | `model/sql_compiled.ts` | The lookup over the one relation map: `source:`, `build:`, `table:`, `virtual:`, or the strict refusal |
 | `buildIdOptions` | `model/sql_compiled.ts` | A query's context minus the manifest |
 | `Model.getBuildPlan`, `findPersistentDependencies`, `minimalBuildGraph` | `api/foundation/core.ts`, `model/persist_utils.ts` | *deprecated* |
 

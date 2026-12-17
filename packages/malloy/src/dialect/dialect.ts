@@ -6,6 +6,7 @@
 import type {
   Expr,
   Sampling,
+  RelationSnapshot,
   AtomicTypeDef,
   MeasureTimeExpr,
   TimeExtractExpr,
@@ -1365,6 +1366,24 @@ export abstract class Dialect {
     _func: (valNames: string[]) => string
   ) {
     return 'sqlAggDistinct called but not implemented';
+  }
+
+  /**
+   * The table at `tablePath` as of `snapshot`, as SQL that can follow
+   * `SELECT * FROM`; undefined when this dialect cannot read that kind of
+   * snapshot, which the compiler reports as
+   * `runtime-relation-snapshot-unsupported`.
+   *
+   * `tablePath` is canonical for this dialect. The compiler has checked the
+   * snapshot before calling: a `version` or `offsetSeconds` is a non-negative
+   * safe integer, and a `timestamp` is normalized to
+   * `YYYY-MM-DD HH:MM:SS[.fff…]+HH:MM`, so it can be quoted as is.
+   */
+  sqlTableSnapshot(
+    _tablePath: string,
+    _snapshot: RelationSnapshot
+  ): string | undefined {
+    return undefined;
   }
 
   // onBaseTable: the source is a table the engine can sample in place; a

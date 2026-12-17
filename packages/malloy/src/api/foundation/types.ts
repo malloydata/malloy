@@ -4,7 +4,14 @@
  */
 
 import type {EventStream} from '../../runtime_types';
-import type {BuildID, BuildManifest, GivenValue, VirtualMap} from '../../model';
+import type {
+  BuildID,
+  BuildManifest,
+  GivenValue,
+  RelationBindings,
+  OnMissingBuild,
+  VirtualMap,
+} from '../../model';
 import type {LogMessage} from '../../lang';
 import type {PersistSource} from './core';
 
@@ -74,6 +81,20 @@ export interface CompileQueryOptions {
   /** Map from connectionName → virtualName → tablePath for virtual source resolution */
   virtualMap?: VirtualMap;
   givens?: Record<string, GivenValue>;
+  /**
+   * The relation map: which relation answers for a source or table, decided
+   * by the host at SQL generation: a table (optionally at a snapshot), the
+   * live definition, or a refusal. `virtualMap` and `buildManifest` are
+   * normalized into it; an entry here wins a key either also supplies.
+   */
+  relationBindings?: RelationBindings;
+  /**
+   * What a persistent source with no `build:` entry does: `'live'` computes
+   * it, `'refuse'` refuses it (`runtime-manifest-strict-miss`).
+   * `buildManifest.strict: true` means `'refuse'`; when both are given, this
+   * wins. Default `'live'`.
+   */
+  onMissingBuild?: OnMissingBuild;
 }
 
 // =============================================================================

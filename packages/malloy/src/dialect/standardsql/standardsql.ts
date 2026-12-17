@@ -6,6 +6,7 @@
 import {indent} from '../../model/utils';
 import type {
   Sampling,
+  RelationSnapshot,
   AtomicTypeDef,
   TypecastExpr,
   RegexMatchExpr,
@@ -496,6 +497,23 @@ ${indent(sql)}
       return measured;
     }
     throw new Error(`Measure '${measure.units} not implemented`);
+  }
+
+  // Time travel reads an instant within the table's time-travel window.
+  sqlTableSnapshot(
+    tablePath: string,
+    snapshot: RelationSnapshot
+  ): string | undefined {
+    if ('timestamp' in snapshot) {
+      return `${tablePath} FOR SYSTEM_TIME AS OF TIMESTAMP '${snapshot.timestamp}'`;
+    }
+    if ('offsetSeconds' in snapshot) {
+      return (
+        `${tablePath} FOR SYSTEM_TIME AS OF ` +
+        `TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${snapshot.offsetSeconds} SECOND)`
+      );
+    }
+    return undefined;
   }
 
   sqlSampleTable(tableSQL: string, sample: Sampling | undefined): string {

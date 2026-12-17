@@ -121,6 +121,10 @@ export type {
   BuildManifestEntry,
   GivenValue,
   VirtualMap,
+  RelationBinding,
+  RelationBindingKey,
+  RelationBindings,
+  RelationSnapshot,
 } from './model';
 export {
   isSourceDef,
@@ -291,3 +295,9 @@ export {Reference} from './api/foundation';
 export type {ReferenceKind} from './api/foundation';
 export type {ImportLocation} from './model';
 export {makeDigest} from './model';
+export {
+  sourceBindingKey,
+  buildBindingKey,
+  tableBindingKey,
+  virtualBindingKey,
+} from './model';

@@ -8,10 +8,8 @@ import type {
   AnnotationsDef,
   SourceDef,
 } from '../../../model/malloy_types';
-import {
-  expressionIsCalculation,
-  isPersistableSourceDef,
-} from '../../../model/malloy_types';
+import {expressionIsCalculation} from '../../../model/malloy_types';
+import {lineageThrough} from '../../../model/source_def_utils';
 
 import {RefinedSpace} from '../field-space/refined-space';
 import type {HasParameter} from '../parameters/has-parameter';
@@ -118,9 +116,7 @@ export class RefinedSource extends Source {
     const paramSpace = pList ? new ParameterSpace(pList) : undefined;
     const baseSourceDef = this.source.getSourceDef(paramSpace);
     // Track the sourceID of the base source for extends tracking
-    const baseSourceID = isPersistableSourceDef(baseSourceDef)
-      ? baseSourceDef.sourceID
-      : undefined;
+    const baseSourceID = baseSourceDef.sourceID;
     const from = {...baseSourceDef};
     const includeState = processIncludeList(this.includeList, from);
     const thisIncludeState = getIncludeStateForJoin([], includeState);
@@ -178,10 +174,17 @@ export class RefinedSource extends Source {
         }
       }
     }
-    // Track extension relationship for persistence dependency tracking
-    // If the base source has a sourceID, record it in extends
-    if (baseSourceID && isPersistableSourceDef(retStruct)) {
+    // Record the base this source extends, and the whole lineage through
+    // it, for every kind of source. Persistence follows `extends` for
+    // persistable sources; `ancestors` carries the chain in the IR itself.
+    if (baseSourceID) {
       retStruct.extends = baseSourceID;
+    }
+    const ancestors = lineageThrough(baseSourceID, baseSourceDef.ancestors);
+    if (ancestors) {
+      retStruct.ancestors = ancestors;
+    } else {
+      delete retStruct.ancestors;
     }
 
     if (moreFilters) {

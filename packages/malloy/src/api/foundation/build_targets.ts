@@ -183,7 +183,7 @@ function addUnique(into: string[], seen: Set<string>, keys: string[]): void {
  * @param connectionDigests One digest per connection named by a persist source
  * @param buildIdOpts What every BuildID's SQL is generated under.
  *   `BuildTarget.buildSQL` generates its SQL under the same options, and
- *   `persistedTableFor` recomputes the key under a query's.
+ *   `lookupRelation` recomputes the key under a query's.
  */
 export function mkBuildTargets(
   walk: ResolvedNode[],

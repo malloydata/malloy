@@ -124,6 +124,7 @@ export function mkQuerySourceDef(
     // sourceID: undefined,
     // referenceID: undefined,
     // extends: undefined,
+    // ancestors: undefined,
     // persistent: undefined,
   };
 }
@@ -176,6 +177,7 @@ export function mkSQLSourceDef(
     // sourceID: undefined,
     // referenceID: undefined,
     // extends: undefined,
+    // ancestors: undefined,
     // persistent: undefined,
   };
 }
@@ -198,6 +200,21 @@ export function mkTableSourceDef(
     dialect,
     fields,
   };
+}
+
+/**
+ * The ancestors of a source derived from `base`: `base`, then `base`'s own
+ * ancestors, without repeats. Undefined when there are none.
+ */
+export function lineageThrough(
+  base: SourceID | undefined,
+  baseAncestors: SourceID[] | undefined
+): SourceID[] | undefined {
+  const chain = base === undefined ? [] : [base];
+  for (const id of baseAncestors ?? []) {
+    if (!chain.includes(id)) chain.push(id);
+  }
+  return chain.length > 0 ? chain : undefined;
 }
 
 // =============================================================================

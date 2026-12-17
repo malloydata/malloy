@@ -1189,6 +1189,45 @@ describe('source:', () => {
       }
     });
 
+    test('extending a table source sets extends, through every level', () => {
+      const m = new TestTranslator(`
+        source: base_tbl is _db_.table('aTable')
+        source: ext_one is base_tbl extend { dimension: one is 1 }
+        source: ext_two is ext_one extend { dimension: two is 2 }
+      `);
+      expect(m).toTranslate();
+      const base = m.getSourceDef('base_tbl');
+      const one = m.getSourceDef('ext_one');
+      const two = m.getSourceDef('ext_two');
+      expect(one?.type).toBe('table');
+      expect(base?.extends).toBeUndefined();
+      expect(one?.extends).toBe(base?.sourceID);
+      expect(two?.extends).toBe(one?.sourceID);
+      expect(base?.ancestors).toBeUndefined();
+      expect(one?.ancestors).toEqual([base?.sourceID]);
+      expect(two?.ancestors).toEqual([one?.sourceID, base?.sourceID]);
+    });
+
+    test('an unmodified rename has the source it names as an ancestor', () => {
+      const m = new TestTranslator(`
+        source: base_tbl is _db_.table('aTable')
+        source: ext_one is base_tbl extend { dimension: one is 1 }
+        source: renamed is ext_one
+        source: ext_renamed is renamed extend { dimension: two is 2 }
+      `);
+      expect(m).toTranslate();
+      const id = (n: string) => m.getSourceDef(n)?.sourceID;
+      expect(m.getSourceDef('renamed')?.ancestors).toEqual([
+        id('ext_one'),
+        id('base_tbl'),
+      ]);
+      expect(m.getSourceDef('ext_renamed')?.ancestors).toEqual([
+        id('renamed'),
+        id('ext_one'),
+        id('base_tbl'),
+      ]);
+    });
+
     test('defined source sets as property, preserves name from base', () => {
       // When defining a source, 'as' should be set to the new name
       // 'name' should be preserved from the base (it may contain important info like SQL)
