@@ -521,8 +521,9 @@ as a tail query on DuckDB, with its flags flipped, and compares the results.
 that reads one joins a keyed query: a query on the joined source grouped by
 the join's keys, joined back to the row on them. One-value queries on the
 same join of the same row, in one timezone, share one keyed query, except
-one with its own `extend:`. An `exists`, or a query that gives rows, has its
-own keyed query, which identical ones written elsewhere share.
+that one with its own `extend:` shares only with an identical one. An
+`exists`, or a query that gives rows, has its own keyed query, which
+identical ones written elsewhere share.
 
 Invariants:
 

@@ -350,8 +350,8 @@ interface Stream {
 
 /**
  * A keyed query: a query on the rows of a join, grouped by the join's keys,
- * which a stage joins to its rows on those keys (`joinQueryJoins`). What
- * every kind has; each kind is one of `KeyedQuery`.
+ * which a stage joins to its rows on those keys (`joinQueryJoins`). These
+ * are the fields of every kind of `KeyedQuery`.
  */
 interface KeyedQueryBase {
   // What tells two keyed queries of a kind apart; equal ones share one.
@@ -371,8 +371,11 @@ interface KeyedQueryBase {
   // The structs of the stage's FROM which its row keys read; it is joined
   // after them.
   structsRead: Set<QueryStruct>;
-  // The first clause of the stage's FROM which reads it, if any.
+  // The first clause of the stage's FROM which reads it, if any, and the
+  // part of that clause which reads it: a join's `on:`, the `where:` of the
+  // source it joins, or otherwise an unnest.
   readByClause?: number;
+  readByPart?: 'on' | 'where';
 }
 
 /**
@@ -570,6 +573,9 @@ export class QueryQuery extends QueryField {
   // and while they are, the index of the clause being written.
   private fromClauses: FromClause[] | undefined;
   private writingFromClause: number | undefined;
+  // The part of the join `writingFromClause` writes: its `on:`, or the
+  // `where:` of the source it joins.
+  private writingFromPart: 'on' | 'where' | undefined;
   // circularity breaker, we pass a lambda in to look up struct names, so
   // query_query doesn't have to include query_model because query_model
   // needs to include query_query. don't love this solution
@@ -1436,7 +1442,9 @@ export class QueryQuery extends QueryField {
           this.rootResult,
           undefined
         );
+        this.writingFromPart = 'on';
         onCondition = tempInstance.generateExpression();
+        this.writingFromPart = undefined;
       } else {
         onCondition = '1=1';
       }
@@ -1444,6 +1452,7 @@ export class QueryQuery extends QueryField {
       let conditions: string[] | undefined = undefined;
       if (ji.joinFilterConditions) {
         // Each is a whole condition, and is written beside AND
+        this.writingFromPart = 'where';
         conditions = ji.joinFilterConditions.map(qf => {
           const tempInstance = new FieldInstanceField(
             qf,
@@ -1453,6 +1462,7 @@ export class QueryQuery extends QueryField {
           );
           return `(${tempInstance.generateExpression()})`;
         });
+        this.writingFromPart = undefined;
       }
 
       if (!ji.isSubquery()) {
@@ -3728,11 +3738,13 @@ export class QueryQuery extends QueryField {
       );
       this.joinQueries.push(jq);
     }
-    if (this.writingFromClause !== undefined) {
-      jq.readByClause = Math.min(
-        jq.readByClause ?? this.writingFromClause,
-        this.writingFromClause
-      );
+    if (
+      this.writingFromClause !== undefined &&
+      (jq.readByClause === undefined ||
+        this.writingFromClause < jq.readByClause)
+    ) {
+      jq.readByClause = this.writingFromClause;
+      jq.readByPart = this.writingFromPart;
     }
     return jq;
   }
@@ -3801,17 +3813,16 @@ export class QueryQuery extends QueryField {
     }
     const readBy = jq.readByClause;
     if (readBy !== undefined && readBy <= place) {
-      const byDef = clauses[readBy].structs[0].structDef;
-      const by = activeName(byDef);
+      const by = activeName(clauses[readBy].structs[0].structDef);
       const through = activeName(clauses[place].structs[0].structDef);
       throw new MalloyCompileError(
-        jq.kind === 'rows'
-          ? `The rows of the query on '${jq.name}' cannot be unnested here, because its key reads '${through}'; read them as an array, without unnesting them`
-          : isSourceDef(byDef) && (byDef.filterList?.length ?? 0) > 0
-            ? `'${by}' joins a source whose \`where:\` reads a query on '${jq.name}'; a source like that cannot be joined`
-            : readBy === place
+        jq.readByPart === 'where'
+          ? `'${by}' joins a source whose \`where:\` reads a query on '${jq.name}'; a source like that cannot be joined`
+          : jq.readByPart === 'on'
+            ? readBy === place
               ? `A query on '${jq.name}' cannot be read in the \`on:\` of '${by}', because its key reads '${by}'`
-              : `A query on '${jq.name}' cannot be read in the \`on:\` of '${by}', because its key reads '${through}', which is joined after '${by}'`,
+              : `A query on '${jq.name}' cannot be read in the \`on:\` of '${by}', because its key reads '${through}', which is joined after '${by}'`
+            : `The rows of the query on '${jq.name}' cannot be unnested here, because its key reads '${through}'; read them as an array, without unnesting them`,
         'join-query-placement',
         this.fieldDef.location
       );

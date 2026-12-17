@@ -65,6 +65,7 @@ import type {ExprIdReference} from './expr-id-reference';
 import type {MalloyElement} from '../types/malloy-element';
 import {DefineSource} from '../statements/define-source';
 import {SourceDesc} from '../types/source-desc';
+import {SourceQueryElement} from '../source-query-elements/source-query-element';
 
 /**
  * A row query, `rows -> { ... }`: a query run on the rows which belong to
@@ -601,10 +602,9 @@ export class ExprExists extends ExpressionDef {
 /**
  * `value`, a query on a join, with a warning when it is declared in a
  * source's own fields, `where:` or views: each query that reads it reads the
- * whole joined source again. In a
- * query it is a question asked once; in a model, facts about each row are a
- * source joined with `join_one`, read once. `#! nowarn=join_query_cost`
- * silences it.
+ * whole joined source again. In a query it is a question asked once; in a
+ * model, facts about each row are a source joined with `join_one`, read
+ * once. `#! nowarn=join_query_cost` silences it.
  */
 function warnedInSource(
   el: MalloyElement,
@@ -614,11 +614,15 @@ function warnedInSource(
 ): ExprValue {
   if (value.type === 'error') return value;
   // Only in a source's own definitions, inside its `extend { ... }`: a
-  // source defined by a query, `source: facts is users -> { ... }`, is the
-  // source of per-row facts the warning recommends.
-  let inDefinitions = false;
+  // source defined by a query, `source: facts is users -> { ... }` or the
+  // same inside a join, is the source of per-row facts the warning
+  // recommends. Which of the two encloses the query first decides.
+  let inDefinitions: boolean | undefined;
   for (let p = el.parent; p; p = p.parent) {
-    if (p instanceof SourceDesc) inDefinitions = true;
+    if (inDefinitions === undefined) {
+      if (p instanceof SourceDesc) inDefinitions = true;
+      else if (p instanceof SourceQueryElement) inDefinitions = false;
+    }
     if (p instanceof DefineSource) {
       if (!inDefinitions) break;
       const {name} = join;
@@ -665,16 +669,29 @@ function fieldOutsideAggregate(e: Expr, source: SourceDef): string | undefined {
 /**
  * Whether `stage`, the last of a query on a join, gives rows: a `select:`,
  * or a `group_by:` among its fields. `aggregate:`, `nest:` and
- * `calculate:` alone give one row, a record.
+ * `calculate:` alone give one row, a record. A reference to a measure of
+ * the stage's own `extend:` is an `aggregate:`; the first stage's
+ * references to measures are already fields (`namedMeasures`).
  */
 function givesRows(stage: QuerySegment): boolean {
+  const measure = (path: string[]) => {
+    const def =
+      path.length === 1
+        ? stage.extendSource?.find(f => (f.as ?? f.name) === path[0])
+        : undefined;
+    return (
+      def !== undefined &&
+      hasExpression(def) &&
+      expressionIsAggregate(def.expressionType)
+    );
+  };
   return (
     stage.type === 'project' ||
-    stage.queryFields.some(
-      f =>
-        f.type === 'fieldref' ||
-        (f.type !== 'turtle' &&
-          (!hasExpression(f) || expressionIsScalar(f.expressionType)))
+    stage.queryFields.some(f =>
+      f.type === 'fieldref'
+        ? !measure(f.path)
+        : f.type !== 'turtle' &&
+          (!hasExpression(f) || expressionIsScalar(f.expressionType))
     )
   );
 }
@@ -777,7 +794,6 @@ function queriedJoin(
     entry.join.joinOn !== undefined;
   if (
     (on === undefined && written) ||
-    (entry instanceof JoinSpaceField && entry.join.onFailed) ||
     (on !== undefined && [...exprWalk(on)].some(e => e.node === 'error'))
   ) {
     return {
@@ -887,8 +903,8 @@ function joinQueryValue(
 /**
  * The source of a row query: the fields of an array's elements, or of the
  * joined source. A name that is not one of them but is a field or parameter
- * of the row is reported as such, since the query after `->` sees only the
- * rows it queries, `sees`.
+ * of the row is reported as such: the query after `->` sees only the fields
+ * of the rows it queries, which `sees` describes.
  */
 class RowQuerySpace extends StaticSourceSpace {
   constructor(

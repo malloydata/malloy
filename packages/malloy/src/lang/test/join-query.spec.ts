@@ -198,6 +198,10 @@ describe('queries on a join_many', () => {
       'a later stage of aggregate: and nest:',
       '{ group_by: ai } -> { aggregate: c is count(); nest: x is { group_by: ai } }',
     ],
+    [
+      'a measure of its own extend:',
+      '{ group_by: ai } -> { extend: { measure: m is count() } aggregate: m, m2 is count() }',
+    ],
   ])('a last stage of %s is refused', (_name, query) => {
     expect(withOrders`
         dimension: n is ${`orders -> ${query}`}
@@ -238,6 +242,14 @@ describe('queries on a join_many', () => {
     `).toLog(errorMessage('Cannot compare a timestamp to a date'));
   });
 
+  test("an error in the join's on: is reported once in a query", () => {
+    expect(withOrders`
+        join_many: o2 is ab on o2.ats = ad
+      }
+      run: users -> { group_by: n is o2 -> { aggregate: c is count() } }
+    `).toLog(errorMessage('Cannot compare a timestamp to a date'));
+  });
+
   test('a stage which is not group_by:, aggregate: or select: is refused', () => {
     expect(withOrders`
         dimension: n is orders -> { group_by: astr } -> { index: * }
@@ -266,6 +278,40 @@ describe('queries on a join_many', () => {
         dimension: n is o2 -> { aggregate: c is count() }
       }
     `).toLog(errorMessage('join conditions must be boolean expressions'));
+  });
+
+  test("a query in a join's on:, keyed through that join, is refused", () => {
+    expect(() =>
+      compiledSQL(withOrders`
+        }
+        source: bw is b extend { where: ai > 0 }
+        #! nowarn=join_query_cost
+        source: s is a extend {
+          join_one: lc is bw on lc.astr = astr and o -> { aggregate: c is count() } > 0
+          join_many: o is ab on o.astr = lc.astr
+        }
+        run: s -> { group_by: lc.astr }
+      `)
+    ).toThrow(
+      "A query on 'o' cannot be read in the `on:` of 'lc', because its key reads 'lc'"
+    );
+  });
+
+  test("a query in a join's on:, keyed through a later join, is refused", () => {
+    expect(() =>
+      compiledSQL(withOrders`
+        }
+        source: bc is b extend { join_one: c is a on c.astr = astr }
+        #! nowarn=join_query_cost
+        source: s is a extend {
+          join_one: top is bc on top.astr = astr and exists o -> { where: ai > 1 }
+          join_many: o is ab on o.astr = top.c.astr
+        }
+        run: s -> { group_by: top.astr }
+      `)
+    ).toThrow(
+      "A query on 'o' cannot be read in the `on:` of 'top', because its key reads 'c', which is joined after 'top'"
+    );
   });
 
   test('a joined source whose where: reads a query on its own join is refused', () => {
@@ -705,6 +751,21 @@ describe('queries on a join_many', () => {
         }
         source: facts is u -> {
           group_by: astr, k is o -> { aggregate: c is count() }
+        }
+      `).toTranslate();
+    });
+
+    test('a source made by a query inside a join is not warned', () => {
+      expect(model`
+        ##! experimental.array_queries
+        source: u is a extend {
+          #! nowarn=join_query_cost
+          join_many: o is ab on o.astr = astr
+        }
+        source: s is a extend {
+          join_one: facts is u -> {
+            group_by: astr, k is o -> { aggregate: c is count() }
+          } on facts.astr = astr
         }
       `).toTranslate();
     });

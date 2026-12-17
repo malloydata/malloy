@@ -418,7 +418,7 @@ function timeCompare(
       'time-comparison-type-mismatch',
       `Cannot compare a ${lhs.type} to a ${rhs.type}`
     );
-    return {node: 'false'};
+    return {node: 'error', message: 'time comparison type mismatch'};
   }
   return undefined;
 }
