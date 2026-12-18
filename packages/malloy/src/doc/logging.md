@@ -69,6 +69,13 @@ Note that this returns an object like:
 
 If the error node is known to be of another expression type, data type, or eval space, be sure to override them.
 
+## Warnings can be suppressed
+
+A user can suppress any warning with `##! suppress { the_error_code }` in a
+file, or `#! suppress { the_error_code }` on an object; a warning the
+parse-tree visitor logs can be suppressed only by `##!`. See
+[compiler-flags.md](compiler-flags.md).
+
 ## Testing Errors
 
 To check that a particular error code was logged, use:

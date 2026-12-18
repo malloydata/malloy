@@ -1733,14 +1733,12 @@ LIMIT 101
               duration_ms: expect.any(Number),
             },
             {
+              name: 'parse_compiler_flags',
+              duration_ms: expect.any(Number),
+            },
+            {
               name: 'generate_ast',
               duration_ms: expect.any(Number),
-              detailed_timing: [
-                {
-                  name: 'parse_compiler_flags',
-                  duration_ms: expect.any(Number),
-                },
-              ],
             },
             {
               name: 'compile_malloy',
@@ -1811,14 +1809,12 @@ LIMIT 101
                 duration_ms: expect.any(Number),
               },
               {
+                name: 'parse_compiler_flags',
+                duration_ms: expect.any(Number),
+              },
+              {
                 name: 'generate_ast',
                 duration_ms: expect.any(Number),
-                detailed_timing: [
-                  {
-                    name: 'parse_compiler_flags',
-                    duration_ms: expect.any(Number),
-                  },
-                ],
               },
               {
                 name: 'compile_malloy',
@@ -1827,22 +1823,16 @@ LIMIT 101
             ],
           },
           {
-            name: 'parse_compiler_flags',
+            name: 'parse_malloy',
             duration_ms: expect.any(Number),
           },
           {
-            name: 'parse_malloy',
+            name: 'parse_compiler_flags',
             duration_ms: expect.any(Number),
           },
           {
             name: 'generate_ast',
             duration_ms: expect.any(Number),
-            detailed_timing: [
-              {
-                name: 'parse_compiler_flags',
-                duration_ms: expect.any(Number),
-              },
-            ],
           },
           {
             name: 'compile_malloy',

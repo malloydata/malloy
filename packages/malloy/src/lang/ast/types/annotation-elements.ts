@@ -7,8 +7,7 @@ import type {Note} from '../../../model/malloy_types';
 import type {Document, DocStatement} from './malloy-element';
 import {MalloyElement} from './malloy-element';
 import type {QueryPropertyInterface} from './query-property-interface';
-
-const COMPILER_FLAG_PREFIX = /^##! /;
+import {collectAnnotations} from '../../../api/foundation/annotation';
 
 export class ObjectAnnotation
   extends MalloyElement
@@ -28,13 +27,9 @@ export class ObjectAnnotation
 export class ModelAnnotation extends ObjectAnnotation implements DocStatement {
   elementType = 'modelAnnotation';
 
-  getCompilerFlagNotes(): Note[] {
-    return this.notes.filter(note => note.text.match(COMPILER_FLAG_PREFIX));
-  }
-
   execute(doc: Document): void {
     if (this.isRestricted()) {
-      for (const note of this.getCompilerFlagNotes()) {
+      for (const note of collectAnnotations({notes: this.notes}, '!')) {
         const line = note.text.replace(/\n$/, '');
         this.logError(
           'restricted-construct-forbidden',

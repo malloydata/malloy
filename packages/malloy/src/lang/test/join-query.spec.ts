@@ -25,7 +25,7 @@ import {hasExpression, isQuerySegment} from '../../model';
 const withOrders = makeModelFunc({
   prefix: `
   ##! experimental.array_queries
-  #! nowarn=join_query_cost
+  #! suppress { join_query_cost }
   source: users is a extend {
     join_many: orders is ab on orders.astr = astr
 `,
@@ -87,7 +87,7 @@ describe('queries on a join_many', () => {
       makeModelFunc({
         prefix: `
         ##! experimental.row_queries
-        #! nowarn=join_query_cost
+        #! suppress { join_query_cost }
         source: users is a extend {
           join_many: orders is ab on orders.astr = astr
       `,
@@ -159,7 +159,7 @@ describe('queries on a join_many', () => {
     expect(() =>
       compiledSQL(withOrders`
         }
-        #! nowarn=join_query_cost
+        #! suppress { join_query_cost }
         source: by_self is a extend {
           join_one: self is a on self.astr = astr
           join_many: o is ab on o.astr = self.astr
@@ -285,7 +285,7 @@ describe('queries on a join_many', () => {
       compiledSQL(withOrders`
         }
         source: bw is b extend { where: ai > 0 }
-        #! nowarn=join_query_cost
+        #! suppress { join_query_cost }
         source: s is a extend {
           join_one: lc is bw on lc.astr = astr and o -> { aggregate: c is count() } > 0
           join_many: o is ab on o.astr = lc.astr
@@ -302,7 +302,7 @@ describe('queries on a join_many', () => {
       compiledSQL(withOrders`
         }
         source: bc is b extend { join_one: c is a on c.astr = astr }
-        #! nowarn=join_query_cost
+        #! suppress { join_query_cost }
         source: s is a extend {
           join_one: top is bc on top.astr = astr and exists o -> { where: ai > 1 }
           join_many: o is ab on o.astr = top.c.astr
@@ -318,7 +318,7 @@ describe('queries on a join_many', () => {
     expect(() =>
       compiledSQL(withOrders`
         }
-        #! nowarn=join_query_cost
+        #! suppress { join_query_cost }
         source: picky is users extend {
           where: exists orders -> { where: ai > 1 }
         }
@@ -350,7 +350,7 @@ describe('queries on a join_many', () => {
     const t = new TestTranslator(
       `
       given: X :: number is 1
-      #! nowarn=join_query_cost
+      #! suppress { join_query_cost }
       source: u is a extend {
         join_many: o is ab on o.astr = astr and o.ai = $X
         dimension: n is o -> { aggregate: c is count() }
@@ -637,7 +637,7 @@ describe('queries on a join_many', () => {
   test('a having: after exists reads a field only inside an aggregate', () => {
     expect(model`
       ##! experimental.array_queries
-      #! nowarn=join_query_cost
+      #! suppress { join_query_cost }
       source: u is a extend {
         join_many: o is ab extend { measure: m is count() } on o.astr = astr
         dimension:
@@ -703,7 +703,7 @@ describe('queries on a join_many', () => {
   describe('in a model', () => {
     const cost = (how: string) =>
       warningMessage(
-        `\`${how}o -> { ... }\` in a source reads all of 'o' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! nowarn=join_query_cost\``
+        `\`${how}o -> { ... }\` in a source reads all of 'o' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! suppress { join_query_cost }\``
       );
 
     test('a query on a join declared in a source is warned', () => {
@@ -759,7 +759,7 @@ describe('queries on a join_many', () => {
       expect(model`
         ##! experimental.array_queries
         source: u is a extend {
-          #! nowarn=join_query_cost
+          #! suppress { join_query_cost }
           join_many: o is ab on o.astr = astr
         }
         source: s is a extend {
@@ -779,24 +779,24 @@ describe('queries on a join_many', () => {
       `).toTranslate();
     });
 
-    test('#! nowarn=join_query_cost on the field silences it', () => {
+    test('#! suppress on the field silences it', () => {
       expect(model`
         ##! experimental.array_queries
         source: u is a extend {
           join_many: o is ab on o.astr = astr
-          #! nowarn=join_query_cost
+          #! suppress { join_query_cost }
           dimension: n is o -> { aggregate: c is count() }
           dimension:
-            #! nowarn=[join_query_cost]
+            #! suppress { \`join-query-cost\` }
             m is exists o -> { where: ai > 1 }
         }
       `).toTranslate();
     });
 
-    test('#! nowarn on the source silences it in that source', () => {
+    test('#! suppress on the source silences it in that source', () => {
       expect(model`
         ##! experimental.array_queries
-        #! nowarn=join_query_cost
+        #! suppress { join_query_cost }
         source: u is a extend {
           join_many: o is ab on o.astr = astr
           dimension: n is o -> { aggregate: c is count() }
@@ -804,23 +804,23 @@ describe('queries on a join_many', () => {
       `).toTranslate();
     });
 
-    test('a ##! line does not silence it for the model', () => {
+    test('##! suppress silences it for the file', () => {
       expect(model`
         ##! experimental.array_queries
-        ##! nowarn=join_query_cost
+        ##! suppress { join_query_cost }
         source: u is a extend {
           join_many: o is ab on o.astr = astr
           dimension: n is o -> { aggregate: c is count() }
         }
-      `).toLog(cost(''));
+      `).toTranslate();
     });
 
-    test('a nowarn names the warning it silences', () => {
+    test('a suppress of another code leaves the warning', () => {
       expect(model`
         ##! experimental.array_queries
         source: u is a extend {
           join_many: o is ab on o.astr = astr
-          #! nowarn=some_other_warning
+          #! suppress { some_other_warning }
           dimension: n is o -> { aggregate: c is count() }
         }
       `).toLog(cost(''));

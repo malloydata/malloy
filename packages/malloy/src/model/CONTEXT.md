@@ -184,23 +184,10 @@ in namespace/export copying, never in the annotation fold.
 
 ### Compiler flags (`##!`)
 
-As annotations, `##!` notes are stored like every other `##` route: they fold
-across import and extend, and the annotations API on a model with imports
-reports all of them on route `!`. The compiler does not read them through
-that API. A translator reads the `!` lines of its own file and nothing else,
-so as a compiler flag a `##!` line is a pragma: it governs the file it sits in,
-and an imported file's flags have no effect on the importer's text. Once IR
-exists no reader of route `!` remains in the compiler.
-
-The seed for an extension is the exception that touches the fold: a query or
-notebook cell over a model starts from that model's folded `!` notes, so a
-flag in a file the model imports is in force in a query over the model, though
-not in the model's own text.
-
-The readers are the `inExperiment` gates in `lang/` and the experimental-dialect
-check (`lang/CONTEXT.md`, "Compiler flags and experimental dialects"). Two
-runtime readers of `##! experimental.persistence` in the Foundation API are
-tracked for removal in #3112.
+`##!` notes are stored and folded like every other `##` route, but the
+translator does not read flags through the annotations: it reads a file's own
+`##!` lines, plus the `compilerFlagSrc` recorded on the model being extended.
+See [../doc/compiler-flags.md](../doc/compiler-flags.md).
 
 ## Reference summaries and field usage
 

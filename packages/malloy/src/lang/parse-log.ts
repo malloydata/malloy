@@ -8,6 +8,7 @@ import type {
   ExpressionValueType,
 } from '../model/malloy_types';
 import type {EventStream} from '../runtime_types';
+import type {Tag} from '@malloydata/malloy-tag';
 
 export type LogSeverity = 'error' | 'warn' | 'debug';
 
@@ -34,8 +35,29 @@ export interface MessageLogger {
   empty(): boolean;
 }
 
+/**
+ * Whether `log` is a warning that a `suppress` in `flags` names, written as
+ * logged or with every `-` as `_`. `flags` is asked for only for a warning.
+ * See `src/doc/compiler-flags.md`.
+ */
+export function suppresses(
+  log: LogMessage,
+  flags: () => Tag | undefined
+): boolean {
+  if (log.severity !== 'warn') {
+    return false;
+  }
+  const tag = flags();
+  return (
+    tag !== undefined &&
+    (tag.has('suppress', log.code) ||
+      tag.has('suppress', log.code.replace(/-/g, '_')))
+  );
+}
+
 export class BaseMessageLogger implements MessageLogger {
   private rawLog: LogMessage[] = [];
+  private readonly fileFlags = new Map<string, Tag>();
 
   constructor(private readonly eventStream: EventStream | null) {}
 
@@ -44,9 +66,21 @@ export class BaseMessageLogger implements MessageLogger {
   }
 
   /**
+   * The compiler flags of the file at `url`. From now on a warning located
+   * in that file is dropped when they `suppress` its code.
+   */
+  setFileFlags(url: string, flags: Tag): void {
+    this.fileFlags.set(url, flags);
+  }
+
+  /**
    * Add a message to the log.
    */
   log(logMsg: LogMessage): void {
+    const at = logMsg.at;
+    if (suppresses(logMsg, () => at && this.fileFlags.get(at.url))) {
+      return;
+    }
     this.rawLog.push(logMsg);
     this.eventStream?.emit(`translation-${logMsg.severity}`, {
       code: logMsg.code,

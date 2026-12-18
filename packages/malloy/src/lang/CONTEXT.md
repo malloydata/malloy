@@ -295,34 +295,18 @@ The two `ExprFunc` rejections cover the two raw-SQL escape hatches in the langua
 
 The rejections fire at integration time (`execute` / `getSourceDef` / `computeForms`) — not during AST build — so a single compile collects all violations rather than stopping at the first. `ASTStep`'s `hasErrors()` short-circuit doesn't trip because none of these sites have logged yet.
 
-The `##!` case has a structural twist: `MalloyToAST.updateCompilerFlags` is where compiler-flag lines would normally be pushed onto `compilerFlagSrc` during the visitor walk. In restricted mode, that push is suppressed so the flag never takes effect; the *user-visible diagnostic* is logged later from `ModelAnnotation.execute()`. The trusted-model seeding path in TranslateStep (which feeds `compilerFlagSrc` from `extendingModel.annotations`) is untouched — flags declared by the producer carry through.
+The `##!` case: `ASTStep` gathers a file's flags before the visitor walk, and in restricted mode it leaves the text's own `##!` flags out, so none takes effect; the *user-visible diagnostic* is logged later from `ModelAnnotation.execute()`. Flags from the trusted model being extended (its `compilerFlagSrc`, which the same gathering takes first) carry through.
 
 Independent of the per-site rejections, the four needs-bearing zones (`importZone`, `schemaZone`, `sqlQueryZone`, `connectionDialectZone`) are locked at the top of `MalloyTranslator.translate()` via `lockZonesIfRestricted()`. After the lock, `Zone.reference()` / `.define()` / `.updateFrom()` are silent no-ops. `ImportsAndTablesStep` also early-returns when restricted, so no import translators are created for `import` statements that are about to be rejected. The zone lock is the structural backstop: even if a future construct slipped through the AST-level rejection, the translator could not reach the host's `URLReader` or connections.
 
-The `restrictedMode` flag flows: `ParseOptions.restrictedMode` → `MalloyTranslator` constructor → `that.root.restrictedMode` (read by AST nodes via `MalloyElement.isRestricted()`) and `MalloyToAST`'s `restrictedMode` constructor param (passed in by `ASTStep`).
+The `restrictedMode` flag flows: `ParseOptions.restrictedMode` → `MalloyTranslator` constructor → `that.root.restrictedMode` (read by AST nodes via `MalloyElement.isRestricted()`, and by `ASTStep` when it gathers compiler flags).
 
 API-level details: [`../api/CONTEXT.md`](../api/CONTEXT.md) and the JSDoc on `ModelMaterializer.loadRestrictedQuery`.
 
-## Silencing a warning
+## Compiler flags
 
-`#! nowarn=<code>` on an element, or on one it is part of, silences that
-warning, the code written with `_` for `-` (`#! nowarn=join_query_cost`); a
-list (`#! nowarn=[a, b]`) names several. It is checked for every warning as
-it is logged, on the element's own annotation and each enclosing one, read
-on the compiler route `!`, up to the `source:` statement: a `##!` line does
-not silence.
-
-## Compiler flags and experimental dialects
-
-A `##!` line is a pragma for the file it sits in: consumed by that file's
-translation, not crossing `import`, carried by `extend` (`model/CONTEXT.md`,
-"Compiler flags are pragmas").
-
-A file takes on an experimental dialect in two ways, and must acknowledge it
-with `##! experimental.dialect.NAME` in either: by naming a connection on it,
-or by importing a source or query that uses one. Each is checked at the
-statement that did it, once per dialect per file. Nothing else in the
-compiler looks at `experimental`; IR carries its dialect and needs no check.
+How the translator reads `##!` file flags and `#!` object flags, when, and how
+`suppress` drops warnings: [../doc/compiler-flags.md](../doc/compiler-flags.md).
 
 ## Access modifiers
 

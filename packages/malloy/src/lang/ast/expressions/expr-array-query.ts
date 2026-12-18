@@ -604,7 +604,7 @@ export class ExprExists extends ExpressionDef {
  * source's own fields, `where:` or views: each query that reads it reads the
  * whole joined source again. In a query it is a question asked once; in a
  * model, facts about each row are a source joined with `join_one`, read
- * once. `#! nowarn=join_query_cost` silences it.
+ * once. `#! suppress { join_query_cost }` silences it.
  */
 function warnedInSource(
   el: MalloyElement,
@@ -628,7 +628,7 @@ function warnedInSource(
       const {name} = join;
       el.logWarning(
         'join-query-cost',
-        `\`${how === '->' ? '' : 'exists '}${name} -> { ... }\` in a source reads all of '${name}' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! nowarn=join_query_cost\``
+        `\`${how === '->' ? '' : 'exists '}${name} -> { ... }\` in a source reads all of '${name}' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! suppress { join_query_cost }\``
       );
       break;
     }
