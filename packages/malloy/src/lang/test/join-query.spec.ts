@@ -250,6 +250,29 @@ describe('queries on a join_many', () => {
     `).toLog(errorMessage('Cannot compare a timestamp to a date'));
   });
 
+  test('a query which reads a join declared inner is refused', () => {
+    expect(model`
+      ##! experimental.array_queries
+      ##! experimental.join_types
+      source: abi is ab extend { join_one: bb is b inner on bb.astr = astr }
+      #! suppress { join_query_cost }
+      source: u is a extend {
+        join_many: o is abi on o.astr = astr
+        dimension:
+          n_all is o -> { aggregate: c is count() }
+          n_b is o -> { aggregate: c is count() { where: bb.ai > 1 } }
+          e_b is exists o -> { where: bb.ai > 1 }
+      }
+    `).toLog(
+      errorMessage(
+        "A query on 'o' which reads 'bb', declared as an inner join, is not supported"
+      ),
+      errorMessage(
+        "A query on 'o' which reads 'bb', declared as an inner join, is not supported"
+      )
+    );
+  });
+
   test('a stage which is not group_by:, aggregate: or select: is refused', () => {
     expect(withOrders`
         dimension: n is orders -> { group_by: astr } -> { index: * }

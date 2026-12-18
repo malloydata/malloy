@@ -32,6 +32,7 @@ import {
   hasExpression,
   mkFieldDef,
   fieldUsageFrom,
+  isJoined,
   isQuerySegment,
   mapFieldUsage,
   mkRefSummary,
@@ -267,6 +268,10 @@ export class ExprRowQuery extends ExpressionDef {
         i === 0 ? readingJoinedKeys(namedMeasures(s, source), join) : s
       )
     );
+    const outerJoin = outerJoinRead(join, pipeline);
+    if (outerJoin !== undefined) {
+      return this.loggedErrorExpr('join-query-unsupported', outerJoin);
+    }
     const value = joinQueryNode(join, pipeline, false);
 
     // A field with an error, reported where it is written, is left out of
@@ -407,6 +412,10 @@ export class ExprExists extends ExpressionDef {
     const pipeline = expandedPipeline(join.source, [
       readingJoinedKeys(segment, join),
     ]);
+    const outerJoin = outerJoinRead(join, pipeline);
+    if (outerJoin !== undefined) {
+      return this.loggedErrorExpr('join-query-unsupported', outerJoin);
+    }
     return warnedInSource(
       this,
       'exists',
@@ -941,6 +950,34 @@ class RowQuerySpace extends StaticSourceSpace {
 }
 
 /** The pipeline with each stage's usage expanded against its input. */
+/**
+ * Why a query on a join cannot read what its first stage reads, if it
+ * reads a join of the joined source declared other than `left`
+ * (`experimental.join_types`): an inner, right or full join changes which
+ * rows the keyed query groups, and one-value queries on a join share one
+ * keyed query, so one which reads it would change the others.
+ */
+function outerJoinRead(
+  join: QueriedJoin,
+  pipeline: PipeSegment[]
+): string | undefined {
+  const [stage] = pipeline;
+  if (stage === undefined || !isQuerySegment(stage)) return undefined;
+  for (const {path} of stage.activeJoins ?? []) {
+    let fields = join.source.fields;
+    for (const [i, name] of path.entries()) {
+      const f = fields.find(f => (f.as ?? f.name) === name);
+      if (f === undefined || !isJoined(f)) break;
+      const op = f.matrixOperation ?? 'left';
+      if (op !== 'left') {
+        return `A query on '${join.name}' which reads '${path.slice(0, i + 1).join('.')}', declared as a${op === 'inner' ? 'n' : ''} ${op} join, is not supported`;
+      }
+      fields = f.fields;
+    }
+  }
+  return undefined;
+}
+
 function expandedPipeline(
   elements: SourceDef,
   pipeline: PipeSegment[]
