@@ -23,17 +23,18 @@ import type {
 import {activeName, isSourceDef} from '../../../model/malloy_types';
 import {givenUsageOfRelation} from '../../../model/sql_compiled';
 import {mkModelDef, mkModelID} from '../../../model/utils';
-import {Tag} from '@malloydata/malloy-tag';
+import {Tag, parseAnnotation} from '@malloydata/malloy-tag';
 import type {
   LogMessageOptions,
   MessageLogger,
   MessageParameterType,
   MessageCode,
 } from '../../parse-log';
-import {makeLogMessage} from '../../parse-log';
+import {makeLogMessage, suppresses} from '../../parse-log';
 import type {MalloyTranslation} from '../../parse-malloy';
 import type {ModelDataRequest} from '../../translate-response';
 import {errorFor} from '../ast-utils';
+import {collectAnnotations} from '../../../api/foundation/annotation';
 import {DialectNameSpace} from './dialect-name-space';
 import type {DocumentCompileResult} from './document-compile-result';
 import type {ExprValue} from './expr-value';
@@ -210,6 +211,9 @@ export abstract class MalloyElement {
       at: this.location,
       ...options,
     });
+    if (suppresses(log, () => this.objectCompilerFlags())) {
+      return code;
+    }
     if (this.codeLocation) {
       /*
        * If this element has a location, then don't report the same
@@ -222,6 +226,25 @@ export abstract class MalloyElement {
     }
     this.logger.log(log);
     return code;
+  }
+
+  /**
+   * The object flags in force here: the route `!` notes written on this
+   * element and on every element enclosing it, outermost first, never
+   * through `inherits`. See `src/doc/compiler-flags.md`.
+   */
+  private objectCompilerFlags(): Tag {
+    return parseAnnotation(this.objectFlagSrc()).tag;
+  }
+
+  private objectFlagSrc(): string[] {
+    const outer = this.parent?.objectFlagSrc() ?? [];
+    if (!isNoteable(this) || this.ownAnnotation === undefined) {
+      return outer;
+    }
+    const {blockNotes, notes} = this.ownAnnotation;
+    const own = collectAnnotations({blockNotes, notes}, '!');
+    return [...outer, ...own.map(note => note.text)];
   }
 
   logError<T extends MessageCode>(
@@ -785,6 +808,10 @@ export class Document extends MalloyElement implements NameSpace {
     }
     // Copy the accumulated sourceRegistry
     def.sourceRegistry = {...this.documentSrcRegistry};
+    const compilerFlagSrc = this.translator()?.compilerFlagSrc;
+    if (compilerFlagSrc !== undefined && compilerFlagSrc.length > 0) {
+      def.compilerFlagSrc = [...compilerFlagSrc];
+    }
     if (this.documentGivens.size > 0) {
       def.givens = {};
       for (const [id, given] of this.documentGivens) {

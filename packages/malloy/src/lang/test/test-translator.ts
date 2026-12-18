@@ -418,9 +418,8 @@ export interface TestTranslatorOptions {
   /**
    * Each entry is a compiler-flag tag fragment — the content that
    * would follow `##! ` in a Malloy source annotation. Rendered to
-   * `##! <flag>\n` and pushed onto compilerFlagSrc before any
-   * TranslateStep seeding, so the flags are active during AST-build
-   * inExperiment() checks.
+   * `##! <flag>\n` and pushed onto compilerFlagSrc ahead of the flags
+   * `ASTStep` gathers, so they are in force for the whole translation.
    */
   compilerFlags?: string[];
 }
@@ -582,7 +581,7 @@ export class TestTranslator extends MalloyTranslator {
   }
 
   ast(): MalloyElement | undefined {
-    const astAsk = this.astStep.step(this);
+    const astAsk = this.astStep.step(this, this.internalModel);
     if (astAsk.ast) {
       if (this.grammarRule !== 'malloyDocument') {
         this.testRoot = new TestRoot(astAsk.ast, this, this.internalModel);

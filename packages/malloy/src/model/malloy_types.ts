@@ -2135,6 +2135,13 @@ export interface ModelDef {
    * that model's deduped, ordered annotation set.
    */
   modelAnnotations: Record<ModelID, ModelAnnotationEntry>;
+  /**
+   * The compiler flags this model's text was translated under: those of the
+   * model it extends, then its own file's `##!` lines. Extending this model
+   * starts from them; absent, it starts from none. See
+   * `src/doc/compiler-flags.md`.
+   */
+  compilerFlagSrc?: string[];
   queryList: Query[];
   dependencies: DependencyTree;
   references?: DocumentReference[];

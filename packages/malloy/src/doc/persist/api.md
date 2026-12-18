@@ -75,8 +75,9 @@ Inheritance falls out of annotation inheritance: an extending source inherits
 the base's annotations, so it inherits `persist`. `#@ -persist` removes the
 property and breaks the chain.
 
-The `##! experimental.persistence` flag is required, and it travels: a model
-that extends or imports a model carrying the flag has it too.
+The `##! experimental.persistence` flag is required, in the model's own text
+or in a model it extends; a file the model imports does not lend it. See
+[../compiler-flags.md](../compiler-flags.md).
 
 ## The manifest file
 

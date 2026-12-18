@@ -63,6 +63,8 @@ Objects in Malloy (sources, queries, joins, measures, dimensions, `group_by`, `a
 
 Read annotations on any tagged entity through its `annotations` view (`entity.annotations.parseAsTag(route)` for MOTLY; `entity.annotations.forRoute(route)` for raw text + source offsets when bringing your own parser).
 
+Code holding an `AnnotationsDef` or bare notes, the translator included, picks a route with `collectAnnotations(annotations, route)` from [packages/malloy/src/api/foundation/annotation.ts](packages/malloy/src/api/foundation/annotation.ts); the `Annotations` view and `annotationToTag` are built on it. Nothing else filters notes by route: no regex on a note's text, no `parsePrefix` call of its own. To read only what is written on one object, leaving out what it inherits, pass `{notes, blockNotes}` without `inherits`.
+
 ## Data Model and Type System
 
 ### Malloy Data Types

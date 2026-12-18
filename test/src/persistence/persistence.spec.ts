@@ -2758,6 +2758,22 @@ describe('source persistence', () => {
       expect(sql).toContain('cached.by_carrier');
     });
 
+    it('a flag in an imported file does not admit a manifest', async () => {
+      const manifest = await manifestForByCarrier();
+      const child = new URL('test://persist-child.malloy');
+      testFileSpace.setFile(child, MODEL);
+      try {
+        await expect(
+          plainRuntime()
+            .loadModel(`import "${child}"`)
+            .loadQuery(QUERY, {buildManifest: manifest})
+            .getSQL()
+        ).rejects.toThrow(/missing `##! experimental.persistence`/);
+      } finally {
+        testFileSpace.deleteFile(child);
+      }
+    });
+
     it('applies a manifest passed to loadModel', async () => {
       const manifest = await manifestForByCarrier();
       const sql = await plainRuntime()

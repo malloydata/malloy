@@ -22,16 +22,25 @@ const GIVENS = ['experimental.givens'];
 // up once the SQL has been hashed. These tests take the long way — a real
 // translate, a real compile — because hand-built input could not tell the
 // difference between two sources that share a table and two that don't.
+/** The model `tt` translates to; throws with its problems if it does not. */
+function modelFrom(tt: TestTranslator): Model {
+  const compiled = tt.translate();
+  if (!compiled.modelDef) {
+    const problems = (compiled.problems ?? []).map(p => p.message).join('\n');
+    throw new Error(`did not translate:\n${problems}`);
+  }
+  return new Model(compiled.modelDef, [], []);
+}
+
 function modelOf(src: string, compilerFlags: string[] = []): Model {
   const tt = new TestTranslator(`##! experimental.persistence\n${src}`, {
     compilerFlags,
   });
-  const compiled = tt.translate();
-  if (!compiled.modelDef) {
-    const problems = (compiled.problems ?? []).map(p => p.message).join('\n');
-    throw new Error(`source did not translate:\n${problems}\n${src}`);
+  try {
+    return modelFrom(tt);
+  } catch (e) {
+    throw new Error(`${e instanceof Error ? e.message : e}\n${src}`);
   }
-  return new Model(compiled.modelDef, [], []);
 }
 
 /** What a build of `src` would plan, under `givens` if any. */
@@ -480,12 +489,7 @@ describe('a persisted source imported with its given under another name', () => 
         `,
       },
     });
-    const compiled = tt.translate();
-    if (!compiled.modelDef) {
-      const problems = (compiled.problems ?? []).map(p => p.message);
-      throw new Error(`did not translate:\n${problems.join('\n')}`);
-    }
-    const model = new Model(compiled.modelDef, [], []);
+    const model = modelFrom(tt);
     const {unbuildable} = mkBuildTargets(
       resolvePersistWalk(model, []),
       DIGESTS,
@@ -498,8 +502,34 @@ describe('a persisted source imported with its given under another name', () => 
     const {connections} = mkBuildTargets(
       resolvePersistWalk(model, []),
       DIGESTS,
-      {resolvedGivens: bindGivens({T: 'acme'}, compiled.modelDef)}
+      {resolvedGivens: bindGivens({T: 'acme'}, model._modelDef)}
     );
     expect(connections[0].targets[0].sql).toContain("'acme'");
+  });
+});
+
+describe('the experimental.persistence flag', () => {
+  test('in an imported file does not satisfy the importer', () => {
+    const tt = new TestTranslator('import "child"\nsource: t is a\n');
+    tt.unresolved();
+    tt.update({
+      urls: {
+        'internal://test/langtests/child':
+          '##! experimental.persistence\nsource: c is a\n',
+      },
+    });
+    expect(() => resolvePersistWalk(modelFrom(tt), [])).toThrow(
+      /experimental.persistence/
+    );
+  });
+
+  test('in an extended model satisfies the extension', () => {
+    const base = modelFrom(
+      new TestTranslator('##! experimental.persistence\nsource: s is a\n')
+    );
+    const extension = modelFrom(
+      new TestTranslator('source: t is s\n', {internalModel: base._modelDef})
+    );
+    expect(() => resolvePersistWalk(extension, [])).not.toThrow();
   });
 });
