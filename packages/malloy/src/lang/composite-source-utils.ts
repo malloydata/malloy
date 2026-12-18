@@ -460,8 +460,14 @@ function getJoin(
   return jdMap[joinKey];
 }
 
+/**
+ * The joins in `dependencies`, each after the joins it depends on. A join
+ * which reads a computed field depends on whatever that field reads, which
+ * `fieldReads` holds for each computed field.
+ */
 function findActiveJoins(
-  dependencies: Record<string, JoinDependency>
+  dependencies: Record<string, JoinDependency>,
+  fieldReads: Record<string, Set<string>>
 ): ActiveJoin[] {
   const sorted: ActiveJoin[] = [];
   const visited = new Set<string>();
@@ -475,11 +481,8 @@ function findActiveJoins(
 
     visiting.add(key);
     const dep = dependencies[key];
-    if (dep) {
-      // Visit all dependencies first (depth-first)
-      for (const depKey of dep.dependsOn) {
-        visit(depKey);
-      }
+    for (const depKey of dep?.dependsOn ?? fieldReads[key] ?? []) {
+      visit(depKey);
     }
     visiting.delete(key);
     visited.add(key);
@@ -530,6 +533,7 @@ function expandRefUsage(
   const missingFields: FieldUsage = [];
   const toProcess: FieldUsage = [];
   const activeJoinGraph: Record<string, JoinDependency> = {};
+  const fieldReads: Record<string, Set<string>> = {};
   const ungroupings: AggregateUngrouping[] = [];
   const givenUsage: GivenUsage = [];
   const seenGivens = new Set<GivenID>();
@@ -581,6 +585,20 @@ function expandRefUsage(
   // Process the expanding queue
   const fieldNameSpace = buildNamespace(fields);
 
+  // Whatever reads `usage` comes after the join holding it, and, when it is
+  // a computed field, after whatever that field reads. A weak reference is
+  // held by the join above the array it reads in place, not by the array.
+  function addRead(dependsOn: Set<string>, usage: FieldUsageEntry): void {
+    const holder = usage.path.slice(
+      0,
+      usage.inPlaceDepth === undefined ? -1 : -usage.inPlaceDepth
+    );
+    if (holder.length > 0) {
+      dependsOn.add(pathToKey('join', holder));
+    }
+    dependsOn.add(pathToKey('field', usage.path));
+  }
+
   // Mark `joinDef` as activated and harvest everything it brings in: its
   // on-clause field usage onto the queue, and its on-clause + filterList
   // given usage into the accumulator. Used both in-loop (joins reached
@@ -601,18 +619,8 @@ function expandRefUsage(
       const isInternalReference =
         usage.path.length === joinPath.length + 1 &&
         pathBegins(usage.path, joinPath);
-      // An `on` or `where:` which reaches into another join makes this join
-      // depend on that one, so that `findActiveJoins` orders it after the
-      // join it reads. A weak reference depends on the join above the array
-      // it reads in place, not on the array.
-      const dependencyPath = usage.path.slice(
-        0,
-        usage.inPlaceDepth === undefined ? -1 : -usage.inPlaceDepth
-      );
-      if (!isInternalReference && dependencyPath.length > 0) {
-        const dependencyKey = pathToKey('join', dependencyPath);
-        getJoin(activeJoinGraph, dependencyKey, dependencyPath);
-        thisDep.dependsOn.add(dependencyKey);
+      if (!isInternalReference) {
+        addRead(thisDep.dependsOn, usage);
       }
     }
   }
@@ -641,6 +649,8 @@ function expandRefUsage(
       addGivens(givenUsageFrom(def.refSummary));
       // Add the atomic field's dependencies to the queue
       const refPath = reference.path.slice(0, -1);
+      const reads = (fieldReads[pathToKey('field', reference.path)] ??=
+        new Set());
       for (const usage of joinedFieldUsage(refPath, fieldUsage)) {
         // A computed field read in place, inside an array's elements, reads
         // its own fields in place too.
@@ -657,6 +667,7 @@ function expandRefUsage(
                     refPath.length
                 ),
               };
+        addRead(reads, inPlace);
         if (mergeIntoSeen(inPlace)) {
           toProcess.push(inPlace);
         }
@@ -686,7 +697,7 @@ function expandRefUsage(
   }
 
   const activeJoins = markInnerJoins(
-    findActiveJoins(activeJoinGraph),
+    findActiveJoins(activeJoinGraph, fieldReads),
     filters,
     path => inNamespace(path, fieldNameSpace)
   );

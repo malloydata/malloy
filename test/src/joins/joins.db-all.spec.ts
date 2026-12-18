@@ -673,6 +673,130 @@ it('join issue440', async () => {
     `).toMatchResult(joinTestModel, {});
 });
 
+describe('a join whose on reads another join', () => {
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: per_carrier is db.table('malloytest.flights') -> {
+      group_by: carrier
+      aggregate: flight_count is count()
+    }
+    source: carriers is db.table('malloytest.carriers') extend {
+      join_one: f is per_carrier on f.carrier = code
+      dimension: flight_count is f.flight_count
+      dimension: is_busy is flight_count > 30000
+    }
+    `
+  );
+  it('reading it directly', async () => {
+    await expect(`
+      run: carriers extend {
+        join_one: busy is db.table('malloytest.carriers')
+          on busy.code = code and f.flight_count > 30000
+      } -> { aggregate: busy_count is count() { where: busy.code is not null } }
+    `).toMatchResult(model, {busy_count: 6});
+  });
+  it('reading it through a dimension', async () => {
+    await expect(`
+      run: carriers extend {
+        join_one: busy is db.table('malloytest.carriers')
+          on busy.code = code and flight_count > 30000
+      } -> { aggregate: busy_count is count() { where: busy.code is not null } }
+    `).toMatchResult(model, {busy_count: 6});
+  });
+  it('reading it through a dimension which reads a dimension', async () => {
+    await expect(`
+      run: carriers extend {
+        join_one: busy is db.table('malloytest.carriers')
+          on busy.code = code and is_busy
+      } -> { aggregate: busy_count is count() { where: busy.code is not null } }
+    `).toMatchResult(model, {busy_count: 6});
+  });
+});
+
+describe('unnesting an array from a joined source', () => {
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: per_carrier is db.table('malloytest.flights') -> {
+      group_by: carrier
+      nest: origins is { group_by: origin; aggregate: flight_count is count() }
+    }
+    source: carriers is db.table('malloytest.carriers') extend {
+      join_one: f is per_carrier on f.carrier = code
+      dimension: origins is f.origins
+      dimension: origins_too is origins
+      dimension: in_record is {origins is f.origins}
+    }
+    `
+  );
+  const nests = testDatabase.dialect.supportsNesting;
+  it.when(nests)('named on the join', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        aggregate: flight_count is f.origins.flight_count.sum()
+      }
+    `).toMatchResult(model, {flight_count: 34577});
+  });
+  it.when(nests)('through a dimension', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        aggregate: flight_count is origins.flight_count.sum()
+      }
+    `).toMatchResult(model, {flight_count: 34577});
+  });
+  it.when(nests)('through a dimension which reads a dimension', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        aggregate: flight_count is origins_too.flight_count.sum()
+      }
+    `).toMatchResult(model, {flight_count: 34577});
+  });
+  it.when(nests)('inside a record a dimension computes', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        aggregate: flight_count is in_record.origins.flight_count.sum()
+      }
+    `).toMatchResult(model, {flight_count: 34577});
+  });
+});
+
+describe('a join beside an unnested array', () => {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: one is db.sql("""SELECT 1 AS ${q('id')}, 'one' AS ${q('nm')} """)
+    source: base is db.sql("""SELECT 1 AS ${q('id')} """) -> {
+      select: id, arr is [1, 2]
+    }
+    source: on_id is base extend { join_one: t is one on t.id = id }
+    `
+  );
+  it('selecting from both', async () => {
+    await expect(`
+      run: on_id -> { select: t.nm, e is arr.each; order_by: e }
+    `).toEqualResult(model, [
+      {nm: 'one', e: 1},
+      {nm: 'one', e: 2},
+    ]);
+  });
+  it('aggregating over both', async () => {
+    await expect(`
+      run: on_id -> { aggregate: n is t.count(), c is arr.count() }
+    `).toEqualResult(model, [{n: 1, c: 2}]);
+  });
+  it('an index over both', async () => {
+    await expect(`
+      run: on_id -> { index: t.nm, arr.each }
+    `).toMatchResult(model, {});
+  });
+});
+
 it('join issue1092', async () => {
   await expect(`
       run: db.table('malloytest.state_facts') -> {

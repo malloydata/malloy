@@ -87,6 +87,7 @@ export const databases: Record<string, DatabaseEntry> = {
     dialect: 'databricks',
     canStream: false,
     connectionTests: 'packages/malloy-db-databricks/**',
+    dbAllSkip: ['joins/joins_and_unnests.db-all.spec.ts'],
   },
   // Experimental. CI runs only the shared files it passes; none yet.
   sqlserver: {

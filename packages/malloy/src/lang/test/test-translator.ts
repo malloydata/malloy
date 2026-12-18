@@ -6,6 +6,7 @@
 
 import {inspect} from 'util';
 import type {
+  FieldUsage,
   SQLSchemaRequest,
   DocumentLocation,
   FieldDef,
@@ -976,4 +977,60 @@ export function answerSQLSchemaRequests(
     };
     translator.update({compileSQL: {[key]: schema}});
   }
+}
+
+function pathToKey(path: string[]): string {
+  return path.map(el => `${el.length}-${el}`).join(':');
+}
+
+/**
+ * Instead of a custom matcher, new test pattern I thought I would try out.
+ * A field usage might be spread out among multiple records, so this looks
+ * through all matching records.
+ * @param query Look in the first segment of this query for usages
+ * @param refs One or more expected field usages
+ * @returns [bool,msg] if false, will explain what was wrong
+ */
+export function checkForFieldUsage(
+  query: Query | undefined,
+  ...refs: FieldUsage
+): [boolean, string] {
+  if (!query) {
+    return [false, 'Query not found'];
+  }
+  const ps = query.pipeline[0];
+  if (!isQuerySegment(ps)) {
+    return [false, 'Pipeline did not contain a query segment'];
+  }
+  const usages = ps.expandedFieldUsage || [];
+  const errors: string[] = [];
+  for (const ref of refs) {
+    const pathStr = ref.path.length > 0 ? ref.path.join('.') : '[]';
+    let found = false;
+    const refKey = pathToKey(ref.path);
+    let needAnalytic = ref.analyticFunctionUse || false;
+    let needUniqueKey = ref.uniqueKeyRequirement || false;
+    for (const fu of usages) {
+      if (pathToKey(fu.path) !== refKey) continue;
+      found = true;
+      if (needAnalytic && fu.analyticFunctionUse) needAnalytic = false;
+      if (needUniqueKey && fu.uniqueKeyRequirement) needUniqueKey = false;
+    }
+    if (!found) {
+      errors.push(`Did not find usage reference to path ${pathStr}`);
+    } else {
+      const missing: string[] = [];
+      if (needAnalytic) missing.push('analytic');
+      if (needUniqueKey) missing.push('uniqueKey');
+      if (missing.length > 0) {
+        errors.push(
+          `Missing properties for path ${pathStr}: ${missing.join(',')}`
+        );
+      }
+    }
+  }
+  if (errors.length > 0) {
+    return [false, errors.join('\n')];
+  }
+  return [true, 'Found all usage references'];
 }

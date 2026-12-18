@@ -1630,17 +1630,7 @@ export class QueryQuery extends QueryField {
       throw new Error('Internal Error, queries must start from a basetable');
     }
 
-    // Sort children to ensure array joins are processed before table joins that might reference them
-    //
-    const sortedChildren = [...ji.children].sort((a, b) => {
-      const aIsArray = isArrayJoin(a);
-      const bIsArray = isArrayJoin(b);
-      if (aIsArray && !bIsArray) return -1;
-      if (!aIsArray && bIsArray) return 1;
-      return 0;
-    });
-
-    for (const childJoin of sortedChildren) {
+    for (const childJoin of ji.children) {
       s += this.generateSQLJoinBlock(stageWriter, childJoin, 0);
     }
     return s;
