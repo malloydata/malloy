@@ -407,6 +407,10 @@ export class DatabricksDialect extends Dialect {
     return `SELECT COLLECT_LIST(${namedStruct}) FROM ${lastStageName}\n`;
   }
 
+  sqlArrayOrEmpty(arraySQL: string): string {
+    return `COALESCE(${arraySQL}, ARRAY())`;
+  }
+
   sqlSelectAliasAsStruct(alias: string, fieldList: DialectFieldList) {
     const fields = fieldList
       .map(f => `${alias}.${this.sqlQuoteIdentifier(f.rawName)}`)

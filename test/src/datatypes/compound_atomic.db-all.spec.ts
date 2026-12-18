@@ -177,6 +177,93 @@ describe('array queries', () => {
     `).toMatchResult(tm, {genres_total: 102, isabella_movies: 24});
   });
 
+  test.when(supported)('exists tests an array', async () => {
+    // 41 states have seaplane bases; 24 movies have Isabella
+    await expect(`
+      run: a -> {
+        aggregate:
+          with_seaplanes is count() {
+            where: exists by_fac_type -> { where: fac_type = 'SEAPLANE BASE' }
+          }
+          wrong is count() {
+            where: (exists by_fac_type -> {
+              where: fac_type = 'SEAPLANE BASE'
+            }) != (seaplanes > 0)
+          }
+          none is count() {
+            where: not exists by_fac_type -> { where: airport_count > 0 }
+          }
+      }
+    `).toMatchResult(tm, {with_seaplanes: 41, wrong: 0, none: 0});
+    await expect(`
+      run: movies -> {
+        aggregate: n is count() {
+          where: exists genres -> { where: each = 'Isabella' }
+        }
+      }
+    `).toMatchResult(tm, {n: 24});
+  });
+
+  test.when(anyValue)('exists with having: tests an array', async () => {
+    await expect(`
+      run: a -> {
+        aggregate:
+          big is count() {
+            where: exists by_fac_type -> {
+              having: airport_count.sum() > 500
+            }
+          }
+          wrong is count() {
+            where: (exists by_fac_type -> {
+              having: airport_count.sum() > 500
+            }) != (state_airports > 500)
+          }
+          seaplane_heavy is count() {
+            where: exists by_fac_type -> {
+              where: fac_type = 'SEAPLANE BASE'
+              having: airport_count.sum() > 20
+            }
+          }
+          check is count() { where: seaplanes > 20 }
+      } -> {
+        select: wrong, same is big > 0 and seaplane_heavy = check
+      }
+    `).toMatchResult(tm, {wrong: 0, same: true});
+  });
+
+  test.when(anyValue)('exists tests an array inside the elements', async () => {
+    // 41 states have a county with a seaplane base
+    await expect(`
+      run: states -> {
+        aggregate: n is count() {
+          where: exists by_county -> {
+            where: by_fac_type.fac_type = 'SEAPLANE BASE'
+          }
+        }
+      }
+    `).toMatchResult(tm, {n: 41});
+  });
+
+  test.when(anyValue)(
+    'exists with a having: which is null is false',
+    async () => {
+      // Most states have no county above 8000 ft, so high.max() is null
+      await expect(`
+      run: states -> {
+        aggregate:
+          high is count() {
+            where: exists by_county -> { having: high.max() > 9000 }
+          }
+          not_high is count() {
+            where: (exists by_county -> {
+              having: high.max() > 9000
+            }) = false
+          }
+      }
+    `).toMatchResult(tm, {high: 2, not_high: 57});
+    }
+  );
+
   test.when(supported)('in a group_by', async () => {
     await expect(`
       run: movies -> {

@@ -223,13 +223,42 @@ step 2. Nothing in the translator should read one while it is still building
 IR, and no node should compute a closure of its own; a node that forwards
 another node's references takes its `refSummary` through `mapFieldUsage`.
 
-A query on an array (`ExprArrayQuery`, `array -> { ... }`) is the one node that
-holds a whole query: the query on the elements is finished IR when the node is
-built, and is expanded there against the elements. The node's field usage is
+A row query (`ExprRowQuery`) on an array, `array -> { ... }`, holds a whole
+query: the query on the elements is finished IR when the node is built, and is
+expanded there against the elements. The node's field usage is
 its first stage's `refSummary` re-rooted through the array with
 `mapFieldUsage`, each path weak (`inPlaceDepth`). Its given usage is that of
 the expanded query, every stage and nest (`computeQueryGivenUsage`), as for
 any query.
+
+A query on a join (`join -> { ... }` on a `join_many`, and `exists join -> {
+where: ...; having: ... }`) holds a query too, run on the joined source. Its
+node (`joinQuery`) carries the join's keys, taken from its `on:`: the joined
+side as paths in the joined source, and the row's side as kids, in the terms
+of the source which declares the join.
+
+- The node's field usage is the reads of the row's side alone, so the join is
+  never activated.
+- A join reached through a path (`user.orders -> { ... }`) is refused.
+- Inside the source that declares the join, the join's `on:` is translated
+  after the source's fields, or earlier, when a field which holds a query on
+  the join is translated (`fieldDefWithOn`); a query on the join written in
+  its own `on:` is refused.
+- The query's first stage also reads the joined side of the keys, so the
+  joins a key's definition reads are joined in the query on the join.
+
+`exists array -> { where: ...; having: ... }` on an array is a query on the
+elements of one value (`arrayQuery`): `count() { where: ... } > 0`, one
+aggregate any dialect that queries an array computes; with a `having:`, the
+stage keeps the elements that pass the `where:` and the value is
+`count() > 0 and <having>`, refused where an array's value takes one
+aggregate.
+
+A query on a join declared in a source (a dimension, the source's `where:`, a
+view) logs the warning `join-query-cost`: each query that reads it reads the
+whole joined source again, where a source of per-row facts joined with
+`join_one` reads it once. In a `run:` or `query:` it is not warned, nor is a
+query on an array anywhere.
 
 What an entry means, what a path is rooted at, and what the compiler does with
 the four fields are the contract in

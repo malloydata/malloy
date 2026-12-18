@@ -90,6 +90,9 @@ type AnnotatedCtx = ParserRuleContext & {
   annotation: () => parse.AnnotationContext[];
 };
 
+// `array -> { ... }` and queries on a join; `row_queries` turns it on too.
+const ARRAY_QUERIES = ['array_queries', 'row_queries'];
+
 /**
  * ANTLR visitor pattern parse tree traversal. Generates a Malloy
  * AST from an ANTLR parse tree.
@@ -198,15 +201,23 @@ export class MalloyToAST
     );
   }
 
-  protected inExperiment(experimentId: string, cx: ParserRuleContext): boolean {
+  /**
+   * Is the experiment on? `experimentId` is its name, or its name and the
+   * other names it can be turned on by; an error names the first.
+   */
+  protected inExperiment(
+    experimentId: string | string[],
+    cx: ParserRuleContext
+  ): boolean {
+    const names = Array.isArray(experimentId) ? experimentId : [experimentId];
     const experimental = this.compilerFlags.tag('experimental');
     if (
       experimental &&
-      (experimental.bare() || experimental.has(experimentId))
+      (experimental.bare() || names.some(name => experimental.has(name)))
     ) {
       return true;
     }
-    this.contextError(cx, 'experiment-not-enabled', {experimentId});
+    this.contextError(cx, 'experiment-not-enabled', {experimentId: names[0]});
     return false;
   }
 
@@ -1642,7 +1653,7 @@ export class MalloyToAST
   }
 
   visitExprArrayQuery(pcx: parse.ExprArrayQueryContext): ast.ExpressionDef {
-    this.inExperiment('array_queries', pcx);
+    this.inExperiment(ARRAY_QUERIES, pcx);
     const array = this.astAt(
       new ast.ExprIdReference(
         this.getFieldPath(pcx.fieldPath(), ast.ExpressionFieldReference)
@@ -1660,8 +1671,23 @@ export class MalloyToAST
     const view = stages.reduce((base, op) =>
       this.astAt(new ast.ViewArrow(base, op), pcx)
     );
-    const query = new ast.ExprArrayQuery(array, view);
+    const query = new ast.ExprRowQuery(array, view);
     return this.astAt(query, pcx);
+  }
+
+  visitExprExists(pcx: parse.ExprExistsContext): ast.ExpressionDef {
+    this.inExperiment(ARRAY_QUERIES, pcx);
+    const join = this.astAt(
+      new ast.ExprIdReference(
+        this.getFieldPath(pcx.fieldPath(), ast.ExpressionFieldReference)
+      ),
+      pcx.fieldPath()
+    );
+    const test = this.astAt(
+      this.visitQueryProperties(pcx.queryProperties()),
+      pcx.queryProperties()
+    );
+    return this.astAt(new ast.ExprExists(join, test), pcx);
   }
 
   visitExprGivenRef(pcx: parse.ExprGivenRefContext): ast.GivenReference {

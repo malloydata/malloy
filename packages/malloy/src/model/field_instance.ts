@@ -7,6 +7,7 @@ import type {QueryInfo} from '../dialect';
 import type {QueryStruct} from './query_node';
 import type {
   DocumentLocation,
+  JoinQueryExpr,
   Expr,
   OrderBy,
   PipeSegment,
@@ -45,6 +46,18 @@ type InstanceFieldUsage =
     }
   | {type: 'where'}
   | {type: 'dependant'};
+
+/**
+ * A query on a join, `expr`, read in `context` by `resultSet`: `join` is
+ * the join it queries and `rowKeys` the SQL of the row's side of its keys.
+ */
+export interface JoinQueryRead {
+  join: QueryStruct;
+  context: QueryStruct;
+  rowKeys: string[];
+  expr: JoinQueryExpr;
+  resultSet: FieldInstanceResult;
+}
 
 export class FieldInstanceField implements FieldInstance {
   type: FieldInstanceType = 'field';
@@ -598,6 +611,12 @@ export class FieldInstanceResultRoot extends FieldInstanceResult {
     pipeline: PipeSegment[],
     at: DocumentLocation | undefined
   ) => string;
+
+  /**
+   * SQL for `join -> { ... }` (a `joinQuery` node) in this query: the query
+   * compiler fills it in, as for `compileArrayQuery`.
+   */
+  compileJoinQuery?: (read: JoinQueryRead) => string;
 
   constructor(turtleDef: TurtleDef) {
     super(turtleDef, undefined);

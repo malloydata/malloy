@@ -503,6 +503,36 @@ Rules that hold across files:
 `test/src/nesting/nest_tail_queries.spec.ts` (core) runs each query in place and
 as a tail query on DuckDB, with its flags flipped, and compares the results.
 
+**Queries on a join.** `join -> { ... }` and `exists join -> { ... }` on a
+`join_many` are a `joinQuery` node, whose value is a value of the row. A stage
+that reads one joins a keyed query: a query on the joined source grouped by
+the join's keys, joined back to the row on them. One-value queries on the
+same join of the same row, in one timezone, share one keyed query, except
+that one with its own `extend:` shares only with an identical one. An
+`exists`, or a query that gives rows, has its own keyed query, which
+identical ones written elsewhere share.
+
+Invariants:
+
+- The join is never activated: the row reads only its side of the keys, so
+  it is not fanned out to the join.
+- A row key never reads the join, also through the dimensions it names.
+- A keyed join goes right after the FROM clause that brings in the last
+  struct its keys read, through the dimensions they name. Keyed joins are
+  placed once every expression of the stage is compiled, so a stage with no
+  query on a join gets the FROM it had without them; a clause that reads a
+  keyed join placed at or after it is refused.
+- A query with its own `timezone:` needs its joined keys to be columns: the
+  `on:` decides which rows belong to the row in the reader's timezone.
+
+Read through a join (`user.is_repeat`), a row that join leaves unmatched has
+null keys, which match nothing, so the value is the query's value over no
+rows, not null. Each row key must then be a column, since an expression, such
+as a coalesce, can have a value for a missing row.
+
+The keyed query's segments are built as a tail query's are: a field the
+translator adds to a `QuerySegment` has to be carried into them too.
+
 **Verifying nest codegen needs the right dialect.** These paths are gated by dialect
 flags that `precheck` (duckdb) does not exercise: the explicit carry-forward list is
 reached **only** by Trino (`supportsSelectReplace=false`), the group_set remap **only**

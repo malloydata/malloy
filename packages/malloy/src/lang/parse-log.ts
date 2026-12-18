@@ -131,8 +131,17 @@ type MessageParameterTypes = {
   'array-query-not-scalar': string;
   'array-query-not-supported': string;
   'array-query-not-in-place': string;
+  'join-query-not-many': string;
+  'join-query-key': string;
+  'join-query-unsupported': string;
+  'join-query-shape': string;
+  'join-query-cost': string;
+  'exists-not-filter': string;
+  'exists-having-not-aggregate': string;
   'experimental-dialect-not-enabled': {dialect: string};
-  'nesting-unsupported': {dialect: string};
+  // `nest` names what is nested, when it is not a nested query: the rows of
+  // a query on a join.
+  'nesting-unsupported': {dialect: string; nest?: string};
   'boolean-value-unsupported': {dialect: string; where: string; hint: string};
   'wildcard-omits-boolean': {
     dialect: string;
@@ -140,11 +149,15 @@ type MessageParameterTypes = {
     name: string;
     hint: string;
   };
-  'nested-multi-stage-unsupported': {dialect: string};
-  'nested-first-stage-unsupported': {dialect: string; stage: string};
-  'nested-projection-limit-unsupported': {dialect: string};
-  'nested-projection-calculate-unsupported': {dialect: string};
-  'nested-index-stage-unsupported': {dialect: string};
+  'nested-multi-stage-unsupported': {dialect: string; nest?: string};
+  'nested-first-stage-unsupported': {
+    dialect: string;
+    stage: string;
+    nest?: string;
+  };
+  'nested-projection-limit-unsupported': {dialect: string; nest?: string};
+  'nested-projection-calculate-unsupported': {dialect: string; nest?: string};
+  'nested-index-stage-unsupported': {dialect: string; nest?: string};
   'sql-native-not-allowed-in-expression': {
     rawType: string | undefined;
   };
@@ -523,23 +536,28 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
   }),
   'experimental-dialect-not-enabled': e =>
     `Requires compiler flag '##! experimental.dialect.${e.dialect}'`,
-  'nesting-unsupported': e => `'${e.dialect}' does not support nested queries`,
+  'nesting-unsupported': e =>
+    e.nest
+      ? `'${e.dialect}' does not support nested queries, so it cannot return ${e.nest}; a query of one \`aggregate:\` gives a value`
+      : `'${e.dialect}' does not support nested queries`,
   'boolean-value-unsupported': e =>
     `'${e.dialect}' does not support a boolean ${e.where}; ${e.hint}`,
   'wildcard-omits-boolean': e =>
     `'${e.name}' is left out of '${e.wildcard}': '${e.dialect}' does not support a boolean as a result column; ${e.hint}`,
   'nested-multi-stage-unsupported': e =>
-    `'${e.dialect}' does not support a multi-stage pipeline ('->') in a nested query`,
+    `'${e.dialect}' does not support a multi-stage pipeline ('->') in ${e.nest ?? 'a nested query'}`,
   'nested-first-stage-unsupported': e =>
     e.stage === 'index'
-      ? `'${e.dialect}' can't run a nested query whose first stage is an 'index:' with another stage after it`
-      : `'${e.dialect}' can't run a nested query whose first stage is a 'select:' with another stage after it; make the first stage a 'group_by:'`,
+      ? `'${e.dialect}' can't run ${e.nest ?? 'a nested query'} whose first stage is an 'index:' with another stage after it`
+      : `'${e.dialect}' can't run ${e.nest ?? 'a nested query'} whose first stage is a 'select:' with another stage after it; make the first stage a 'group_by:'`,
   'nested-projection-calculate-unsupported': e =>
-    `'${e.dialect}' does not support 'calculate:' in a 'select:' stage after a nested query's first stage; put the 'calculate:' in a 'group_by:' stage`,
+    `'${e.dialect}' does not support 'calculate:' in a 'select:' stage after ${e.nest ? `the first stage of ${e.nest}` : "a nested query's first stage"}; put the 'calculate:' in a 'group_by:' stage`,
   'nested-index-stage-unsupported': e =>
-    `'${e.dialect}' does not support 'index:' as a later stage of a nested query`,
+    `'${e.dialect}' does not support 'index:' as a later stage of ${e.nest ?? 'a nested query'}`,
   'nested-projection-limit-unsupported': e =>
-    `'${e.dialect}' does not support 'limit:' on a nested 'select:'`,
+    e.nest
+      ? `'${e.dialect}' does not support 'limit:' on a 'select:' in ${e.nest}; use 'group_by:' with 'limit:'`
+      : `'${e.dialect}' does not support 'limit:' on a nested 'select:'`,
   'pick-missing-else':
     "pick incomplete, missing 'else'; only a pick applied to a value with '?' can leave it out",
   'applied-is-not-a-test': e =>
