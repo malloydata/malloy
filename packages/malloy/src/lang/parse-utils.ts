@@ -293,6 +293,17 @@ export function noteFromAnnotation(
   return note;
 }
 
+/** Whether `cx` opens a block annotation that is never closed. */
+export function isUnclosedBlock(
+  cx: AnnotationContext | DocAnnotationContext
+): boolean {
+  const block =
+    cx instanceof AnnotationContext
+      ? cx.blockAnnotation()
+      : cx.docBlockAnnotation();
+  return block !== undefined && block.BLOCK_ANNOTATION_END() === undefined;
+}
+
 /** Text-only reader, for callers that don't need an IR `Note`. */
 export function getAnnotationText(
   cx: AnnotationContext | DocAnnotationContext

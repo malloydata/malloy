@@ -9,6 +9,7 @@ import type {
   DocumentReference,
   ImportLocation,
   ModelDef,
+  Note,
   SourceDef,
   SQLSourceDef,
   DependencyTree,
@@ -17,7 +18,6 @@ import type {
 } from '../model/malloy_types';
 import {mkSafeRecord} from '../model/malloy_types';
 import {dependencyURLs, mkModelDef, mkModelID} from '../model/utils';
-import {getModelAnnotations} from '../model/annotation_utils';
 import * as ast from './ast';
 import {MalloyToAST} from './malloy-to-ast';
 import type {
@@ -63,8 +63,13 @@ import type {Tag} from '@malloydata/malloy-tag';
 import {parseAnnotation} from '@malloydata/malloy-tag';
 import type {MalloyParseInfo} from './malloy-parse-info';
 import {walkForTablePath} from './parse-tree-walkers/find-table-path-walker';
+import {
+  annotationToTag,
+  collectAnnotations,
+} from '../api/foundation/annotation';
+import {MalloyDocumentContext} from './lib/Malloy/MalloyParser';
+import {isUnclosedBlock, noteFromAnnotation} from './parse-utils';
 import type {EventStream} from '../runtime_types';
-import {Annotations} from '../api/foundation/annotation';
 import {runMalloyParser} from './run-malloy-parser';
 import type {ParserRuleContext} from 'antlr4ts';
 import {Timer} from '../timing';
@@ -358,10 +363,58 @@ class ImportsAndTablesStep implements TranslationStep {
   }
 }
 
+/**
+ * A document's own `##` statements, in the order written. An unclosed block
+ * is left out; the visitor reports it.
+ */
+function documentModelNotes(parseInfo: MalloyParseInfo): Note[] {
+  const doc = parseInfo.root;
+  if (!(doc instanceof MalloyDocumentContext)) {
+    return [];
+  }
+  return doc
+    .malloyStatement()
+    .flatMap(stmt => stmt.docAnnotations()?.docAnnotation() ?? [])
+    .filter(cx => !isUnclosedBlock(cx))
+    .map(cx => noteFromAnnotation(cx, parseInfo));
+}
+
 class ASTStep implements TranslationStep {
   response?: ASTResponse;
   private walked = false;
   constructor(readonly importStep: ImportsAndTablesStep) {}
+
+  /**
+   * Gather the file's compiler flags, once, before anything reads them: those
+   * of the model it extends, then its own `##!` lines. See
+   * `src/doc/compiler-flags.md`.
+   */
+  private gatherCompilerFlags(
+    that: MalloyTranslation,
+    parse: MalloyParseInfo,
+    extendingModel: ModelDef | undefined,
+    stepTimer: Timer
+  ): void {
+    if (that.compilerFlags !== undefined) {
+      return;
+    }
+    const timer = new Timer('parse_compiler_flags');
+    that.compilerFlagSrc.push(...(extendingModel?.compilerFlagSrc ?? []));
+    // Restricted text's own flags are never applied; `ModelAnnotation`
+    // reports each one.
+    if (!that.root.restrictedMode) {
+      const own = {notes: documentModelNotes(parse)};
+      for (const err of annotationToTag(own, '!').log) {
+        that.root.logger.log(err);
+      }
+      that.compilerFlagSrc.push(
+        ...collectAnnotations(own, '!').map(note => note.text)
+      );
+    }
+    that.compilerFlags = parseAnnotation(that.compilerFlagSrc).tag;
+    that.root.logger.setFileFlags(that.sourceURL, that.compilerFlags);
+    stepTimer.contribute([timer.stop()]);
+  }
 
   /**
    * A file acknowledges an experimental dialect with
@@ -388,7 +441,7 @@ class ASTStep implements TranslationStep {
     }
   }
 
-  step(that: MalloyTranslation): ASTResponse {
+  step(that: MalloyTranslation, extendingModel?: ModelDef): ASTResponse {
     const stepTimer = new Timer('ast_step');
     if (this.response) {
       return this.response;
@@ -413,15 +466,14 @@ class ASTStep implements TranslationStep {
       );
     }
     stepTimer.incorporate(parseResponse.timingInfo);
+    this.gatherCompilerFlags(that, parse, extendingModel, stepTimer);
     const secondPass = new MalloyToAST(
       parse,
       that.root.logger,
-      that.compilerFlagSrc,
-      that.root.restrictedMode
+      that.getCompilerFlags()
     );
-    const {ast: newAST, compilerFlagSrc, timingInfo} = secondPass.run();
+    const {ast: newAST, timingInfo} = secondPass.run();
     stepTimer.contribute([timingInfo]);
-    that.compilerFlagSrc = compilerFlagSrc;
     this.checkExperimentalDialects(that);
 
     if (newAST.elementType === 'unimplemented') {
@@ -592,7 +644,6 @@ class TablePathInfoStep implements TranslationStep {
 
 class TranslateStep implements TranslationStep {
   response?: TranslateResponse;
-  importedAnnotations = false;
   constructor(readonly astStep: ASTStep) {}
 
   step(that: MalloyTranslation, extendingModel?: ModelDef): TranslateResponse {
@@ -612,24 +663,7 @@ class TranslateStep implements TranslationStep {
       };
     }
 
-    // Layer the extending model's compiler flags on top of whatever was
-    // there already. In production the array starts empty so push vs.
-    // overwrite produce the same result; the push lets constructor-time
-    // seeding (e.g. TestTranslator's compilerFlags option) survive.
-    if (extendingModel && !this.importedAnnotations) {
-      const parseCompilerFlagsTimer = new Timer('parse_compiler_flags');
-      // `##!` is a pragma: it governs the file it sits in and does not cross
-      // `import`. An extension is a continuation of the base's text, so the
-      // base's flags are in force here.
-      that.compilerFlagSrc.push(
-        ...new Annotations(getModelAnnotations(extendingModel)).texts('!')
-      );
-
-      stepTimer.contribute([parseCompilerFlagsTimer.stop()]);
-      this.importedAnnotations = true;
-    }
-
-    const astResponse = this.astStep.step(that);
+    const astResponse = this.astStep.step(that, extendingModel);
     stepTimer.incorporate(astResponse.timingInfo);
     if (isNeedResponse(astResponse)) {
       return astResponse;
@@ -695,9 +729,16 @@ export abstract class MalloyTranslation {
   modelWasModified = false;
   imports: ImportLocation[] = [];
   compilerFlagSrc: string[] = [];
+  /** `compilerFlagSrc` parsed, once the AST step has gathered it. */
+  compilerFlags?: Tag;
 
   getCompilerFlags(): Tag {
-    return parseAnnotation(this.compilerFlagSrc).tag;
+    if (this.compilerFlags === undefined) {
+      throw new Error(
+        `Compiler flags of ${this.sourceURL} read before they were gathered (likely a compiler bug)`
+      );
+    }
+    return this.compilerFlags;
   }
 
   readonly parseStep: ParseStep;

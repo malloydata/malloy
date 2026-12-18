@@ -73,7 +73,7 @@ import {
   mkBuildID,
 } from '../../model/source_def_utils';
 import {bindGivens} from '../../model/given_binding';
-import {Tag} from '@malloydata/malloy-tag';
+import {Tag, parseAnnotation} from '@malloydata/malloy-tag';
 import type {MalloyTagParse, TagParseSpec} from './annotation';
 import {annotationToTag, annotationToTaglines, Annotations} from './annotation';
 import type * as Malloy from '@malloydata/malloy-interfaces';
@@ -98,6 +98,17 @@ function isSourceComponent(source: StructDef): source is ComponentSourceDef {
 }
 
 /**
+ * Whether `experimental.persistence` is among the compiler flags the model's
+ * text was translated under. See `src/doc/compiler-flags.md`.
+ */
+export function hasPersistenceFlag(modelDef: ModelDef): boolean {
+  return parseAnnotation(modelDef.compilerFlagSrc ?? []).tag.has(
+    'experimental',
+    'persistence'
+  );
+}
+
+/**
  * A synthetic single-source model for an `Explore` that has no real model in
  * hand — the deserialization (`Explore.fromJSON`) and raw-SQL-block paths.
  * Wraps just the one struct so SQL generation has something to compile
@@ -115,7 +126,8 @@ const GENERATED_MODEL_ID = 'internal://generated-model';
 export function pseudoModelFor(
   structDef: StructDef,
   modelID: ModelID = GENERATED_MODEL_ID,
-  modelAnnotations: Record<ModelID, ModelAnnotationEntry> = {}
+  modelAnnotations: Record<ModelID, ModelAnnotationEntry> = {},
+  compilerFlagSrc?: string[]
 ): ModelDef {
   if (!isSourceDef(structDef)) {
     throw new Error(
@@ -124,6 +136,9 @@ export function pseudoModelFor(
   }
   const def = mkModelDef('generated_model', modelID);
   def.modelAnnotations = modelAnnotations;
+  if (compilerFlagSrc !== undefined) {
+    def.compilerFlagSrc = compilerFlagSrc;
+  }
   def.contents[structDef.name] = structDef;
   return def;
 }
@@ -265,6 +280,9 @@ export type SerializedExplore = {
    *  model annotations as the live one did. */
   modelID: ModelID;
   modelAnnotations: Record<ModelID, ModelAnnotationEntry>;
+  /** The owner model's `compilerFlagSrc`, so extending a deserialized
+   *  Explore starts from the same flags. */
+  compilerFlagSrc?: string[];
   sourceExplore?: SerializedExplore;
   _parentExplore?: SerializedExplore;
 };
@@ -585,6 +603,7 @@ export class Explore extends Entity implements Taggable {
       _structDef: this._structDef,
       modelID: this._ownerModelDef.modelID,
       modelAnnotations: this._ownerModelDef.modelAnnotations,
+      compilerFlagSrc: this._ownerModelDef.compilerFlagSrc,
       sourceExplore: this.sourceExplore?.toJSON(),
       _parentExplore: this._parentExplore?.toJSON(),
     };
@@ -603,7 +622,8 @@ export class Explore extends Entity implements Taggable {
       pseudoModelFor(
         main_explore._structDef,
         main_explore.modelID,
-        main_explore.modelAnnotations
+        main_explore.modelAnnotations,
+        main_explore.compilerFlagSrc
       ),
       main_explore._structDef,
       parentExplore,
@@ -1498,14 +1518,9 @@ export class Model implements Taggable {
 
   /**
    * Require the `experimental.persistence` compiler flag.
-   *
-   * Read off the resolved model annotations (`.modelAnnotations`, the
-   * import/extend fold) rather than this model's own `##`, so the flag carries
-   * across extend.
    */
   private requirePersistence(api: string): void {
-    const modelTag = this.modelAnnotations.parseAsTag('!').tag;
-    if (!modelTag.has('experimental', 'persistence')) {
+    if (!hasPersistenceFlag(this.modelDef)) {
       throw new Error(
         `Model must have ##! experimental.persistence to use ${api}`
       );

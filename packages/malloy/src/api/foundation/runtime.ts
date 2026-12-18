@@ -37,7 +37,7 @@ import type {
 } from './types';
 import {mkBuildTargets, resolvePersistWalk} from './build_targets';
 import type {PreparedResult, Explore} from './core';
-import {Model, PreparedQuery} from './core';
+import {Model, PreparedQuery, hasPersistenceFlag} from './core';
 import type {DataRecord, Result} from './result';
 import {Malloy, MalloyError} from './compile';
 
@@ -1427,11 +1427,7 @@ export class QueryMaterializer extends FluentState<PreparedQuery> {
         buildManifest = undefined;
       }
       if (buildManifest) {
-        // Resolved model annotations (the import/extend fold), so the
-        // `experimental.persistence` flag carries across extend.
-        const modelTag =
-          preparedQuery.model.modelAnnotations.parseAsTag('!').tag;
-        if (!modelTag.has('experimental', 'persistence')) {
+        if (!hasPersistenceFlag(preparedQuery.model._modelDef)) {
           if (explicitManifest) {
             // Explicitly passed non-empty manifest requires persistence support
             throw new MalloyCompileError(

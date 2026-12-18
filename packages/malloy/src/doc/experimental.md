@@ -20,6 +20,8 @@ If you are accepting different syntax depending on and experimental flag, you ca
 
 If the experiment involves different code generation, you can generate an AST at parse time, but do something different at translation time. In that case, every `MalloyElement ` also has `inExperiment(id)` with the same side effect that it will log an error message if the experiment is not active.
 
+Both see every `##!` in the file, wherever it is written. How flags are gathered and carried is in [compiler-flags.md](compiler-flags.md).
+
 ## Known Experiments
 
 Add yours to the list, make sure no one else is using yours.

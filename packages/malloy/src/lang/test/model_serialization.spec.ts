@@ -159,4 +159,12 @@ describe('serializeModel', () => {
     const round = Explore.fromJSON(explore.toJSON());
     expect(round.modelAnnotations.texts()).toEqual(['## theme=foo\n']);
   });
+
+  test('compiler flags survive serialization round-trip', () => {
+    const struct: TableSourceDef = {...CHILD_EXPLORE};
+    const flags = ['##! experimental.parameters\n'];
+    const explore = new Explore(pseudoModelFor(struct, 'M', {}, flags), struct);
+    const round = Explore.fromJSON(explore.toJSON());
+    expect(round.toJSON().compilerFlagSrc).toEqual(flags);
+  });
 });

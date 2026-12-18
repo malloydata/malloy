@@ -33,6 +33,7 @@ import {
   getShortString,
   idToStr,
   getPlainString,
+  isUnclosedBlock,
   noteFromAnnotation,
 } from './parse-utils';
 import type {
@@ -54,7 +55,6 @@ import {
   mkArrayTypeDef,
 } from '../model/malloy_types';
 import type {Tag} from '@malloydata/malloy-tag';
-import {parseAnnotation} from '@malloydata/malloy-tag';
 import {isNotUndefined, rangeFromContext, rangeFromToken} from './utils';
 import {isFilterable} from '@malloydata/malloy-filter';
 import type * as Malloy from '@malloydata/malloy-interfaces';
@@ -83,8 +83,6 @@ function isIndirectUserType(t: UserTypeFieldTypeResult): t is IndirectUserType {
   return 'namedUserType' in t;
 }
 
-const DEFAULT_COMPILER_FLAGS = [];
-
 const LEGAL_FILTER_TYPES =
   'string, number, boolean, date, timestamp, timestamptz';
 
@@ -101,40 +99,26 @@ export class MalloyToAST
   implements MalloyParserVisitor<ast.MalloyElement>
 {
   readonly timer: Timer;
-  private compilerFlagSrc: string[];
-  private compilerFlagTag?: Tag;
 
+  /**
+   * @param compilerFlags The file's compiler flags, gathered before the
+   *   walk; see `src/doc/compiler-flags.md`.
+   */
   constructor(
     readonly parseInfo: MalloyParseInfo,
     readonly msgLog: MessageLogger,
-    compilerFlagSrc: string[],
-    readonly restrictedMode: boolean = false
+    private readonly compilerFlags: Tag
   ) {
     super();
     this.timer = new Timer('generate_ast');
-    const parseCompilerFlagsTimer = new Timer('parse_compiler_flags');
-    this.compilerFlagSrc = [...DEFAULT_COMPILER_FLAGS, ...compilerFlagSrc];
-    this.timer.contribute([parseCompilerFlagsTimer.stop()]);
-  }
-
-  getCompilerFlags(): Tag {
-    if (!this.compilerFlagTag) {
-      this.compilerFlagTag = parseAnnotation(this.compilerFlagSrc).tag;
-    }
-    return this.compilerFlagTag;
   }
 
   public run(): {
     ast: ast.MalloyElement;
-    compilerFlagSrc: string[];
     timingInfo: Malloy.TimingInfo;
   } {
     const ast = this.visit(this.parseInfo.root);
-    return {
-      ast,
-      compilerFlagSrc: this.compilerFlagSrc,
-      timingInfo: this.timer.stop(),
-    };
+    return {ast, timingInfo: this.timer.stop()};
   }
 
   /**
@@ -215,7 +199,7 @@ export class MalloyToAST
   }
 
   protected inExperiment(experimentId: string, cx: ParserRuleContext): boolean {
-    const experimental = this.getCompilerFlags().tag('experimental');
+    const experimental = this.compilerFlags.tag('experimental');
     if (
       experimental &&
       (experimental.bare() || experimental.has(experimentId))
@@ -2189,41 +2173,9 @@ export class MalloyToAST
     return new ast.SampleProperty({enable: enabled});
   }
 
-  updateCompilerFlags(tags: ast.ModelAnnotation) {
-    const parseCompilerFlagsTimer = new Timer('parse_compiler_flags');
-    if (this.restrictedMode) {
-      // `##!` lines in restricted text never become active flags. The
-      // user-facing rejection is logged at execute time (see
-      // ModelAnnotation.execute) so it doesn't short-circuit ASTStep,
-      // which lets every other restricted-mode violation in the same
-      // compile log its own diagnostic.
-      this.timer.contribute([parseCompilerFlagsTimer.stop()]);
-      return;
-    }
-    const newNotes = tags.getCompilerFlagNotes();
-    if (newNotes.length > 0) {
-      const oldLength = this.compilerFlagSrc.length;
-      this.compilerFlagSrc.push(...newNotes.map(note => note.text));
-      const {tag, log} = parseAnnotation(this.compilerFlagSrc);
-      this.compilerFlagTag = tag;
-      for (const err of log) {
-        if (err.parseIndex >= oldLength) {
-          this.msgLog.log({
-            code: 'tag-parse-error',
-            severity: 'error',
-            message: err.message,
-            at: newNotes[err.parseIndex - oldLength].at,
-          });
-        }
-      }
-    }
-    this.timer.contribute([parseCompilerFlagsTimer.stop()]);
-  }
-
   visitDocAnnotations(pcx: parse.DocAnnotationsContext): ast.ModelAnnotation {
     for (const a of pcx.docAnnotation()) {
-      const block = a.docBlockAnnotation();
-      if (block && !block.BLOCK_ANNOTATION_END()) {
+      if (isUnclosedBlock(a)) {
         this.contextError(
           pcx,
           'unclosed-block-annotation',
@@ -2236,18 +2188,13 @@ export class MalloyToAST
       this.warnIfMalformedPrefix(note.text, a);
       return note;
     });
-    const tags = new ast.ModelAnnotation(allNotes);
-    this.updateCompilerFlags(tags);
-    return tags;
+    return new ast.ModelAnnotation(allNotes);
   }
 
   visitIgnoredObjectAnnotations(
     pcx: parse.IgnoredObjectAnnotationsContext
   ): IgnoredElement {
-    const hasUnclosedBlock = pcx.annotation().some(a => {
-      const block = a.blockAnnotation();
-      return block && !block.BLOCK_ANNOTATION_END();
-    });
+    const hasUnclosedBlock = pcx.annotation().some(isUnclosedBlock);
     if (hasUnclosedBlock) {
       this.contextError(
         pcx,
@@ -2267,10 +2214,7 @@ export class MalloyToAST
   visitIgnoredModelAnnotations(
     pcx: parse.IgnoredModelAnnotationsContext
   ): IgnoredElement {
-    const hasUnclosedBlock = pcx.docAnnotation().some(a => {
-      const block = a.docBlockAnnotation();
-      return block && !block.BLOCK_ANNOTATION_END();
-    });
+    const hasUnclosedBlock = pcx.docAnnotation().some(isUnclosedBlock);
     if (hasUnclosedBlock) {
       this.contextError(
         pcx,
