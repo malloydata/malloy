@@ -88,3 +88,53 @@ describe('a join and an unnested array in one query', () => {
     }
   );
 });
+
+describe('an unnested array beside a right join', () => {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    ##! experimental.join_types
+    source: left_row is db.sql("""SELECT 1 AS ${q('id')} """)
+    source: right_row is db.sql("""SELECT 2 AS ${q('id')} """) -> {
+      select: id, vals is [5, 6]
+    }
+    `
+  );
+  // The right join matches nothing, so its one row has no base row.
+  const unmatched = [{tid: 2, e: null}];
+  const fromRight = [
+    {tid: 2, e: 5},
+    {tid: 2, e: 6},
+  ];
+  it('a column array of the base row', async () => {
+    await expect(`
+      run: left_row -> { select: id, arr is [1, 2] } extend {
+        join_one: t is right_row right on t.id = id
+      } -> { select: tid is t.id, e is arr.each; order_by: tid, e }
+    `).toEqualResult(model, unmatched);
+  });
+  it('a computed array of the base row', async () => {
+    await expect(`
+      run: left_row extend {
+        dimension: arr is [1, 2]
+        join_one: t is right_row right on t.id = id
+      } -> { select: tid is t.id, e is arr.each; order_by: tid, e }
+    `).toEqualResult(model, unmatched);
+  });
+  it('an array of the right join', async () => {
+    await expect(`
+      run: left_row extend {
+        join_one: t is right_row right on t.id = id
+      } -> { select: tid is t.id, e is t.vals.each; order_by: tid, e }
+    `).toEqualResult(model, fromRight);
+  });
+  it('an array a dimension reads from the right join', async () => {
+    await expect(`
+      run: left_row extend {
+        join_one: t is right_row right on t.id = id
+        dimension: from_t is t.vals
+      } -> { select: tid is t.id, e is from_t.each; order_by: tid, e }
+    `).toEqualResult(model, fromRight);
+  });
+});

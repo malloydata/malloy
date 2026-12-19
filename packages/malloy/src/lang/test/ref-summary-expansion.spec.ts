@@ -291,6 +291,59 @@ describe('reference summary expansion', () => {
         `)
       ).toEqual([{path: ['j1']}, {path: ['j1_array_too']}]);
     });
+    it('a join inside another join comes after what its parent reads', () => {
+      expect(
+        activeJoinsOf(`
+          source: with_detail is a extend { join_one: detail is a on true }
+          source: s is a extend {
+            join_one: prior is a on prior.astr = astr
+            join_one: middle is with_detail on middle.astr = prior.astr
+            dimension: detail_str is middle.detail.astr
+            join_one: last is a on last.astr = detail_str
+          }
+          run: s -> { select: last.ai }
+        `)
+      ).toEqual([
+        {path: ['prior']},
+        {path: ['middle']},
+        {path: ['middle', 'detail']},
+        {path: ['last']},
+      ]);
+    });
+    it('arrays of the base row are unnested before a right join', () => {
+      expect(
+        activeJoinsOf(`
+          ##! experimental.join_types
+          source: s is a extend {
+            dimension: computed is [1, 2]
+            join_one: r is a right on r.ai = ai
+            dimension: from_r is r.astruct
+          }
+          run: s -> {
+            select: r.ai, e is computed.each, c is astruct.column, f is from_r.column
+          }
+        `)
+      ).toEqual([
+        {path: ['computed']},
+        {path: ['astruct']},
+        {path: ['r']},
+        {path: ['from_r']},
+      ]);
+    });
+    it('arrays of the base row are unnested before a join holding a right join', () => {
+      expect(
+        activeJoinsOf(`
+          ##! experimental.join_types
+          source: s is a extend {
+            dimension: computed is [1, 2]
+            join_one: j is a extend {
+              join_one: r is a right on r.ai = ai
+            } on j.ai = ai
+          }
+          run: s -> { select: j.r.ai, e is computed.each }
+        `)
+      ).toEqual([{path: ['computed']}, {path: ['j']}, {path: ['j', 'r']}]);
+    });
   });
   it('drill on a view grouped by a joined field activates the join', () => {
     expect(

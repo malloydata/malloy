@@ -502,6 +502,52 @@ function findActiveJoins(
 }
 
 /**
+ * A right or full join can write a row which has no base row, and an array
+ * of the base row has no elements there. So each array of the base row is
+ * unnested before such a join, unless the array reads it. A nested join is
+ * written with its top-level ancestor, so the array goes before that.
+ */
+function unnestBaseArraysBeforeRightAndFullJoins(
+  dependencies: Record<string, JoinDependency>,
+  fieldReads: Record<string, Set<string>>,
+  lookup: (path: string[]) => FieldDef | undefined
+): void {
+  const joins = Object.values(dependencies);
+  const rightAndFull = joins.filter(j => {
+    const def = lookup(j.path);
+    return (
+      def !== undefined &&
+      isJoined(def) &&
+      (def.matrixOperation === 'right' || def.matrixOperation === 'full')
+    );
+  });
+  if (rightAndFull.length === 0) return;
+  const baseArrays = joins.filter(j =>
+    j.path.every((_, i) => {
+      const type = lookup(j.path.slice(0, i + 1))?.type;
+      return type === 'array' || (type === 'record' && i < j.path.length - 1);
+    })
+  );
+  const reaches = (from: string, to: string, seen: Set<string>): boolean => {
+    if (from === to) return true;
+    if (seen.has(from)) return false;
+    seen.add(from);
+    const next = dependencies[from]?.dependsOn ?? fieldReads[from] ?? [];
+    return [...next].some(key => reaches(key, to, seen));
+  };
+  for (const join of rightAndFull) {
+    const topKey = pathToKey('join', [join.path[0]]);
+    const top = getJoin(dependencies, topKey, [join.path[0]]);
+    for (const array of baseArrays) {
+      const arrayKey = pathToKey('join', array.path);
+      if (!reaches(arrayKey, topKey, new Set())) {
+        top.dependsOn.add(arrayKey);
+      }
+    }
+  }
+}
+
+/**
  * Given a seed `RefSummary` (field usage + given usage referenced directly by
  * the caller), expand to include everything reachable through the join graph:
  *
@@ -609,6 +655,11 @@ function expandRefUsage(
     const thisDep = getJoin(activeJoinGraph, joinKey, joinPath);
     if (thisDep.checked) return;
     thisDep.checked = true;
+    // The compiler writes a join's parent first, so the join comes after
+    // whatever its parent reads.
+    if (joinPath.length > 1) {
+      thisDep.dependsOn.add(pathToKey('join', joinPath.slice(0, -1)));
+    }
     const joinFieldUsage = getJoinFieldUsage(joinDef, joinPath);
     addGivens(getJoinGivenUsage(joinDef));
 
@@ -696,6 +747,9 @@ function expandRefUsage(
     }
   }
 
+  unnestBaseArraysBeforeRightAndFullJoins(activeJoinGraph, fieldReads, path =>
+    inNamespace(path, fieldNameSpace)
+  );
   const activeJoins = markInnerJoins(
     findActiveJoins(activeJoinGraph, fieldReads),
     filters,

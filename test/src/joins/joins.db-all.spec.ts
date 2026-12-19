@@ -686,6 +686,9 @@ describe('a join whose on reads another join', () => {
       dimension: flight_count is f.flight_count
       dimension: is_busy is flight_count > 30000
     }
+    source: with_aa is db.table('malloytest.carriers') extend {
+      join_one: aa is db.table('malloytest.carriers') on aa.code = 'AA'
+    }
     `
   );
   it('reading it directly', async () => {
@@ -711,6 +714,25 @@ describe('a join whose on reads another join', () => {
           on busy.code = code and is_busy
       } -> { aggregate: busy_count is count() { where: busy.code is not null } }
     `).toMatchResult(model, {busy_count: 6});
+  });
+  it('reading a join inside another join directly', async () => {
+    await expect(`
+      run: carriers extend {
+        join_one: prior is carriers on prior.code = code
+        join_one: middle is with_aa on middle.code = prior.code
+        join_one: last is carriers on last.code = middle.aa.code
+      } -> { aggregate: last_count is last.count() }
+    `).toMatchResult(model, {last_count: 1});
+  });
+  it('reading a join inside another join through a dimension', async () => {
+    await expect(`
+      run: carriers extend {
+        join_one: prior is carriers on prior.code = code
+        join_one: middle is with_aa on middle.code = prior.code
+        dimension: middle_aa is middle.aa.code
+        join_one: last is carriers on last.code = middle_aa
+      } -> { aggregate: last_count is last.count() }
+    `).toMatchResult(model, {last_count: 1});
   });
 });
 
