@@ -32,6 +32,10 @@ const defaultConfig: Config = {
   preset: 'ts-jest',
   setupFilesAfterEnv: ['<rootDir>/test/jest.setup.ts', 'jest-expect-message'],
   testPathIgnorePatterns: ['/node_modules/', '/dist/', '/out/'],
+  // Claude Code makes worktrees in .claude/worktrees, inside the repo. Each
+  // holds a copy of every package, and jest refuses to run when it finds two
+  // packages with the same name.
+  modulePathIgnorePatterns: ['<rootDir>/.claude/'],
   // node_modules is left untransformed except the Class-1 ESM-only deps above,
   // which must be run through babel to become loadable under jest's CJS runtime.
   transformIgnorePatterns: [`node_modules/(?!(${transformIgnoreModules})/)`],
