@@ -319,12 +319,8 @@ const rows: [string, string][] = [
     'ats ? @2020-01-01 10:00',
     'boolean :: {{ats >= @2020-01-01 10:00:00} and {ats < @2020-01-01 10:01:00}}',
   ],
-  // Today's behaviour, not a rule: #3259 says a date tested against a
-  // minute- or hour-resolution literal should be refused.
-  [
-    'ad ? @2020-01-01 10:00',
-    'boolean :: {{ad >= @2020-01-01 10:00:00} and {ad < @2020-01-01 10:01:00}}',
-  ],
+  ['ad ? @2020-01-01 10:00', 'ERROR: Cannot compare a date to a timestamp'],
+  ['ad = @2020-01-01 10', 'ERROR: Cannot compare a date to a timestamp'],
   [
     'pick @2020 when abool else ats',
     'timestamp :: {case when abool then @2020-01-01 00:00:00 else ats}',
