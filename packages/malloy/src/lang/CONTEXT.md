@@ -210,13 +210,24 @@ references. The translator builds it in three steps:
    activated join's `on` and `where:`, until the tree closes.
 3. **Derivation.** From the closed tree it writes the segment's four expanded
    fields for the compiler: `expandedFieldUsage`, `activeJoins` (which joins
-   are active, in dependency order), `expandedGivenUsage` and
+   are active, in the order the SQL writes them), `expandedGivenUsage` and
    `expandedUngroupings`. A distinct-key requirement or window-function use
    on an entry survives into `expandedFieldUsage` for the compiler to read.
    An active join is marked `inner` when the segment's filters and its input
    source's `where:` keep no row in which it is unmatched (`inner-joins.ts`). That is proved only from
    operations which pass a NULL through; anything else proves nothing, and
    the join stays a left join.
+
+**Join order.** The SQL writes the joins in exactly `activeJoins` order; the
+compiler never reorders them, so the order is decided here
+(`findActiveJoins`). Each path is listed with its children right after it.
+Among the children of one parent, a join or array comes after each sibling
+which it, or anything beneath it, reads, directly or through computed fields.
+A record is not written: it is a column of the join or array that holds it,
+so reading a record reads what holds it, and a computed record's own reads
+are read by whatever reads it. Reading something above or beneath yourself
+sets no order. An array of the base row comes before any right or full join
+that it doesn't read, since such a join can write a row with no base row.
 
 The expanded fields are a summary of finished IR and are correct only after
 step 2. Nothing in the translator should read one while it is still building

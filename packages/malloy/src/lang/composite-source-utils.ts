@@ -460,42 +460,159 @@ function getJoin(
   return jdMap[joinKey];
 }
 
+/**
+ * The order the SQL writes the active joins in: each path with its children
+ * right after it. The compiler writes a join or an array with its parent, so
+ * order is decided among the children of each parent: a child comes after
+ * each sibling which it, or anything beneath it, reads. A record is not
+ * written; it is a column of what holds it, so reading a record reads what
+ * holds it. Reading something above or beneath yourself sets no order.
+ *
+ * A right or full join can write a row which has no base row, and an array
+ * of the base row has no elements there, so each such array is unnested
+ * before the top-level join holding a right or full join, unless it reads
+ * that join.
+ */
 function findActiveJoins(
-  dependencies: Record<string, JoinDependency>
+  dependencies: Record<string, JoinDependency>,
+  fieldReads: Record<string, Set<string>>,
+  lookup: (path: string[]) => FieldDef | undefined
 ): ActiveJoin[] {
+  const joinKey = (path: string[]) => pathToKey('join', path);
+  const isRecord = (path: string[]) => lookup(path)?.type === 'record';
+  // The prefixes of `path` the compiler writes, from the top.
+  const written = (path: string[]) =>
+    path.map((_, i) => path.slice(0, i + 1)).filter(p => !isRecord(p));
+  // The records a written path sits in, below its written parent.
+  const recordsAround = (path: string[]) => {
+    const records: string[][] = [];
+    for (let i = path.length - 1; i > 0 && isRecord(path.slice(0, i)); i--) {
+      records.push(path.slice(0, i));
+    }
+    return records;
+  };
+  // The written joins `key` reads, directly or through computed fields. A
+  // record is a column of what holds it, so reading one reads that too, and
+  // whatever a computed record reads.
+  const joinsRead = (key: string): string[][] => {
+    const found: string[][] = [];
+    const seen = new Set<string>();
+    const step = (k: string) => {
+      if (seen.has(k)) return;
+      seen.add(k);
+      const join = dependencies[k];
+      if (join === undefined) {
+        fieldReads[k]?.forEach(step);
+      } else if (isRecord(join.path)) {
+        join.dependsOn.forEach(step);
+        if (join.path.length > 1) step(joinKey(join.path.slice(0, -1)));
+      } else {
+        found.push(join.path);
+      }
+    };
+    dependencies[key]?.dependsOn.forEach(step);
+    return found;
+  };
+
+  const after = new Map<string, Map<string, string[]>>();
+  const addAfter = (path: string[], before: string[]) => {
+    const key = joinKey(path);
+    const siblings = after.get(key) ?? new Map<string, string[]>();
+    siblings.set(joinKey(before), before);
+    after.set(key, siblings);
+  };
+  const isWritten = (join: JoinDependency) => !isRecord(join.path);
+  const writtenJoins = Object.values(dependencies).filter(isWritten);
+  for (const join of writtenJoins) {
+    const mine = written(join.path);
+    for (const reader of [join.path, ...recordsAround(join.path)]) {
+      for (const read of joinsRead(joinKey(reader))) {
+        const theirs = written(read);
+        let c = 0;
+        while (
+          c < mine.length &&
+          c < theirs.length &&
+          pathEq(mine[c], theirs[c])
+        ) {
+          c++;
+        }
+        if (c < mine.length && c < theirs.length) {
+          addAfter(mine[c], theirs[c]);
+        }
+      }
+    }
+  }
+
+  const reaches = (from: string, to: string, seen = new Set<string>()) => {
+    if (from === to) return true;
+    if (seen.has(from)) return false;
+    seen.add(from);
+    for (const next of after.get(from)?.keys() ?? []) {
+      if (reaches(next, to, seen)) return true;
+    }
+    return false;
+  };
+  const baseArrays = writtenJoins.filter(
+    j => written(j.path).length === 1 && lookup(j.path)?.type === 'array'
+  );
+  for (const join of Object.values(dependencies)) {
+    const def = lookup(join.path);
+    if (
+      def === undefined ||
+      !isJoined(def) ||
+      (def.matrixOperation !== 'right' && def.matrixOperation !== 'full')
+    ) {
+      continue;
+    }
+    const top = written(join.path)[0];
+    for (const array of baseArrays) {
+      if (!reaches(joinKey(array.path), joinKey(top))) {
+        addAfter(top, array.path);
+      }
+    }
+  }
+
   const sorted: ActiveJoin[] = [];
   const visited = new Set<string>();
   const visiting = new Set<string>();
-
-  const visit = (key: string) => {
-    if (visited.has(key)) return;
-    if (visiting.has(key)) {
-      return;
-    }
-
+  const visit = (path: string[]) => {
+    const key = joinKey(path);
+    if (visited.has(key) || visiting.has(key)) return;
     visiting.add(key);
-    const dep = dependencies[key];
-    if (dep) {
-      // Visit all dependencies first (depth-first)
-      for (const depKey of dep.dependsOn) {
-        visit(depKey);
-      }
+    if (path.length > 1) visit(path.slice(0, -1));
+    for (const before of after.get(key)?.values() ?? []) {
+      visit(before);
     }
     visiting.delete(key);
     visited.add(key);
-
-    // Add this join's path to the sorted list after its dependencies
-    if (dep) {
-      sorted.push({path: dep.path});
-    }
+    if (dependencies[key]) sorted.push({path});
   };
-
-  // Visit all joins in the dependency graph
-  for (const key of Object.keys(dependencies)) {
-    visit(key);
+  for (const join of Object.values(dependencies)) {
+    visit(join.path);
   }
 
-  return sorted;
+  // The compiler writes each path's children right after it. A record is
+  // not written, so what is in it is a child of the record's parent.
+  const children = new Map<string, ActiveJoin[]>();
+  const tops: ActiveJoin[] = [];
+  for (const join of sorted) {
+    const parent = written(join.path.slice(0, -1))
+      .reverse()
+      .find(p => dependencies[joinKey(p)]);
+    if (parent === undefined) {
+      tops.push(join);
+    } else {
+      const parentKey = joinKey(parent);
+      children.set(parentKey, [...(children.get(parentKey) ?? []), join]);
+    }
+  }
+  const ordered: ActiveJoin[] = [];
+  const emit = (join: ActiveJoin) => {
+    ordered.push(join);
+    children.get(joinKey(join.path))?.forEach(emit);
+  };
+  tops.forEach(emit);
+  return ordered;
 }
 
 /**
@@ -530,6 +647,7 @@ function expandRefUsage(
   const missingFields: FieldUsage = [];
   const toProcess: FieldUsage = [];
   const activeJoinGraph: Record<string, JoinDependency> = {};
+  const fieldReads: Record<string, Set<string>> = {};
   const ungroupings: AggregateUngrouping[] = [];
   const givenUsage: GivenUsage = [];
   const seenGivens = new Set<GivenID>();
@@ -581,6 +699,20 @@ function expandRefUsage(
   // Process the expanding queue
   const fieldNameSpace = buildNamespace(fields);
 
+  // Whatever reads `usage` comes after the join holding it, and, when it is
+  // a computed field, after whatever that field reads. A weak reference is
+  // held by the join above the array it reads in place, not by the array.
+  function addRead(dependsOn: Set<string>, usage: FieldUsageEntry): void {
+    const holder = usage.path.slice(
+      0,
+      usage.inPlaceDepth === undefined ? -1 : -usage.inPlaceDepth
+    );
+    if (holder.length > 0) {
+      dependsOn.add(pathToKey('join', holder));
+    }
+    dependsOn.add(pathToKey('field', usage.path));
+  }
+
   // Mark `joinDef` as activated and harvest everything it brings in: its
   // on-clause field usage onto the queue, and its on-clause + filterList
   // given usage into the accumulator. Used both in-loop (joins reached
@@ -601,18 +733,8 @@ function expandRefUsage(
       const isInternalReference =
         usage.path.length === joinPath.length + 1 &&
         pathBegins(usage.path, joinPath);
-      // An `on` or `where:` which reaches into another join makes this join
-      // depend on that one, so that `findActiveJoins` orders it after the
-      // join it reads. A weak reference depends on the join above the array
-      // it reads in place, not on the array.
-      const dependencyPath = usage.path.slice(
-        0,
-        usage.inPlaceDepth === undefined ? -1 : -usage.inPlaceDepth
-      );
-      if (!isInternalReference && dependencyPath.length > 0) {
-        const dependencyKey = pathToKey('join', dependencyPath);
-        getJoin(activeJoinGraph, dependencyKey, dependencyPath);
-        thisDep.dependsOn.add(dependencyKey);
+      if (!isInternalReference) {
+        addRead(thisDep.dependsOn, usage);
       }
     }
   }
@@ -641,6 +763,8 @@ function expandRefUsage(
       addGivens(givenUsageFrom(def.refSummary));
       // Add the atomic field's dependencies to the queue
       const refPath = reference.path.slice(0, -1);
+      const reads = (fieldReads[pathToKey('field', reference.path)] ??=
+        new Set());
       for (const usage of joinedFieldUsage(refPath, fieldUsage)) {
         // A computed field read in place, inside an array's elements, reads
         // its own fields in place too.
@@ -657,6 +781,7 @@ function expandRefUsage(
                     refPath.length
                 ),
               };
+        addRead(reads, inPlace);
         if (mergeIntoSeen(inPlace)) {
           toProcess.push(inPlace);
         }
@@ -686,7 +811,9 @@ function expandRefUsage(
   }
 
   const activeJoins = markInnerJoins(
-    findActiveJoins(activeJoinGraph),
+    findActiveJoins(activeJoinGraph, fieldReads, path =>
+      inNamespace(path, fieldNameSpace)
+    ),
     filters,
     path => inNamespace(path, fieldNameSpace)
   );
@@ -990,11 +1117,16 @@ function processJoins(
       });
       continue;
     }
+    // The resolved slice replaces the source; how it is joined stays.
     fieldsByName[joinName] = {
       ...resolved.success,
-      join: join.join,
       as: activeName(join),
+      location: join.location,
+      join: join.join,
+      matrixOperation: join.matrixOperation,
       onExpression: join.onExpression,
+      refSummary: join.refSummary,
+      accessModifier: join.accessModifier,
     };
     base.fields = Object.values(fieldsByName);
   }

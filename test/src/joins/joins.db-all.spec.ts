@@ -5,7 +5,7 @@
 
 import {testDatabase} from '../test_database';
 import '@malloydata/malloy/test/matchers';
-import {wrapTestModel, mkTestModel} from '@malloydata/malloy/test';
+import {wrapTestModel, mkTestModel, runQuery} from '@malloydata/malloy/test';
 import '../util/db-jest-matchers';
 
 afterAll(() => testDatabase.shutdown());
@@ -671,6 +671,345 @@ it('join issue440', async () => {
         limit: 1
       }
     `).toMatchResult(joinTestModel, {});
+});
+
+describe('a join whose on reads another join', () => {
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: per_carrier is db.table('malloytest.flights') -> {
+      group_by: carrier
+      aggregate: flight_count is count()
+    }
+    source: carriers is db.table('malloytest.carriers') extend {
+      join_one: f is per_carrier on f.carrier = code
+      dimension: flight_count is f.flight_count
+      dimension: is_busy is flight_count > 30000
+    }
+    source: with_aa is db.table('malloytest.carriers') extend {
+      join_one: aa is db.table('malloytest.carriers') on aa.code = 'AA'
+    }
+    `
+  );
+  it('reading it directly', async () => {
+    await expect(`
+      run: carriers extend {
+        join_one: busy is db.table('malloytest.carriers')
+          on busy.code = code and f.flight_count > 30000
+      } -> { aggregate: busy_count is count() { where: busy.code is not null } }
+    `).toMatchResult(model, {busy_count: 6});
+  });
+  it('reading it through a dimension', async () => {
+    await expect(`
+      run: carriers extend {
+        join_one: busy is db.table('malloytest.carriers')
+          on busy.code = code and flight_count > 30000
+      } -> { aggregate: busy_count is count() { where: busy.code is not null } }
+    `).toMatchResult(model, {busy_count: 6});
+  });
+  it('reading it through a dimension which reads a dimension', async () => {
+    await expect(`
+      run: carriers extend {
+        join_one: busy is db.table('malloytest.carriers')
+          on busy.code = code and is_busy
+      } -> { aggregate: busy_count is count() { where: busy.code is not null } }
+    `).toMatchResult(model, {busy_count: 6});
+  });
+  it('reading a join inside another join directly', async () => {
+    await expect(`
+      run: carriers extend {
+        join_one: prior is carriers on prior.code = code
+        join_one: middle is with_aa on middle.code = prior.code
+        join_one: last is carriers on last.code = middle.aa.code
+      } -> { aggregate: last_count is last.count() }
+    `).toMatchResult(model, {last_count: 1});
+  });
+  it('reading a join inside another join through a dimension', async () => {
+    await expect(`
+      run: carriers extend {
+        join_one: prior is carriers on prior.code = code
+        join_one: middle is with_aa on middle.code = prior.code
+        dimension: middle_aa is middle.aa.code
+        join_one: last is carriers on last.code = middle_aa
+      } -> { aggregate: last_count is last.count() }
+    `).toMatchResult(model, {last_count: 1});
+  });
+});
+
+describe('unnesting an array from a joined source', () => {
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: per_carrier is db.table('malloytest.flights') -> {
+      group_by: carrier
+      nest: origins is { group_by: origin; aggregate: flight_count is count() }
+    }
+    source: carriers is db.table('malloytest.carriers') extend {
+      join_one: f is per_carrier on f.carrier = code
+      dimension: origins is f.origins
+      dimension: origins_too is origins
+      dimension: in_record is {origins is f.origins}
+    }
+    `
+  );
+  const nests = testDatabase.dialect.supportsNesting;
+  it.when(nests)('named on the join', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        aggregate: flight_count is f.origins.flight_count.sum()
+      }
+    `).toMatchResult(model, {flight_count: 34577});
+  });
+  it.when(nests)('through a dimension', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        aggregate: flight_count is origins.flight_count.sum()
+      }
+    `).toMatchResult(model, {flight_count: 34577});
+  });
+  it.when(nests)('through a dimension which reads a dimension', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        aggregate: flight_count is origins_too.flight_count.sum()
+      }
+    `).toMatchResult(model, {flight_count: 34577});
+  });
+  it.when(nests)('inside a record a dimension computes', async () => {
+    await expect(`
+      run: carriers -> {
+        where: code = 'AA'
+        aggregate: flight_count is in_record.origins.flight_count.sum()
+      }
+    `).toMatchResult(model, {flight_count: 34577});
+  });
+});
+
+/**
+ * Small tables for questions about which joins read what. `sameAs` checks a
+ * question against the same question asked another way.
+ */
+function lookupModel() {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    ##! experimental.join_types
+    source: lk is db.sql("""
+      SELECT 1 AS ${q('id')}, 'L1' AS ${q('nm')}
+      UNION ALL SELECT 2, 'L2' UNION ALL SELECT 11, 'L11'
+      UNION ALL SELECT 12, 'L12' UNION ALL SELECT 99, 'L99'
+    """)
+    source: rows3 is db.sql("""
+      SELECT 1 AS ${q('id')}, 11 AS ${q('fk')}
+      UNION ALL SELECT 2, 12 UNION ALL SELECT 3, 13
+    """)
+    source: base is rows3 -> { select: id, fk, arr is [id, fk] }
+    source: with_rec is lk -> { select: id, nm, rec is {k is id} }
+    source: with_nested_rec is lk -> {
+      select: id, nm, outer_rec is {inner_rec is {k is id}}
+    }
+    source: with_recs is rows3 -> {
+      select: id, fk, recs is [{r is {k is id}}, {r is {k is fk}}]
+    }
+    source: filtered is lk extend {
+      join_one: c is lk on c.id = id
+      where: c.nm != 'L99'
+    }
+    source: filtered_flat is lk extend { where: nm != 'L99' }
+    `
+  );
+  async function sameAs(src: string, oracle: string) {
+    const {data} = await runQuery(model.model, oracle);
+    await expect(src).toEqualResult(model, data);
+  }
+  return {sameAs};
+}
+
+describe('a join reading beneath itself', () => {
+  const {sameAs} = lookupModel();
+  it('its own record, and another join through a dimension', async () => {
+    await sameAs(
+      `run: rows3 extend {
+        join_one: u is lk on u.id = id
+        dimension: k is u.id + 10
+        join_one: p is with_rec on p.rec.k = k
+      } -> { select: pn is p.nm, id; order_by: id }`,
+      `run: rows3 extend {
+        join_one: u is lk on u.id = id
+        dimension: k is u.id + 10
+        join_one: p is lk on p.id = k
+      } -> { select: pn is p.nm, id; order_by: id }`
+    );
+  });
+  it.when(testDatabase.dialect.supportsComplexFilteredSources)(
+    'a filtered source reading its own join, and another join through a dimension',
+    async () => {
+      await sameAs(
+        `run: rows3 extend {
+          join_one: u is lk on u.id = id
+          dimension: k is u.id + 10
+          join_one: f is filtered on f.id = k
+        } -> { select: fn is f.nm, id; order_by: id }`,
+        `run: rows3 extend {
+          join_one: u is lk on u.id = id
+          dimension: k is u.id + 10
+          join_one: f is filtered_flat on f.id = k
+        } -> { select: fn is f.nm, id; order_by: id }`
+      );
+    }
+  );
+});
+
+describe("a join reading another join's record", () => {
+  const {sameAs} = lookupModel();
+  const reading = (joined: string, extend = '') => `
+    run: rows3 extend {
+      join_one: a is ${joined} on a.id = id
+      ${extend}
+    } -> { select: bn is b.nm, id; order_by: id }`;
+  const direct = reading('lk', 'join_one: b is lk on b.id = a.id + 10');
+  it('in its on', async () => {
+    await sameAs(
+      reading('with_rec', 'join_one: b is lk on b.id = a.rec.k + 10'),
+      direct
+    );
+  });
+  it('in a record of a record', async () => {
+    await sameAs(
+      reading(
+        'with_nested_rec',
+        'join_one: b is lk on b.id = a.outer_rec.inner_rec.k + 10'
+      ),
+      direct
+    );
+  });
+  it('through a dimension', async () => {
+    await sameAs(
+      reading(
+        'with_rec',
+        `dimension: ak is a.rec.k + 10
+        join_one: b is lk on b.id = ak`
+      ),
+      direct
+    );
+  });
+  it('through a computed record', async () => {
+    await sameAs(
+      reading(
+        'lk',
+        `dimension: outer_rec is {inner_rec is {k is a.id + 10}}
+        join_one: b is lk on b.id = outer_rec.inner_rec.k`
+      ),
+      direct
+    );
+  });
+  it('in an array it computes', async () => {
+    const unnesting = (joined: string, k: string) => `
+      run: rows3 extend {
+        join_one: a is ${joined} on a.id = id
+        dimension: computed is [${k}, 500]
+      } -> { select: id, e is computed.each; order_by: id, e }`;
+    await sameAs(unnesting('with_rec', 'a.rec.k'), unnesting('lk', 'a.id'));
+  });
+});
+
+describe('a composite source as a join', () => {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    ##! experimental { join_types composite_sources }
+    source: lk is db.sql("""
+      SELECT 1 AS ${q('id')}, 'L1' AS ${q('nm')}
+      UNION ALL SELECT 2, 'L2' UNION ALL SELECT 11, 'L11'
+      UNION ALL SELECT 12, 'L12' UNION ALL SELECT 99, 'L99'
+    """)
+    source: rows3 is db.sql("""
+      SELECT 1 AS ${q('id')}, 11 AS ${q('fk')}
+      UNION ALL SELECT 2, 12 UNION ALL SELECT 3, 13
+    """)
+    source: with_extra is lk extend { dimension: extra is 1 }
+    source: comp is compose(lk, with_extra)
+    `
+  );
+  // Each question is checked against the same question asked of the slice
+  // the composite resolves to.
+  async function sameAs(src: string, oracle: string) {
+    const {data} = await runQuery(model.model, oracle);
+    await expect(src).toEqualResult(model, data);
+  }
+  const joinedOn = (b: string, on: string) => `
+    run: rows3 extend {
+      join_one: a is lk on a.id = id
+      dimension: k is a.id + 10
+      join_one: b is ${b} on ${on}
+    } -> { select: bn is b.nm, id, x is b.extra; order_by: id }`;
+  it('an on which reads another join', async () => {
+    await sameAs(
+      joinedOn('comp', 'b.id = a.id + 10'),
+      joinedOn('with_extra', 'b.id = a.id + 10')
+    );
+  });
+  it('an on which reads another join through a dimension', async () => {
+    await sameAs(
+      joinedOn('comp', 'b.id = k'),
+      joinedOn('with_extra', 'b.id = k')
+    );
+  });
+  it('a right join', async () => {
+    const rightJoined = (b: string) => `
+      run: rows3 extend { join_one: b is ${b} right on b.id = id }
+        -> { select: bn is b.nm, id, x is b.extra; order_by: bn }`;
+    await sameAs(rightJoined('comp'), rightJoined('with_extra'));
+  });
+});
+
+describe('a join beside an unnested array', () => {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: one is db.sql("""SELECT 1 AS ${q('id')}, 'one' AS ${q('nm')} """)
+    source: base is db.sql("""SELECT 1 AS ${q('id')} """) -> {
+      select: id, arr is [1, 2]
+    }
+    source: on_id is base extend { join_one: t is one on t.id = id }
+    `
+  );
+  it('selecting from both', async () => {
+    await expect(`
+      run: on_id -> { select: t.nm, e is arr.each; order_by: e }
+    `).toEqualResult(model, [
+      {nm: 'one', e: 1},
+      {nm: 'one', e: 2},
+    ]);
+  });
+  it('aggregating over both', async () => {
+    await expect(`
+      run: on_id -> { aggregate: n is t.count(), c is arr.count() }
+    `).toEqualResult(model, [{n: 1, c: 2}]);
+  });
+  it('a join with a column named v', async () => {
+    const vSource = (name: string) =>
+      `db.sql("""SELECT 1 AS ${q('id')}, 777 AS ${q(name)} """)`;
+    const {data} = await runQuery(
+      model.model,
+      `run: base extend { join_one: t is ${vSource('w')} on t.id = id }
+        -> { select: tv is t.w, e is arr.each; order_by: e }`
+    );
+    await expect(`
+      run: base extend { join_one: t is ${vSource('v')} on t.id = id }
+        -> { select: tv is t.v, e is arr.each; order_by: e }
+    `).toEqualResult(model, data);
+  });
+  it('an index over both', async () => {
+    await expect(`
+      run: on_id -> { index: t.nm, arr.each }
+    `).toMatchResult(model, {});
+  });
 });
 
 it('join issue1092', async () => {
