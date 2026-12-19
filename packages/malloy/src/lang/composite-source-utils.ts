@@ -461,13 +461,12 @@ function getJoin(
 }
 
 /**
- * The order the SQL writes the active joins in. The compiler writes a join
- * or an array with its parent, and a record is a column of the row it is in,
- * so order is decided among the children of each parent, and a record takes
- * no part: a child comes after each sibling which it, or anything beneath
- * it, reads. Reading something above or beneath yourself sets no order.
- * Each path is listed with its children right after it, the order the SQL
- * writes them in.
+ * The order the SQL writes the active joins in: each path with its children
+ * right after it. The compiler writes a join or an array with its parent, so
+ * order is decided among the children of each parent: a child comes after
+ * each sibling which it, or anything beneath it, reads. A record is not
+ * written; it is a column of what holds it, so reading a record reads what
+ * holds it. Reading something above or beneath yourself sets no order.
  *
  * A right or full join can write a row which has no base row, and an array
  * of the base row has no elements there, so each such array is unnested
@@ -492,8 +491,9 @@ function findActiveJoins(
     }
     return records;
   };
-  // The written joins `key` reads, directly or through computed fields and
-  // computed records.
+  // The written joins `key` reads, directly or through computed fields. A
+  // record is a column of what holds it, so reading one reads that too, and
+  // whatever a computed record reads.
   const joinsRead = (key: string): string[][] => {
     const found: string[][] = [];
     const seen = new Set<string>();
@@ -505,6 +505,7 @@ function findActiveJoins(
         fieldReads[k]?.forEach(step);
       } else if (isRecord(join.path)) {
         join.dependsOn.forEach(step);
+        if (join.path.length > 1) step(joinKey(join.path.slice(0, -1)));
       } else {
         found.push(join.path);
       }

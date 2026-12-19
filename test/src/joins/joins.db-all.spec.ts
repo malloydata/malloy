@@ -787,7 +787,11 @@ describe('unnesting an array from a joined source', () => {
   });
 });
 
-describe('a join reading beneath itself', () => {
+/**
+ * Small tables for questions about which joins read what. `sameAs` checks a
+ * question against the same question asked another way.
+ */
+function lookupModel() {
   const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
   const model = wrapTestModel(
     testDatabase,
@@ -804,6 +808,12 @@ describe('a join reading beneath itself', () => {
     """)
     source: base is rows3 -> { select: id, fk, arr is [id, fk] }
     source: with_rec is lk -> { select: id, nm, rec is {k is id} }
+    source: with_nested_rec is lk -> {
+      select: id, nm, outer_rec is {inner_rec is {k is id}}
+    }
+    source: with_recs is rows3 -> {
+      select: id, fk, recs is [{r is {k is id}}, {r is {k is fk}}]
+    }
     source: filtered is lk extend {
       join_one: c is lk on c.id = id
       where: c.nm != 'L99'
@@ -811,12 +821,15 @@ describe('a join reading beneath itself', () => {
     source: filtered_flat is lk extend { where: nm != 'L99' }
     `
   );
-  // Each question is checked against the same question asked of a join
-  // which reads nothing beneath itself.
   async function sameAs(src: string, oracle: string) {
     const {data} = await runQuery(model.model, oracle);
     await expect(src).toEqualResult(model, data);
   }
+  return {sameAs};
+}
+
+describe('a join reading beneath itself', () => {
+  const {sameAs} = lookupModel();
   it('its own record, and another join through a dimension', async () => {
     await sameAs(
       `run: rows3 extend {
@@ -848,6 +861,59 @@ describe('a join reading beneath itself', () => {
       );
     }
   );
+});
+
+describe("a join reading another join's record", () => {
+  const {sameAs} = lookupModel();
+  const reading = (joined: string, extend = '') => `
+    run: rows3 extend {
+      join_one: a is ${joined} on a.id = id
+      ${extend}
+    } -> { select: bn is b.nm, id; order_by: id }`;
+  const direct = reading('lk', 'join_one: b is lk on b.id = a.id + 10');
+  it('in its on', async () => {
+    await sameAs(
+      reading('with_rec', 'join_one: b is lk on b.id = a.rec.k + 10'),
+      direct
+    );
+  });
+  it('in a record of a record', async () => {
+    await sameAs(
+      reading(
+        'with_nested_rec',
+        'join_one: b is lk on b.id = a.outer_rec.inner_rec.k + 10'
+      ),
+      direct
+    );
+  });
+  it('through a dimension', async () => {
+    await sameAs(
+      reading(
+        'with_rec',
+        `dimension: ak is a.rec.k + 10
+        join_one: b is lk on b.id = ak`
+      ),
+      direct
+    );
+  });
+  it('through a computed record', async () => {
+    await sameAs(
+      reading(
+        'lk',
+        `dimension: outer_rec is {inner_rec is {k is a.id + 10}}
+        join_one: b is lk on b.id = outer_rec.inner_rec.k`
+      ),
+      direct
+    );
+  });
+  it('in an array it computes', async () => {
+    const unnesting = (joined: string, k: string) => `
+      run: rows3 extend {
+        join_one: a is ${joined} on a.id = id
+        dimension: computed is [${k}, 500]
+      } -> { select: id, e is computed.each; order_by: id, e }`;
+    await sameAs(unnesting('with_rec', 'a.rec.k'), unnesting('lk', 'a.id'));
+  });
 });
 
 describe('a composite source as a join', () => {

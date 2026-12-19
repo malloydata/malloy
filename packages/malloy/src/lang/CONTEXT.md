@@ -223,10 +223,11 @@ compiler never reorders them, so the order is decided here
 (`findActiveJoins`). Each path is listed with its children right after it.
 Among the children of one parent, a join or array comes after each sibling
 which it, or anything beneath it, reads, directly or through computed fields.
-A record is a column of its row and takes no part, and reading something
-above or beneath yourself sets no order. An array of the base row comes
-before any right or full join that it doesn't read, since such a join can
-write a row with no base row.
+A record is not written: it is a column of the join or array that holds it,
+so reading a record reads what holds it, and a computed record's own reads
+are read by whatever reads it. Reading something above or beneath yourself
+sets no order. An array of the base row comes before any right or full join
+that it doesn't read, since such a join can write a row with no base row.
 
 The expanded fields are a summary of finished IR and are correct only after
 step 2. Nothing in the translator should read one while it is still building

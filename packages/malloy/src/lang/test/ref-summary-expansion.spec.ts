@@ -344,6 +344,28 @@ describe('reference summary expansion', () => {
         `)
       ).toEqual([{path: ['computed']}, {path: ['j']}, {path: ['j', 'r']}]);
     });
+    it("a join reading another join's record column", () => {
+      expect(
+        activeJoinsOf(`
+          source: s is a extend {
+            join_one: j1 is a on j1.ai = ai
+            join_one: j2 is a on j2.ai = j1.aninline.column
+          }
+          run: s -> { select: j2.astr }
+        `)
+      ).toEqual([{path: ['j1']}, {path: ['j1', 'aninline']}, {path: ['j2']}]);
+    });
+    it("a join reading a record in an array's elements", () => {
+      expect(
+        activeJoinsOf(`
+          source: s is a extend {
+            dimension: recs is [{r is {k is ai}}]
+            join_one: j is a on j.ai = recs.r.k
+          }
+          run: s -> { select: j.astr }
+        `)
+      ).toEqual([{path: ['recs']}, {path: ['recs', 'r']}, {path: ['j']}]);
+    });
     describe('a join reading beneath itself', () => {
       it('its own record, and an array', () => {
         expect(

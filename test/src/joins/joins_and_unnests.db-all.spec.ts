@@ -139,7 +139,11 @@ describe('an unnested array beside a right join', () => {
   });
 });
 
-describe('a join reading beneath itself, beside an unnested array', () => {
+/**
+ * Small tables for questions about which joins read what. `sameAs` checks a
+ * question against the same question asked another way.
+ */
+function lookupModel() {
   const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
   const model = wrapTestModel(
     testDatabase,
@@ -156,6 +160,12 @@ describe('a join reading beneath itself, beside an unnested array', () => {
     """)
     source: base is rows3 -> { select: id, fk, arr is [id, fk] }
     source: with_rec is lk -> { select: id, nm, rec is {k is id} }
+    source: with_nested_rec is lk -> {
+      select: id, nm, outer_rec is {inner_rec is {k is id}}
+    }
+    source: with_recs is rows3 -> {
+      select: id, fk, recs is [{r is {k is id}}, {r is {k is fk}}]
+    }
     source: filtered is lk extend {
       join_one: c is lk on c.id = id
       where: c.nm != 'L99'
@@ -163,12 +173,15 @@ describe('a join reading beneath itself, beside an unnested array', () => {
     source: filtered_flat is lk extend { where: nm != 'L99' }
     `
   );
-  // Each question is checked against the same question asked of a join
-  // which reads nothing beneath itself.
   async function sameAs(src: string, oracle: string) {
     const {data} = await runQuery(model.model, oracle);
     await expect(src).toEqualResult(model, data);
   }
+  return {sameAs};
+}
+
+describe('a join reading beneath itself, beside an unnested array', () => {
+  const {sameAs} = lookupModel();
   it('its own record, and an array', async () => {
     await sameAs(
       `run: base extend { join_one: t is with_rec on t.rec.k = arr.each }
@@ -225,4 +238,55 @@ describe('a join reading beneath itself, beside an unnested array', () => {
       );
     }
   );
+});
+
+describe("a join reading a record in an array's elements", () => {
+  const {sameAs} = lookupModel();
+  const oracle = `
+    run: base extend { join_one: t is lk on t.id = arr.each }
+      -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`;
+  it('a column array', async () => {
+    await sameAs(
+      `run: with_recs extend { join_one: t is lk on t.id = recs.r.k }
+        -> { select: tn is t.nm, e is recs.r.k, id; order_by: id, e }`,
+      oracle
+    );
+  });
+  it('a column array, through a dimension', async () => {
+    await sameAs(
+      `run: with_recs extend {
+        dimension: e is recs.r.k
+        join_one: t is lk on t.id = e
+      } -> { select: tn is t.nm, e, id; order_by: id, e }`,
+      oracle
+    );
+  });
+  it('a computed array', async () => {
+    await sameAs(
+      `run: rows3 extend {
+        dimension: recs is [{r is {k is id}}, {r is {k is fk}}]
+        join_one: t is lk on t.id = recs.r.k
+      } -> { select: tn is t.nm, e is recs.r.k, id; order_by: id, e }`,
+      oracle
+    );
+  });
+  it('a computed array, through a dimension', async () => {
+    await sameAs(
+      `run: rows3 extend {
+        dimension: recs is [{r is {k is id}}, {r is {k is fk}}]
+        dimension: e is recs.r.k
+        join_one: t is lk on t.id = e
+      } -> { select: tn is t.nm, e, id; order_by: id, e }`,
+      oracle
+    );
+  });
+  it("a right join reading another join's record, beside a computed array", async () => {
+    const rightJoined = (joined: string, k: string) => `
+      run: rows3 extend {
+        dimension: computed is [100, 200]
+        join_one: a is ${joined} on a.id = id
+        join_one: r is lk right on r.id = ${k}
+      } -> { select: rn is r.nm, e is computed.each; order_by: rn, e }`;
+    await sameAs(rightJoined('with_rec', 'a.rec.k'), rightJoined('lk', 'a.id'));
+  });
 });
