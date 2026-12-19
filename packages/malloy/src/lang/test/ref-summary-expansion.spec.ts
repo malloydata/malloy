@@ -344,6 +344,108 @@ describe('reference summary expansion', () => {
         `)
       ).toEqual([{path: ['computed']}, {path: ['j']}, {path: ['j', 'r']}]);
     });
+    describe('a join reading beneath itself', () => {
+      it('its own record, and an array', () => {
+        expect(
+          activeJoinsOf(`
+            source: s is a extend {
+              join_one: t is a on t.aninline.column = astruct.column
+            }
+            run: s -> { select: t.astr, e is astruct.column }
+          `)
+        ).toEqual([
+          {path: ['astruct']},
+          {path: ['t']},
+          {path: ['t', 'aninline']},
+        ]);
+      });
+      it('its own record, and an array through a dimension', () => {
+        expect(
+          activeJoinsOf(`
+            source: s is a extend {
+              dimension: e is astruct.column
+              join_one: t is a on t.aninline.column = e
+            }
+            run: s -> { select: t.astr, e }
+          `)
+        ).toEqual([
+          {path: ['astruct']},
+          {path: ['t']},
+          {path: ['t', 'aninline']},
+        ]);
+      });
+      it('a filtered source reading its own join, and an array', () => {
+        expect(
+          activeJoinsOf(`
+            source: filtered is a extend {
+              join_one: c is a on c.ai = ai
+              where: c.astr != 'x'
+            }
+            source: s is a extend {
+              join_one: t is filtered on t.ai = astruct.column
+            }
+            run: s -> { select: t.astr, e is astruct.column }
+          `)
+        ).toEqual([{path: ['astruct']}, {path: ['t']}, {path: ['t', 'c']}]);
+      });
+      it('its own record, and another join through a dimension', () => {
+        expect(
+          activeJoinsOf(`
+            source: s is a extend {
+              join_one: u is a on u.ai = ai
+              dimension: k is u.ai + 10
+              join_one: p is a on p.aninline.column = k
+            }
+            run: s -> { select: p.astr }
+          `)
+        ).toEqual([{path: ['u']}, {path: ['p']}, {path: ['p', 'aninline']}]);
+      });
+      it('a right join reading its own record, beside a computed array', () => {
+        expect(
+          activeJoinsOf(`
+            ##! experimental.join_types
+            source: s is a extend {
+              dimension: computed is [100, 200]
+              join_one: r is a right on r.aninline.column = ai
+            }
+            run: s -> { select: r.astr, e is computed.each }
+          `)
+        ).toEqual([
+          {path: ['computed']},
+          {path: ['r']},
+          {path: ['r', 'aninline']},
+        ]);
+      });
+      it('a full join reading its own record, beside a computed array', () => {
+        expect(
+          activeJoinsOf(`
+            ##! experimental.join_types
+            source: s is a extend {
+              dimension: computed is [100, 200]
+              join_one: r is a full on r.aninline.column = ai
+            }
+            run: s -> { select: r.astr, e is computed.each }
+          `)
+        ).toEqual([
+          {path: ['computed']},
+          {path: ['r']},
+          {path: ['r', 'aninline']},
+        ]);
+      });
+    });
+    it('a composite source joined on another join', () => {
+      expect(
+        activeJoinsOf(`
+          ##! experimental.composite_sources
+          source: comp is compose(a, a extend { dimension: extra is 1 })
+          source: s is a extend {
+            join_one: j1 is a on j1.ai = ai
+            join_one: b is comp on b.ai = j1.ai
+          }
+          run: s -> { select: b.extra }
+        `)
+      ).toEqual([{path: ['j1']}, {path: ['b']}]);
+    });
   });
   it('drill on a view grouped by a joined field activates the join', () => {
     expect(

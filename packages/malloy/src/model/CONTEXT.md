@@ -232,7 +232,7 @@ read by the compiler:
 | Field | What it holds |
 |---|---|
 | `expandedFieldUsage` | every field the segment reaches, transitively, source-rooted |
-| `activeJoins` | the joins needed, topologically sorted (dependencies first), each marked `inner` when the segment's filters require a match |
+| `activeJoins` | the joins needed, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked `inner` when the segment's filters require a match |
 | `expandedGivenUsage` | every `GivenID` reachable from the segment |
 | `expandedUngroupings` | `all:`/`exclude:` ungroupings, path-adjusted through nests |
 

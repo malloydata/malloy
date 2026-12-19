@@ -8,7 +8,7 @@
 
 import {testDatabase} from '../test_database';
 import '@malloydata/malloy/test/matchers';
-import {wrapTestModel} from '@malloydata/malloy/test';
+import {wrapTestModel, runQuery} from '@malloydata/malloy/test';
 
 afterAll(() => testDatabase.shutdown());
 
@@ -137,4 +137,92 @@ describe('an unnested array beside a right join', () => {
       } -> { select: tid is t.id, e is from_t.each; order_by: tid, e }
     `).toEqualResult(model, fromRight);
   });
+});
+
+describe('a join reading beneath itself, beside an unnested array', () => {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    ##! experimental.join_types
+    source: lk is db.sql("""
+      SELECT 1 AS ${q('id')}, 'L1' AS ${q('nm')}
+      UNION ALL SELECT 2, 'L2' UNION ALL SELECT 11, 'L11'
+      UNION ALL SELECT 12, 'L12' UNION ALL SELECT 99, 'L99'
+    """)
+    source: rows3 is db.sql("""
+      SELECT 1 AS ${q('id')}, 11 AS ${q('fk')}
+      UNION ALL SELECT 2, 12 UNION ALL SELECT 3, 13
+    """)
+    source: base is rows3 -> { select: id, fk, arr is [id, fk] }
+    source: with_rec is lk -> { select: id, nm, rec is {k is id} }
+    source: filtered is lk extend {
+      join_one: c is lk on c.id = id
+      where: c.nm != 'L99'
+    }
+    source: filtered_flat is lk extend { where: nm != 'L99' }
+    `
+  );
+  // Each question is checked against the same question asked of a join
+  // which reads nothing beneath itself.
+  async function sameAs(src: string, oracle: string) {
+    const {data} = await runQuery(model.model, oracle);
+    await expect(src).toEqualResult(model, data);
+  }
+  it('its own record, and an array', async () => {
+    await sameAs(
+      `run: base extend { join_one: t is with_rec on t.rec.k = arr.each }
+        -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`,
+      `run: base extend { join_one: t is lk on t.id = arr.each }
+        -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`
+    );
+  });
+  it('its own record, and an array through a dimension', async () => {
+    await sameAs(
+      `run: base extend {
+        dimension: e is arr.each
+        join_one: t is with_rec on t.rec.k = e
+      } -> { select: tn is t.nm, e, id; order_by: id, e }`,
+      `run: base extend { join_one: t is lk on t.id = arr.each }
+        -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`
+    );
+  });
+  it.when(testDatabase.dialect.supportsComplexFilteredSources)(
+    'a filtered source reading its own join, and an array',
+    async () => {
+      await sameAs(
+        `run: base extend { join_one: t is filtered on t.id = arr.each }
+          -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`,
+        `run: base extend { join_one: t is filtered_flat on t.id = arr.each }
+          -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`
+      );
+    }
+  );
+  it('a right join reading its own record, beside a computed array', async () => {
+    await sameAs(
+      `run: rows3 extend {
+        dimension: computed is [100, 200]
+        join_one: r is with_rec right on r.rec.k = id
+      } -> { select: rn is r.nm, e is computed.each; order_by: rn, e }`,
+      `run: rows3 extend {
+        dimension: computed is [100, 200]
+        join_one: r is lk right on r.id = id
+      } -> { select: rn is r.nm, e is computed.each; order_by: rn, e }`
+    );
+  });
+  it.when(testDatabase.dialect.supportsFullJoin)(
+    'a full join reading its own record, beside a computed array',
+    async () => {
+      await sameAs(
+        `run: rows3 extend {
+          dimension: computed is [100, 200]
+          join_one: r is with_rec full on r.rec.k = id
+        } -> { select: id, rn is r.nm, e is computed.each; order_by: id, rn, e }`,
+        `run: rows3 extend {
+          dimension: computed is [100, 200]
+          join_one: r is lk full on r.id = id
+        } -> { select: id, rn is r.nm, e is computed.each; order_by: id, rn, e }`
+      );
+    }
+  );
 });

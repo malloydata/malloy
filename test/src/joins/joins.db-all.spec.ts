@@ -5,7 +5,7 @@
 
 import {testDatabase} from '../test_database';
 import '@malloydata/malloy/test/matchers';
-import {wrapTestModel, mkTestModel} from '@malloydata/malloy/test';
+import {wrapTestModel, mkTestModel, runQuery} from '@malloydata/malloy/test';
 import '../util/db-jest-matchers';
 
 afterAll(() => testDatabase.shutdown());
@@ -787,6 +787,120 @@ describe('unnesting an array from a joined source', () => {
   });
 });
 
+describe('a join reading beneath itself', () => {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    ##! experimental.join_types
+    source: lk is db.sql("""
+      SELECT 1 AS ${q('id')}, 'L1' AS ${q('nm')}
+      UNION ALL SELECT 2, 'L2' UNION ALL SELECT 11, 'L11'
+      UNION ALL SELECT 12, 'L12' UNION ALL SELECT 99, 'L99'
+    """)
+    source: rows3 is db.sql("""
+      SELECT 1 AS ${q('id')}, 11 AS ${q('fk')}
+      UNION ALL SELECT 2, 12 UNION ALL SELECT 3, 13
+    """)
+    source: base is rows3 -> { select: id, fk, arr is [id, fk] }
+    source: with_rec is lk -> { select: id, nm, rec is {k is id} }
+    source: filtered is lk extend {
+      join_one: c is lk on c.id = id
+      where: c.nm != 'L99'
+    }
+    source: filtered_flat is lk extend { where: nm != 'L99' }
+    `
+  );
+  // Each question is checked against the same question asked of a join
+  // which reads nothing beneath itself.
+  async function sameAs(src: string, oracle: string) {
+    const {data} = await runQuery(model.model, oracle);
+    await expect(src).toEqualResult(model, data);
+  }
+  it('its own record, and another join through a dimension', async () => {
+    await sameAs(
+      `run: rows3 extend {
+        join_one: u is lk on u.id = id
+        dimension: k is u.id + 10
+        join_one: p is with_rec on p.rec.k = k
+      } -> { select: pn is p.nm, id; order_by: id }`,
+      `run: rows3 extend {
+        join_one: u is lk on u.id = id
+        dimension: k is u.id + 10
+        join_one: p is lk on p.id = k
+      } -> { select: pn is p.nm, id; order_by: id }`
+    );
+  });
+  it.when(testDatabase.dialect.supportsComplexFilteredSources)(
+    'a filtered source reading its own join, and another join through a dimension',
+    async () => {
+      await sameAs(
+        `run: rows3 extend {
+          join_one: u is lk on u.id = id
+          dimension: k is u.id + 10
+          join_one: f is filtered on f.id = k
+        } -> { select: fn is f.nm, id; order_by: id }`,
+        `run: rows3 extend {
+          join_one: u is lk on u.id = id
+          dimension: k is u.id + 10
+          join_one: f is filtered_flat on f.id = k
+        } -> { select: fn is f.nm, id; order_by: id }`
+      );
+    }
+  );
+});
+
+describe('a composite source as a join', () => {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    ##! experimental { join_types composite_sources }
+    source: lk is db.sql("""
+      SELECT 1 AS ${q('id')}, 'L1' AS ${q('nm')}
+      UNION ALL SELECT 2, 'L2' UNION ALL SELECT 11, 'L11'
+      UNION ALL SELECT 12, 'L12' UNION ALL SELECT 99, 'L99'
+    """)
+    source: rows3 is db.sql("""
+      SELECT 1 AS ${q('id')}, 11 AS ${q('fk')}
+      UNION ALL SELECT 2, 12 UNION ALL SELECT 3, 13
+    """)
+    source: with_extra is lk extend { dimension: extra is 1 }
+    source: comp is compose(lk, with_extra)
+    `
+  );
+  // Each question is checked against the same question asked of the slice
+  // the composite resolves to.
+  async function sameAs(src: string, oracle: string) {
+    const {data} = await runQuery(model.model, oracle);
+    await expect(src).toEqualResult(model, data);
+  }
+  const joinedOn = (b: string, on: string) => `
+    run: rows3 extend {
+      join_one: a is lk on a.id = id
+      dimension: k is a.id + 10
+      join_one: b is ${b} on ${on}
+    } -> { select: bn is b.nm, id, x is b.extra; order_by: id }`;
+  it('an on which reads another join', async () => {
+    await sameAs(
+      joinedOn('comp', 'b.id = a.id + 10'),
+      joinedOn('with_extra', 'b.id = a.id + 10')
+    );
+  });
+  it('an on which reads another join through a dimension', async () => {
+    await sameAs(
+      joinedOn('comp', 'b.id = k'),
+      joinedOn('with_extra', 'b.id = k')
+    );
+  });
+  it('a right join', async () => {
+    const rightJoined = (b: string) => `
+      run: rows3 extend { join_one: b is ${b} right on b.id = id }
+        -> { select: bn is b.nm, id, x is b.extra; order_by: bn }`;
+    await sameAs(rightJoined('comp'), rightJoined('with_extra'));
+  });
+});
+
 describe('a join beside an unnested array', () => {
   const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
   const model = wrapTestModel(
@@ -811,6 +925,19 @@ describe('a join beside an unnested array', () => {
     await expect(`
       run: on_id -> { aggregate: n is t.count(), c is arr.count() }
     `).toEqualResult(model, [{n: 1, c: 2}]);
+  });
+  it('a join with a column named v', async () => {
+    const vSource = (name: string) =>
+      `db.sql("""SELECT 1 AS ${q('id')}, 777 AS ${q(name)} """)`;
+    const {data} = await runQuery(
+      model.model,
+      `run: base extend { join_one: t is ${vSource('w')} on t.id = id }
+        -> { select: tv is t.w, e is arr.each; order_by: e }`
+    );
+    await expect(`
+      run: base extend { join_one: t is ${vSource('v')} on t.id = id }
+        -> { select: tv is t.v, e is arr.each; order_by: e }
+    `).toEqualResult(model, data);
   });
   it('an index over both', async () => {
     await expect(`

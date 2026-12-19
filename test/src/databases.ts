@@ -87,6 +87,8 @@ export const databases: Record<string, DatabaseEntry> = {
     dialect: 'databricks',
     canStream: false,
     connectionTests: 'packages/malloy-db-databricks/**',
+    // Databricks requires every LATERAL VIEW to follow all regular joins
+    // (malloydata/malloy#3364).
     dbAllSkip: ['joins/joins_and_unnests.db-all.spec.ts'],
   },
   // Experimental. CI runs only the shared files it passes; none yet.

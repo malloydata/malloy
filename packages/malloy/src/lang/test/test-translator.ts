@@ -984,12 +984,10 @@ function pathToKey(path: string[]): string {
 }
 
 /**
- * Instead of a custom matcher, new test pattern I thought I would try out.
- * A field usage might be spread out among multiple records, so this looks
- * through all matching records.
- * @param query Look in the first segment of this query for usages
- * @param refs One or more expected field usages
- * @returns [bool,msg] if false, will explain what was wrong
+ * Whether the first segment of `query` has each of `refs` in its
+ * `expandedFieldUsage`, with the distinct-key and window-function flags each
+ * asks for. A path's flags may be spread over several entries. Returns
+ * `[true, ...]`, or `[false, message]` saying what is missing.
  */
 export function checkForFieldUsage(
   query: Query | undefined,
