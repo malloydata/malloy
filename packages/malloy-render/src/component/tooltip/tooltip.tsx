@@ -10,15 +10,26 @@ export function Tooltip(props: {show: boolean; children: JSXElement}) {
   const [xOffset, setXOffset] = createSignal(0);
   const [yOffset, setYOffset] = createSignal(0);
 
+  // The last pointer position seen, whether or not the tooltip was showing,
+  // so a tooltip that appears is placed at the pointer rather than at [0, 0].
+  let lastPointer: [number, number] | undefined;
+
   const handler = evt => {
+    lastPointer = [evt.clientX, evt.clientY];
     if (props.show) {
-      setPos([evt.clientX, evt.clientY]);
+      setPos(lastPointer);
     }
   };
   document.addEventListener('mousemove', handler);
 
   onCleanup(() => {
     document.removeEventListener('mousemove', handler);
+  });
+
+  createEffect(() => {
+    if (props.show && lastPointer) {
+      setPos(lastPointer);
+    }
   });
 
   let tip;
