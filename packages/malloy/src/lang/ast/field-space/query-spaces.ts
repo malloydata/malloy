@@ -139,6 +139,46 @@ export abstract class QueryOperationSpace
     return this;
   }
 
+  /**
+   * The output field that `name` in all() or exclude() refers to. all()
+   * names a field of this query. exclude() can also name one of a query
+   * this one is nested in.
+   */
+  findUngroupedField(
+    name: FieldName,
+    isExclude: boolean
+  ): SpaceEntry | undefined {
+    const entryInfo = this.lookup([name]);
+    if (entryInfo.found && entryInfo.isOutputField) return entryInfo.found;
+    return isExclude
+      ? this.nestParent?.findUngroupedField(name, isExclude)
+      : undefined;
+  }
+
+  /**
+   * A measure from the source can use all() or exclude() on fields by
+   * name. When a query names the measure, each of those names must be an
+   * output field here, as it must for all() and exclude() written in the
+   * query itself.
+   */
+  checkMeasureUngroupings(
+    measure: string,
+    ungroupings: model.AggregateUngrouping[] | undefined,
+    at: MalloyElement
+  ): void {
+    for (const u of ungroupings ?? []) {
+      for (const name of u.refFields ?? []) {
+        if (!this.findUngroupedField(new FieldName(name), u.exclude)) {
+          const uName = u.exclude ? 'exclude()' : 'all()';
+          at.logError(
+            'ungroup-field-not-in-output',
+            `'${measure}' uses ${uName} on '${name}', which is missing from query output`
+          );
+        }
+      }
+    }
+  }
+
   private _operandSpace?: AggregateOperandSpace;
   /** What an aggregate's operands read in this query; see `aggregateOperandSpace` */
   operandSpace(): SourceFieldSpace {
@@ -463,6 +503,13 @@ export abstract class QuerySpace extends QueryOperationSpace {
           const queryFieldDef = field.getQueryFieldDef(this.exprSpace);
           if (queryFieldDef) {
             const typeDesc = field.typeDesc();
+            if (field instanceof ReferenceField) {
+              this.checkMeasureUngroupings(
+                field.fieldRef.refString,
+                typeDesc.ungroupings,
+                field.fieldRef
+              );
+            }
             nextRefSummary = typeDesc.refSummary;
             // Filter out fields whose type is 'error', which means that a totally bad field
             // isn't sent to the compiler, where it will wig out.

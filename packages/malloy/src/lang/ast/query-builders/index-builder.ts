@@ -87,6 +87,25 @@ export class IndexBuilder implements QueryBuilder {
     }
   }
 
+  /**
+   * all() and exclude() name fields of a query's output, and an index has
+   * no output for them to name, so a weight can't use them with names.
+   */
+  private checkWeightUngroupings(weight: FieldName): void {
+    const found = this.inputFS.lookup([weight]).found;
+    for (const u of found?.typeDesc().ungroupings ?? []) {
+      const names = u.refFields ?? [];
+      if (names.length > 0) {
+        const uName = u.exclude ? 'exclude()' : 'all()';
+        weight.logError(
+          'index-weight-ungrouped',
+          `'${weight.refString}' uses ${uName} on '${names[0]}', so it can't be an index weight`
+        );
+        return;
+      }
+    }
+  }
+
   get fieldUsage(): FieldUsage {
     return this.resultFS.fieldUsage;
   }
@@ -118,6 +137,7 @@ export class IndexBuilder implements QueryBuilder {
 
     if (this.indexOn) {
       indexSegment.weightMeasure = this.indexOn.refString;
+      this.checkWeightUngroupings(this.indexOn);
     }
 
     if (from && isIndexSegment(from) && from?.sample) {

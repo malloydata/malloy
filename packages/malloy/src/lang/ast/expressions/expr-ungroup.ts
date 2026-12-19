@@ -10,7 +10,6 @@ import {
   fieldUsageFrom,
 } from '../../../model/malloy_types';
 
-import {QuerySpace} from '../field-space/query-spaces';
 import {ReferenceField} from '../field-space/reference-field';
 import * as TDU from '../typedesc-utils';
 import type {ExprValue} from '../types/expr-value';
@@ -53,32 +52,22 @@ export class ExprUngroup extends ExpressionDef {
     const ungroupFields: string[][] = [];
     if (this.typeCheck(this.expr, {...exprVal, expressionType: 'scalar'})) {
       const isExclude = this.control === 'exclude';
-      // Now every mentioned field must be in the output space of one of the queries
-      // of the nest tree leading to this query. If this is a source definition,
-      // this is not checked until sql generation time.
+      // Every named field must be an output field of this query, or for
+      // exclude() of a query it is nested in. In a source, the names are
+      // checked where a query names the measure (checkMeasureUngroupings)
+      // and again at SQL generation.
       if (fs.isQueryFieldSpace() && this.fields.length > 0) {
         const dstFields: string[] = [];
         for (const mentionedField of this.fields) {
-          let ofs: FieldSpace | undefined = fs.outputSpace();
-          let notFound = true;
-          while (ofs) {
-            const entryInfo = ofs.lookup([mentionedField]);
-            if (entryInfo.found && entryInfo.isOutputField) {
-              dstFields.push(mentionedField.refString);
-              if (entryInfo.found instanceof ReferenceField) {
-                ungroupFields.push(
-                  entryInfo.found.fieldRef.list.map(n => n.refString)
-                );
-              }
-              notFound = false;
-            } else if (ofs instanceof QuerySpace) {
-              // should always be true, but don't have types right, thus the if
-              ofs = ofs.nestParent;
-              continue;
+          const found = fs
+            .outputSpace()
+            .findUngroupedField(mentionedField, isExclude);
+          if (found) {
+            dstFields.push(mentionedField.refString);
+            if (found instanceof ReferenceField) {
+              ungroupFields.push(found.fieldRef.list.map(n => n.refString));
             }
-            break;
-          }
-          if (notFound) {
+          } else {
             const uName = isExclude ? 'exclude()' : 'all()';
             mentionedField.logError(
               'ungroup-field-not-in-output',
@@ -87,6 +76,10 @@ export class ExprUngroup extends ExpressionDef {
           }
         }
         ungroup.fields = dstFields;
+      } else if (this.fields.length > 0) {
+        // Not added to ungroupFields: these are output names, and the
+        // required group_by check compares source paths.
+        ungroup.fields = this.fields.map(f => f.refString);
       }
       const fieldUsage = fieldUsageFrom(exprVal.refSummary);
       return {

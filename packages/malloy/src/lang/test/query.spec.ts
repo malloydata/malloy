@@ -233,6 +233,49 @@ describe('query:', () => {
         }`;
       expect(nestExclude).toTranslate();
     });
+    test('source measure all() names are checked where a query names it', () => {
+      expect(model`
+        source: s is a extend {
+          measure: share is count() / all(count(), astr)
+        }
+        run: s -> { group_by: ai; aggregate: ${'share'} }
+      `).toLog(
+        errorMessage(
+          "'share' uses all() on 'astr', which is missing from query output"
+        )
+      );
+    });
+    test('source measure all() does not reach a field of an outer query', () => {
+      expect(model`
+        source: s is a extend {
+          measure: share is count() / all(count(), astr)
+          measure: eshare is count() / exclude(count(), astr)
+        }
+        run: s -> {
+          group_by: astr
+          nest: n is {
+            group_by: ai
+            aggregate: eshare, x is ${'share'} * 2
+          }
+        }
+      `).toLog(
+        errorMessage(
+          "'share' uses all() on 'astr', which is missing from query output"
+        )
+      );
+    });
+    test('a measure using exclude() with a field cannot be an index weight', () => {
+      expect(model`
+        source: s is a extend {
+          measure: eshare is count() / exclude(count(), astr)
+        }
+        run: s -> { index: astr by ${'eshare'} }
+      `).toLog(
+        errorMessage(
+          "'eshare' uses exclude() on 'astr', so it can't be an index weight"
+        )
+      );
+    });
   });
   describe('query operation typechecking', () => {
     describe('field declarations', () => {

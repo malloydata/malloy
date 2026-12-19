@@ -137,6 +137,13 @@ The translator defines the interface for transforming AST into IR.
   `aggregateOperandSpace(fs)`, the query's input, in every clause. That is
   what puts a `having:` on the output outside an aggregate and on the source
   inside one; a new aggregate form that skips it reads output fields instead.
+- `all()` and `exclude()` name output fields: all() of this query, exclude()
+  also of a query it is nested in (`findUngroupedField`). In a query, the
+  names are checked where they are written. In a source measure they are kept
+  as written, and checked where a query names the measure
+  (`checkMeasureUngroupings`), since only then is there an output to check.
+  An index has no output for them to name, so it refuses such a measure as
+  its weight.
 
 #### Steps
 
@@ -208,11 +215,17 @@ references. The translator builds it in three steps:
    the segment's summary and the input source's `where:`, it follows every
    reference to what it depends on, a computed field's own references and an
    activated join's `on` and `where:`, until the tree closes.
-3. **Derivation.** From the closed tree it writes the segment's four expanded
-   fields for the compiler: `expandedFieldUsage`, `activeJoins` (which joins
-   are active, in dependency order), `expandedGivenUsage` and
-   `expandedUngroupings`. A distinct-key requirement or window-function use
-   on an entry survives into `expandedFieldUsage` for the compiler to read.
+3. **Derivation.** From the closed tree it writes three of the segment's
+   expanded fields for the compiler: `expandedFieldUsage`, `activeJoins`
+   (which joins are active, in dependency order) and `expandedGivenUsage`.
+   The fourth, `expandedUngroupings`, does not come from the tree, because
+   the tree also holds every nest's references. Each level collects the
+   `all()` and `exclude()` of what it names itself: its expressions and
+   filters carry theirs in `ungroupings`, and a bare field reference brings
+   its definition's. A nest's are added under the nest's name.
+
+   A distinct-key requirement or window-function use on an entry survives
+   into `expandedFieldUsage` for the compiler to read.
    An active join is marked `inner` when the segment's filters and its input
    source's `where:` keep no row in which it is unmatched (`inner-joins.ts`). That is proved only from
    operations which pass a NULL through; anything else proves nothing, and
