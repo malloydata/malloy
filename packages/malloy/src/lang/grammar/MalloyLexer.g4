@@ -3,6 +3,10 @@
  * SPDX-License-Identifier: MIT
  */
 
+// The lexer never fails. Each mode has a rule for any input, so bad input
+// becomes a token and the parser reports it.
+// In the line rules (comments, annotations), only '\n' ends a line.
+
 lexer grammar MalloyLexer;
 
 @members {
@@ -180,17 +184,17 @@ SQ_STRING: SQ (STR_CHAR | ["`])* SQ;
 DQ_STRING: DQ (STR_CHAR | ['`])* DQ;
 BQ_STRING: BQ (STR_CHAR | ['"])* BQ;
 
-fragment F_TO_EOL: ~[\r\n]* (('\r'? '\n') | EOF);
+fragment F_TO_EOL: ~'\n'* ('\n' | EOF);
 
 // Block annotation openers — must precede single-line rules so #| and ##| match first
 DOC_BLOCK_ANNOTATION_BEGIN
-  : '##|' ~[\r\n]* (('\r'? '\n') | EOF)
+  : '##|' ~'\n'* ('\n' | EOF)
     {this._blockAnnotationColumn = this._tokenStartCharPositionInLine; this._blockAnnotationCloser = '|##';}
   -> pushMode(BLOCK_ANNOTATION_MODE)
   ;
 
 BLOCK_ANNOTATION_BEGIN
-  : '#|' ~[\r\n]* (('\r'? '\n') | EOF)
+  : '#|' ~'\n'* ('\n' | EOF)
     {this._blockAnnotationColumn = this._tokenStartCharPositionInLine; this._blockAnnotationCloser = '|#';}
   -> pushMode(BLOCK_ANNOTATION_MODE)
   ;
@@ -294,13 +298,16 @@ fragment SQL_CHAR
 
 OPEN_CODE: SQL_CHAR*? '%{' -> pushMode(DEFAULT_MODE);
 SQL_END: SQL_CHAR*? '"""' -> popMode;
+// A block with no closing """ before the end of the file. sqlString does not
+// accept it, so it is a parse error.
+SQL_UNTERMINATED: SQL_CHAR* ('\\' | '"' | '""' | '%')? EOF -> popMode;
 
 mode BLOCK_ANNOTATION_MODE;
 
 BLOCK_ANNOTATION_END
-  : {this.isBlockAnnotationCloseLine()}? ~[\r\n]* (('\r'? '\n') | EOF) -> popMode
+  : {this.isBlockAnnotationCloseLine()}? ~'\n'* ('\n' | EOF) -> popMode
   ;
 
 BLOCK_ANNOTATION_TEXT
-  : ~[\r\n]* (('\r'? '\n') | EOF)
+  : ~'\n'* ('\n' | EOF)
   ;

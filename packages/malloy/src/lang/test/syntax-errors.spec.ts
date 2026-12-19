@@ -451,4 +451,43 @@ describe('custom error messages', () => {
       );
     });
   });
+
+  describe('unterminated """ block', () => {
+    test('says the closing """ is missing, once', () => {
+      expect('source: s is _db_.sql("""SELECT 1 -- some text').toLog(
+        errorMessage('Missing closing \'"""\'')
+      );
+    });
+
+    test('""" at the end of the file', () => {
+      expect('source: s is _db_.sql("""').toLog(
+        errorMessage('Missing closing \'"""\'')
+      );
+    });
+
+    test('does not print the source', () => {
+      const consoleError = jest.spyOn(console, 'error').mockImplementation();
+      try {
+        expect(
+          'source: s is _db_.sql("""SELECT secret FROM t -- some text'
+        ).toLog(errorMessage('Missing closing \'"""\''));
+        expect(consoleError).not.toHaveBeenCalled();
+      } finally {
+        consoleError.mockRestore();
+      }
+    });
+  });
+
+  describe('a bare \\r is an ordinary character in line rules', () => {
+    test.each([
+      ['a comment', '-- one\rtwo\nsource: s is _db_.table("t")'],
+      ['an annotation', '# one\rtwo\nsource: s is _db_.table("t")'],
+      [
+        'a block annotation',
+        '#| one\rtwo\nthree\r\n|#\nsource: s is _db_.table("t")',
+      ],
+    ])('in %s', (_name, src) => {
+      expect(src).toParse();
+    });
+  });
 });

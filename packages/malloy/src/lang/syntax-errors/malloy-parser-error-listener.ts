@@ -26,6 +26,17 @@ import {rangeFromToken} from '../utils';
 // cover a variety of cases that are not as straightforward to
 // catch in the AST.
 export const malloyCustomErrorCases: ErrorCase[] = [
+  // A """ block with no closing """: the rest of the file is one
+  // SQL_UNTERMINATED token, or nothing is left when the """ ends the file.
+  {
+    errorMessage: 'Missing closing \'"""\'',
+    offendingSymbol: MalloyParser.SQL_UNTERMINATED,
+  },
+  {
+    errorMessage: 'Missing closing \'"""\'',
+    ruleContextOptions: ['sqlString'],
+    offendingSymbol: MalloyParser.EOF,
+  },
   {
     errorMessage: "'view:' must be followed by '<identifier> is {'",
     ruleContextOptions: ['exploreQueryDef', 'exploreQueryNameDef', 'id'],
@@ -323,6 +334,39 @@ export class MalloyParserErrorListener implements ANTLRErrorListener<Token> {
       {
         at: {url: this.sourceURL, range},
       }
+    );
+  }
+}
+
+/**
+ * antlr4ts' default lexer listener prints lexer errors, source included, to
+ * the console. This one logs them to the problem log without the source.
+ */
+export class MalloyLexerErrorListener implements ANTLRErrorListener<number> {
+  constructor(
+    readonly messages: MessageLogger,
+    readonly sourceURL: string
+  ) {}
+
+  syntaxError(
+    _recognizer: unknown,
+    _offendingSymbol: number | undefined,
+    line: number,
+    charPositionInLine: number,
+    _message: string,
+    _e: unknown
+  ): void {
+    const errAt = {line: line - 1, character: charPositionInLine};
+    const message = 'Unrecognized text';
+    this.messages.log(
+      makeLogMessage(
+        'syntax-error',
+        {message},
+        {
+          severity: 'error',
+          at: {url: this.sourceURL, range: {start: errAt, end: errAt}},
+        }
+      )
     );
   }
 }
