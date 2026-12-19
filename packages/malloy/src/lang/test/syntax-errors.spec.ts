@@ -453,8 +453,14 @@ describe('custom error messages', () => {
   });
 
   describe('unterminated """ block', () => {
-    test('says the closing """ is missing', () => {
-      expect('source: s is _db_.sql("""SELECT 1 -- some text').toLogAtLeast(
+    test('says the closing """ is missing, once', () => {
+      expect('source: s is _db_.sql("""SELECT 1 -- some text').toLog(
+        errorMessage('Missing closing \'"""\'')
+      );
+    });
+
+    test('""" at the end of the file', () => {
+      expect('source: s is _db_.sql("""').toLog(
         errorMessage('Missing closing \'"""\'')
       );
     });
@@ -464,11 +470,24 @@ describe('custom error messages', () => {
       try {
         expect(
           'source: s is _db_.sql("""SELECT secret FROM t -- some text'
-        ).toLogAtLeast(errorMessage('Missing closing \'"""\''));
+        ).toLog(errorMessage('Missing closing \'"""\''));
         expect(consoleError).not.toHaveBeenCalled();
       } finally {
         consoleError.mockRestore();
       }
+    });
+  });
+
+  describe('a bare \\r is an ordinary character in line rules', () => {
+    test.each([
+      ['a comment', '-- one\rtwo\nsource: s is _db_.table("t")'],
+      ['an annotation', '# one\rtwo\nsource: s is _db_.table("t")'],
+      [
+        'a block annotation',
+        '#| one\rtwo\nthree\r\n|#\nsource: s is _db_.table("t")',
+      ],
+    ])('in %s', (_name, src) => {
+      expect(src).toParse();
     });
   });
 });
