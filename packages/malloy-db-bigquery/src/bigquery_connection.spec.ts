@@ -7,6 +7,7 @@ import type {
   BigQueryOptions,
   QueryResultsOptions,
 } from '@google-cloud/bigquery';
+import type {QueryOptionsReader} from '@malloydata/malloy';
 import {BigQueryConnection} from './bigquery_connection';
 
 // The callback overload yields (err, rows, nextQuery, apiResponse).
@@ -27,16 +28,32 @@ const stillRunning: Step = cb =>
 const complete =
   (
     rows: unknown[] = [{n: 1}],
-    {pageToken, bytes}: {pageToken?: string; bytes?: string} = {}
+    {
+      pageToken,
+      bytes,
+      totalRows = rows.length,
+    }: {pageToken?: string; bytes?: string; totalRows?: number} = {}
   ): Step =>
   cb =>
     cb(null, rows, pageToken ? {pageToken} : null, {
       jobComplete: true,
-      totalRows: String(rows.length),
+      totalRows: String(totalRows),
       totalBytesProcessed: bytes,
     });
 // A poll that never answers, so only an abort can end the query.
 const neverAnswers: Step = () => {};
+
+// Pages of one result of `totalRows` rows, each continuing to the next.
+const pages = (totalRows: number, ...sizes: number[]): Step[] => {
+  let n = 0;
+  return sizes.map((size, i) =>
+    complete(
+      Array.from({length: size}, () => ({n: ++n})),
+      {pageToken: i < sizes.length - 1 ? `p${i + 2}` : undefined, totalRows}
+    )
+  );
+};
+const ns = (...values: number[]) => values.map(n => ({n}));
 
 // A BigQueryConnection with its BigQuery SDK and config stubbed, so runSQL
 // and runSQLStream drive the real createBigQueryJob ->
@@ -48,9 +65,15 @@ function hermeticConnection(
     timeoutMs,
     cancel = jest.fn(),
     duringCreate = () => {},
-  }: {timeoutMs?: string; cancel?: jest.Mock; duringCreate?: () => void} = {}
+    queryOptions,
+  }: {
+    timeoutMs?: string;
+    cancel?: jest.Mock;
+    duringCreate?: () => void;
+    queryOptions?: QueryOptionsReader;
+  } = {}
 ) {
-  const conn = new BigQueryConnection('hermetic');
+  const conn = new BigQueryConnection('hermetic', queryOptions);
   let i = 0;
   const getQueryResults = jest.fn((_options: QueryResultsOptions, cb: Cb) => {
     const step = steps[Math.min(i, steps.length - 1)];
@@ -126,6 +149,95 @@ describe('BigQueryConnection.runSQL (hermetic, stubbed job)', () => {
     expect(data.rows).toEqual([{n: 1}, {n: 2}]);
     expect(data.totalRows).toBe(2);
     expect(getQueryResults).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('BigQueryConnection.runSQL result pages', () => {
+  it('reads every page up to the row limit, asking each page only for the rows still wanted', async () => {
+    const {conn, getQueryResults} = hermeticConnection(pages(5, 2, 2, 1));
+    const data = await conn.runSQL('SELECT 1', {rowLimit: 100});
+    expect(data.rows).toEqual(ns(1, 2, 3, 4, 5));
+    expect(data.totalRows).toBe(5);
+    const asked = getQueryResults.mock.calls.map(([o]) => [
+      o.pageToken,
+      o.maxResults,
+    ]);
+    expect(asked).toEqual([
+      [undefined, 100],
+      ['p2', 98],
+      ['p3', 96],
+    ]);
+  });
+
+  it('starts at rowIndex on the first page only', async () => {
+    const {conn, getQueryResults} = hermeticConnection(pages(7, 2, 2));
+    await conn.runSQL('SELECT 1', {rowLimit: 4}, 3);
+    expect(getQueryResults.mock.calls.map(([o]) => o.startIndex)).toEqual([
+      '3',
+      undefined,
+    ]);
+  });
+
+  it('stops at the row limit without fetching another page', async () => {
+    const {conn, getQueryResults} = hermeticConnection(pages(6, 3, 3));
+    const data = await conn.runSQL('SELECT 1', {rowLimit: 3});
+    expect(data.rows).toEqual(ns(1, 2, 3));
+    expect(data.totalRows).toBe(6);
+    expect(getQueryResults).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads every page when an options reader sets no row limit', async () => {
+    const {conn, getQueryResults} = hermeticConnection(pages(4, 2, 2), {
+      queryOptions: () => ({rowLimit: undefined}),
+    });
+    const data = await conn.runSQL('SELECT 1');
+    expect(data.rows).toEqual(ns(1, 2, 3, 4));
+    expect(getQueryResults.mock.calls[0][0].maxResults).toBeUndefined();
+  });
+
+  it('keeps the row limit of 10 when nothing sets one', async () => {
+    const {conn, getQueryResults} = hermeticConnection(pages(25, 10, 10, 5));
+    const data = await conn.runSQL('SELECT 1');
+    expect(data.rows).toHaveLength(10);
+    expect(getQueryResults).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails rather than return fewer rows than BigQuery reported', async () => {
+    const {conn} = hermeticConnection([complete(ns(1, 2), {totalRows: 5})]);
+    await expect(conn.runSQL('SELECT 1', {rowLimit: 100})).rejects.toThrow(
+      'BigQuery returned 2 of the 5 rows it reported.'
+    );
+  });
+
+  it('reads every page for a SQL block, and returns its schema', async () => {
+    const schemaPage: Step = cb =>
+      cb(
+        null,
+        ns(1),
+        {pageToken: 'p2'},
+        {
+          jobComplete: true,
+          totalRows: '2',
+          schema: {fields: [{name: 'n', type: 'INTEGER'}]},
+        }
+      );
+    const {conn} = hermeticConnection([
+      schemaPage,
+      complete(ns(2), {totalRows: 2}),
+    ]);
+    const {data, schema} = await conn.runSQLBlockAndFetchResultSchema(
+      {
+        type: 'sql_select',
+        name: 'block',
+        connection: 'hermetic',
+        dialect: 'standardsql',
+        selectStr: 'SELECT 1',
+        fields: [],
+      },
+      {rowLimit: 100}
+    );
+    expect(data.rows).toEqual(ns(1, 2));
+    expect(schema.fields.map(f => f.name)).toEqual(['n']);
   });
 });
 
@@ -293,6 +405,16 @@ describe('BigQueryConnection.runSQLStream', () => {
     ]);
     expect(getQueryResults).toHaveBeenCalledTimes(1);
     expect(getQueryResults.mock.calls[0][0]).toMatchObject({maxResults: 2});
+  });
+
+  it('asks each later page only for the rows still wanted', async () => {
+    const {conn, getQueryResults} = hermeticConnection(pages(5, 2, 2, 1));
+    expect(await drain(conn.runSQLStream('SELECT 1', {rowLimit: 4}))).toEqual(
+      ns(1, 2, 3, 4)
+    );
+    expect(getQueryResults.mock.calls.map(([o]) => o.maxResults)).toEqual([
+      4, 2,
+    ]);
   });
 
   it('yields no rows for a row limit of 0, and fetches one page', async () => {

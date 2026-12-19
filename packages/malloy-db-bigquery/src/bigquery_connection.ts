@@ -21,7 +21,6 @@ import type {
   ConnectionParameterValue,
   MalloyQueryData,
   PersistSQLResults,
-  QueryData,
   QueryRecord,
   QueryMetadata,
   QueryOptionsReader,
@@ -512,6 +511,11 @@ export async function getQueryResultsUntilComplete(
   }
 }
 
+/** Rows still wanted under `rowLimit` after `fetched`; undefined is no limit. */
+function wanted(rowLimit: number | undefined, fetched: number) {
+  return rowLimit === undefined ? undefined : Math.max(0, rowLimit - fetched);
+}
+
 // manage access to BQ, control costs, enforce global data/API limits
 export class BigQueryConnection
   extends BaseConnection
@@ -674,40 +678,53 @@ export class BigQueryConnection
     data: MalloyQueryData;
     schema: bigquery.ITableFieldSchema | undefined;
   }> {
-    const {rowLimit, abortSignal} = options;
-    const defaultOptions = this.readQueryOptions();
-    const pageSize = rowLimit ?? defaultOptions.rowLimit;
-    const perCallLabels = toBigQueryLabels(
+    const {abortSignal} = options;
+    const rowLimit = options.rowLimit ?? this.readQueryOptions().rowLimit;
+    const labels = toBigQueryLabels(
       this.queryMetadataBag(options.queryMetadata)
     );
-
-    const queryResultsOptions: QueryResultsOptions = {
-      maxResults: pageSize,
-      startIndex: rowIndex.toString(),
-    };
-
-    const jobResult = await this.createBigQueryJobAndGetResults(
+    const {job, stopCancelOnAbort} = await this.startBigQueryJob(
       sqlCommand,
-      perCallLabels ? {labels: perCallLabels} : undefined,
-      queryResultsOptions,
+      labels ? {labels} : undefined,
       abortSignal
     );
-
-    const totalRows = +(jobResult[2]?.totalRows ? jobResult[2].totalRows : '0');
-
-    // jobComplete is guaranteed here: getQueryResultsUntilComplete only
-    // returns once BigQuery reports the job complete (it polls otherwise).
-    const queryCostBytes = jobResult[2]?.totalBytesProcessed;
-    const data: MalloyQueryData = {
-      rows: jobResult[0],
-      totalRows,
-      runStats: {
-        queryCostBytes: queryCostBytes ? +queryCostBytes : undefined,
-      },
-    };
-    const schema = jobResult[2]?.schema;
-
-    return {data, schema};
+    try {
+      const rows: RowMetadata[] = [];
+      let first: bigquery.IGetQueryResultsResponse | undefined;
+      for await (const page of this.resultPages(job, {
+        rowLimit,
+        rowIndex,
+        abortSignal,
+      })) {
+        first ??= page.response;
+        rows.push(...page.rows);
+      }
+      const totalRows = Number(first?.totalRows ?? 0);
+      // Pages that run out before the rows BigQuery reported would otherwise
+      // return a partial result as if it were complete.
+      const expected = Math.min(
+        rowLimit ?? Infinity,
+        Math.max(0, totalRows - rowIndex)
+      );
+      if (rows.length < expected) {
+        throw new Error(
+          `BigQuery returned ${rows.length} of the ${expected} rows it reported.`
+        );
+      }
+      const queryCostBytes = first?.totalBytesProcessed;
+      return {
+        data: {
+          rows,
+          totalRows,
+          runStats: {
+            queryCostBytes: queryCostBytes ? +queryCostBytes : undefined,
+          },
+        },
+        schema: first?.schema,
+      };
+    } finally {
+      stopCancelOnAbort();
+    }
   }
 
   public async runSQL(
@@ -824,11 +841,6 @@ export class BigQueryConnection
         metadata.timePartitioning?.field === undefined &&
         metadata.timePartitioning!.type === 'DAY',
     };
-  }
-
-  public async executeSQLRaw(sqlCommand: string): Promise<QueryData> {
-    const result = await this.createBigQueryJobAndGetResults(sqlCommand);
-    return result[0];
   }
 
   public async test(): Promise<void> {
@@ -1110,28 +1122,39 @@ export class BigQueryConnection
     return configured > 0 ? configured : TIMEOUT_MS;
   }
 
-  private async createBigQueryJobAndGetResults(
-    sqlCommand: string,
-    createQueryJobOptions?: Query,
-    getQueryResultsOptions?: QueryResultsOptions,
-    abortSignal?: AbortSignal
-  ): Promise<
-    PagedResponse<RowMetadata, Query, bigquery.IGetQueryResultsResponse>
-  > {
-    const {job, stopCancelOnAbort} = await this.startBigQueryJob(
-      sqlCommand,
-      createQueryJobOptions,
-      abortSignal
-    );
-    try {
-      return await this.getBigQueryResults(
+  /**
+   * The pages of a job's results, from `rowIndex`, until BigQuery has no more
+   * or `rowLimit` rows have been fetched. Each page asks only for the rows
+   * still wanted. The first fetch waits for the job to complete, under the
+   * connection's timeout; the job is complete for every later page, so only
+   * the request's own time bounds it.
+   */
+  private async *resultPages(
+    job: Job,
+    {
+      rowLimit,
+      rowIndex = 0,
+      abortSignal,
+    }: {rowLimit?: number; rowIndex?: number; abortSignal?: AbortSignal}
+  ): AsyncGenerator<{
+    rows: RowMetadata[];
+    response: bigquery.IGetQueryResultsResponse | undefined;
+  }> {
+    let fetched = 0;
+    let pageToken: string | undefined;
+    do {
+      const [rows, nextQuery, response] = await this.getBigQueryResults(
         job,
-        getQueryResultsOptions,
+        pageToken
+          ? {pageToken, maxResults: wanted(rowLimit, fetched)}
+          : {startIndex: String(rowIndex), maxResults: rowLimit},
         abortSignal
       );
-    } finally {
-      stopCancelOnAbort();
-    }
+      const kept = rows.slice(0, wanted(rowLimit, fetched));
+      fetched += kept.length;
+      yield {rows: kept, response};
+      pageToken = nextQuery?.pageToken;
+    } while (pageToken && wanted(rowLimit, fetched) !== 0);
   }
 
   /**
@@ -1237,31 +1260,12 @@ export class BigQueryConnection
       labels ? {labels} : {},
       abortSignal
     );
-    let index = 0;
-    const done = () =>
-      (rowLimit !== undefined && index >= rowLimit) || !!abortSignal?.aborted;
+    let isFirstPage = true;
     try {
-      let pageToken: string | undefined;
-      let isFirstPage = true;
-      do {
-        let page: PagedResponse<
-          RowMetadata,
-          Query,
-          bigquery.IGetQueryResultsResponse
-        >;
-        try {
-          page = await this.getBigQueryResults(
-            job,
-            {pageToken, maxResults: rowLimit},
-            abortSignal
-          );
-        } catch (error) {
-          if (abortSignal?.aborted) {
-            return;
-          }
-          throw error;
-        }
-        const [rows, nextQuery, response] = page;
+      for await (const {rows, response} of this.resultPages(job, {
+        rowLimit,
+        abortSignal,
+      })) {
         // A page only returns once the job is complete, so the first page
         // already carries the query's final byte count, the same field runSQL
         // reads. Reporting it before any row means a caller that stops reading
@@ -1274,14 +1278,17 @@ export class BigQueryConnection
           }
         }
         for (const row of rows) {
-          if (done()) {
+          if (abortSignal?.aborted) {
             return;
           }
           yield row;
-          index += 1;
         }
-        pageToken = nextQuery?.pageToken;
-      } while (pageToken && !done());
+      }
+    } catch (error) {
+      if (abortSignal?.aborted) {
+        return;
+      }
+      throw error;
     } finally {
       stopCancelOnAbort();
     }

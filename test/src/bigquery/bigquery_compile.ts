@@ -16,14 +16,14 @@ export async function compileQuery(
 }
 
 /**
- * Checks that BigQuery accepts the SQL: runs it as an unused CTE, and throws
- * BigQuery's error if BigQuery rejects it.
+ * Checks that BigQuery accepts the SQL: dry-runs it, and throws BigQuery's
+ * error if BigQuery rejects it.
  */
 export async function bqCompile(sql: string): Promise<boolean> {
   const bq = await testDatabase.connection();
   if (!(bq instanceof BigQueryConnection)) {
     throw new Error('BigQuery connection not found');
   }
-  await bq.executeSQLRaw(`WITH test AS(\n${sql}) SELECT 1 as one`);
+  await bq.estimateQueryCost(sql);
   return true;
 }
