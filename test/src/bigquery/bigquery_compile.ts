@@ -15,15 +15,12 @@ export async function compileQuery(
   return await model.loadQuery(query).getSQL();
 }
 
-/**
- * Checks that BigQuery accepts the SQL: runs it as an unused CTE, and throws
- * BigQuery's error if BigQuery rejects it.
- */
+/** Dry-run the SQL and propagate BigQuery's error if it rejects the query. */
 export async function bqCompile(sql: string): Promise<boolean> {
   const bq = await testDatabase.connection();
   if (!(bq instanceof BigQueryConnection)) {
     throw new Error('BigQuery connection not found');
   }
-  await bq.executeSQLRaw(`WITH test AS(\n${sql}) SELECT 1 as one`);
+  await bq.estimateQueryCost(sql);
   return true;
 }

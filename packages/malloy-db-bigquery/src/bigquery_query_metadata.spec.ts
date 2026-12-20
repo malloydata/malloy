@@ -6,7 +6,7 @@
 import type {QueryOptionsReader} from '@malloydata/malloy';
 import {BigQueryConnection} from './bigquery_connection';
 
-// A fake BigQuery job with just enough surface for createBigQueryJobAndGetResults.
+// A fake BigQuery job with just enough surface for runSQL.
 // getQueryResults uses the callback overload (err, rows, nextQuery, apiResponse)
 // and reports jobComplete so the connector's poll loop settles immediately.
 function fakeJob(id = 'job-abc', location = 'US') {
