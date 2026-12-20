@@ -851,6 +851,13 @@ export class QueryQuery extends QueryField {
           };
         }
         if (isBasicScalar(fi.f)) {
+          const ref = this.getSegmentFields(fi.parent)[
+            fi.fieldUsage.resultIndex - 1
+          ];
+          // A joined dimension's declaration is relative to the joined source.
+          if (ref?.type === 'fieldref' && ref.path.length > 1) {
+            base.sourceExpression = ref.code;
+          }
           return {
             ...base,
             filterList,
@@ -871,7 +878,9 @@ export class QueryQuery extends QueryField {
       const limit = isRawSegment(lastSegment) ? undefined : lastSegment.limit;
       let orderBy: OrderBy[] | undefined = undefined;
       const drillable: boolean =
-        isQuerySegment(lastSegment) && fi.turtleDef.pipeline.length === 1;
+        isQuerySegment(lastSegment) &&
+        fi.turtleDef.pipeline.length === 1 &&
+        !(fi === this.rootResult && this.parent.structDef.type === 'finalize');
       if (isQuerySegment(lastSegment)) {
         orderBy = lastSegment.orderBy;
       }

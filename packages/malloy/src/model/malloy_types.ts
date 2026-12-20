@@ -2075,6 +2075,7 @@ export type FieldDefType = AtomicFieldType | 'turtle' | JoinElementType;
 export interface RefToField extends HasAnnotations {
   type: 'fieldref';
   path: string[];
+  code?: string;
   at?: DocumentLocation;
   drillExpression?: Malloy.Expression | undefined;
 }
