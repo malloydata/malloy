@@ -299,8 +299,15 @@ fragment SQL_CHAR
 OPEN_CODE: SQL_CHAR*? '%{' -> pushMode(DEFAULT_MODE);
 SQL_END: SQL_CHAR*? '"""' -> popMode;
 // A block with no closing """ before the end of the file. sqlString does not
-// accept it, so it is a parse error.
-SQL_UNTERMINATED: SQL_CHAR* ('\\' | '"' | '""' | '%')? EOF -> popMode;
+// accept it, so it is a parse error. SQL_UNTERMINATED_CHAR never takes three
+// quotes in a row, so this can't run past a closing """ and win over SQL_END.
+fragment SQL_UNTERMINATED_CHAR
+  : ~[%"]
+  | '%'? '"' ~'"'
+  | '%'? '""' ~'"'
+  | '%' ~[{"]
+  ;
+SQL_UNTERMINATED: SQL_UNTERMINATED_CHAR* '%'? ('"' | '""')? EOF -> popMode;
 
 mode BLOCK_ANNOTATION_MODE;
 

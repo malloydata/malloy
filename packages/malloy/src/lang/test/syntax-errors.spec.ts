@@ -476,6 +476,10 @@ describe('custom error messages', () => {
         consoleError.mockRestore();
       }
     });
+
+    test('a block ending in a backslash is closed', () => {
+      expect('source: s is _db_.sql("""SELECT 1 -- \\""")').toParse();
+    });
   });
 
   describe('a bare \\r is an ordinary character in line rules', () => {
