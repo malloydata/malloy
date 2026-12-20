@@ -315,10 +315,14 @@ cross between the two. `addDependantPath` crosses with
 
 A join with a `where:` is written inline, its filter in its `ON`:
 `LEFT JOIN products AS ip_0 ON (…) AND (filter)`, ahead of the joins below
-it. When the filter reads one of those joins (`parenthesizes` in
-`query_query.ts`), that order can't work, so the join is written as a
-parenthesized join tree, with the joins beneath it inside the parentheses
-and its filter in the `ON`:
+it. That is right only when the filter reads none of the joins below, and
+each of them can match only where the filtered join matched: a left join
+whose `on` equates a stored column of the filtered join to something, or an
+array unnested from one of its columns (`unmatchedWithParent`). An `on true`
+or a declared inner join below could match, or drop, a row of its own beside
+an unmatched filtered join. Otherwise (`parenthesizes` in `query_query.ts`)
+the join is written as a parenthesized join tree, with the joins beneath it
+inside the parentheses and its filter in the `ON`:
 
 ```sql
 LEFT JOIN (
