@@ -176,6 +176,26 @@ describe('joins below a filtered join', () => {
         `).toMatchResult(testModel, {k: 1, v: null});
   });
 
+  // Every join below an inline filtered join, at any depth, has to be one
+  // which can't match where the filtered join didn't.
+  test('a join two below whose on does not read the joins above', async () => {
+    const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+    await expect(`
+          source: c is db.sql("""SELECT 9 as ${q('v')} """)
+          source: two is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: c on true
+          }
+          source: one is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            where: k > 1
+            join_one: two on two.k = k
+          }
+          source: zero is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: one on one.k = k
+          }
+          run: zero -> { select: k, v is one.two.c.v }
+        `).toMatchResult(testModel, {k: 1, v: null});
+  });
+
   // An array below a filtered join, which its filter doesn't read, is
   // unnested after the filtered join; nothing else forces a join tree.
   test('a computed array below a filtered join', async () => {
@@ -207,6 +227,19 @@ describe('joins below a filtered join', () => {
           }
           run: zero -> { select: k, x is one.two.x }
         `).toMatchResult(testModel, {k: 1, x: 5});
+    // and the filter rejects what it should
+    await expect(`
+          source: two is db.sql("""SELECT 1 as ${q('k')}, -5 as ${q('x')} """)
+          source: one is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: two on two.k = k
+            dimension: r is {x is two.x}
+            where: r.x > 0
+          }
+          source: zero is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: one on one.k = k
+          }
+          run: zero -> { select: k, x is one.two.x }
+        `).toMatchResult(testModel, {k: 1, x: null});
   });
 
   // A column of a join below a filtered join, read from outside it, whose

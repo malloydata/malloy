@@ -343,8 +343,9 @@ function aliasesReadBy(e: Expr, from: QueryStruct, found: Set<string>) {
 /**
  * Whether a filtered join is written as a parenthesized join tree. Written
  * inline, its filter is in its ON, ahead of the joins below it; that is
- * right only when the filter reads none of them, and each of them matches
- * nothing where the filtered join didn't match (`unmatchedWithParent`).
+ * right only when the filter reads none of them, and each of them, at every
+ * depth, matches nothing where the join above it didn't
+ * (`unmatchedWithParent`).
  * Otherwise the joins below go inside the parentheses, where the filter
  * decides whether the whole tree matched.
  */
@@ -357,7 +358,10 @@ function parenthesizes(ji: JoinInstance): boolean {
   ) {
     return false;
   }
-  if (!ji.children.every(unmatchedWithParent)) {
+  // At every depth: a join below one which can't match on its own could.
+  const inlineBelow = (j: JoinInstance): boolean =>
+    j.children.every(c => unmatchedWithParent(c) && inlineBelow(c));
+  if (!inlineBelow(ji)) {
     return true;
   }
   const read = new Set<string>();
