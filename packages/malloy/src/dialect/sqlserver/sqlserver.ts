@@ -186,7 +186,6 @@ export class SQLServerDialect extends Dialect {
   supportsPipelinesInViews = false;
   supportsFullJoin = true;
   readsNestedData = false;
-  supportsComplexFilteredSources = false;
   supportsArraysInData = false;
   compoundObjectInSchema = false;
   supportsSelectReplace = false;
@@ -309,10 +308,6 @@ export class SQLServerDialect extends Dialect {
 
   sqlUnnestAlias(): string {
     return this.unsupported('arrays');
-  }
-
-  sqlSelectAliasAsStruct(): string {
-    return this.unsupported('records');
   }
 
   sqlLiteralRecord(): string {

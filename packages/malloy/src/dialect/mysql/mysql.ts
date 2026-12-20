@@ -172,7 +172,6 @@ export class MySQLDialect extends Dialect {
   // query, and every tail query's stream has one.
   supportsTailQueries = true;
   readsNestedData = false;
-  supportsComplexFilteredSources = false;
   supportsArraysInData = false;
   // A query on an array computes one value, as a correlated subquery over
   // JSON_TABLE: MySQL has no lambdas. JSON_TABLE's argument cannot be a
@@ -449,13 +448,6 @@ export class MySQLDialect extends Dialect {
 
   sqlArrayOrEmpty(arraySQL: string): string {
     return `COALESCE(${arraySQL}, JSON_ARRAY())`;
-  }
-
-  sqlSelectAliasAsStruct(_alias: string, _fieldList: DialectFieldList) {
-    return 'MYSQL: Implement this';
-    // return `JSON_OBJECT(${physicalFieldNames
-    //   .map(name => `'${name.replace(/`/g, '')}', \`${alias}\`.${name}`)
-    //   .join(',')})`;
   }
 
   // TODO: Check what this is.
