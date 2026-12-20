@@ -482,6 +482,11 @@ export abstract class Dialect {
   // MYSQL doesn't have full join, maybe others.
   supportsFullJoin = true;
 
+  // An unnest can be written inside a parenthesized join tree, where a
+  // filtered join which reads an array puts it. Databricks writes an unnest
+  // as a LATERAL VIEW, which comes after the FROM, not inside a join.
+  supportsUnnestInJoinTree = true;
+
   // Can have arrays of arrays
   nestedArrays = true;
   // An array or record will reveal type of contents on schema read
