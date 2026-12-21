@@ -130,6 +130,9 @@ function malloyTypeToJSONTableType(malloyType: AtomicTypeDef): string {
       // JSON_TABLE needs a length. Without a character set the column takes
       // the connection's collation, which need not be a table's, and comparing
       // the two is an error; utf8mb4's default is what a table gets by default.
+      // The trade-off: a table whose collation is a non-default one the
+      // session also uses (utf8mb4_unicode_ci, say) now gets that error
+      // instead; a query can compare with an explicit COLLATE.
       return 'CHAR(255) CHARACTER SET utf8mb4';
     case 'boolean':
       // MySQL has no boolean; TINYINT(1) is only a spelling of TINYINT.
