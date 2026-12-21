@@ -241,15 +241,7 @@ describe('joins below a filtered join', () => {
       {zk: 4, ak: null},
     ];
     const supported = testDatabase.dialect.supportsJoinOnReadingBelow;
-    (supported ? test : test.skip).each([
-      ['filtered', 'where: amt > 0', 'a.c.k'],
-      ['unfiltered', '', 'a.c.k'],
-      [
-        'filtered, an array under a join below',
-        'where: amt > 0',
-        'a.c.arr.each',
-      ],
-    ])('%s', async (_name, where, read) => {
+    const joinsOn = async (_name: string, where: string, read: string) => {
       await expect(`
           ${rows}
           source: a is a_rows extend { join_one: c on c.k = ck; ${where} }
@@ -258,7 +250,22 @@ describe('joins below a filtered join', () => {
             order_by: zk
           }
         `).toEqualResult(testModel, matched);
-    });
+    };
+    (supported ? test : test.skip).each([
+      ['filtered', 'where: amt > 0', 'a.c.k'],
+      ['unfiltered', '', 'a.c.k'],
+    ])('%s', joinsOn);
+    // The array is unnested inside the tree, which Databricks can't write
+    (supported && testDatabase.dialect.supportsUnnestInJoinTree
+      ? test
+      : test.skip
+    ).each([
+      [
+        'filtered, an array under a join below',
+        'where: amt > 0',
+        'a.c.arr.each',
+      ],
+    ])('%s', joinsOn);
     test.when(!supported)('is an error where the dialect cannot', async () => {
       await expect(
         runQuery(

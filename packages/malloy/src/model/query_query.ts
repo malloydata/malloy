@@ -1470,7 +1470,7 @@ export class QueryQuery extends QueryField {
         !this.parent.dialect.supportsUnnestInJoinTree
       ) {
         throw new MalloyCompileError(
-          `The ${this.parent.dialect.name} dialect cannot read array '${activeName(qsDef)}' in the filter of a joined source`,
+          `The ${this.parent.dialect.name} dialect cannot unnest array '${activeName(qsDef)}' inside a join tree, where a filter or an on reads it`,
           'compiler-unnest-in-join-tree',
           this.fieldDef.location
         );
