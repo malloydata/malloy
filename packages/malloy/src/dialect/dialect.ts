@@ -482,16 +482,12 @@ export abstract class Dialect {
   // MYSQL doesn't have full join, maybe others.
   supportsFullJoin = true;
 
-  // An unnest can be written inside a parenthesized join tree, where a
-  // filtered join which reads an array puts it. Databricks writes an unnest
-  // as a LATERAL VIEW, which comes after the FROM, not inside a join.
-  supportsUnnestInJoinTree = true;
+  // An unnest can be written inside a parenthesized join, where an array
+  // read by the join's `on` or `where:` goes.
+  supportsUnnestInParenthesizedJoin = true;
 
-  // A join's own ON can read a join or array below it, which is joined inside
-  // its parenthesized tree. MySQL turns the join inside into an inner one and
-  // moves that equality out to the outer join, leaving the joins inside the
-  // parentheses with no condition: a cross join.
-  supportsJoinOnReadingBelow = true;
+  // A join's `on` can read the joined source's own joins and arrays.
+  supportsJoinOnItsOwnJoins = true;
 
   // Can have arrays of arrays
   nestedArrays = true;
@@ -814,11 +810,10 @@ export abstract class Dialect {
     );
   }
   /**
-   * A filtered join's condition, as written in the ON of its parenthesized
-   * join tree (`generateSQLJoinBlock`), which reads the joins inside the
-   * parentheses.
+   * A join's `where:` condition, as written in the ON of a parenthesized
+   * join, where it can read the joins inside the parentheses.
    */
-  sqlJoinTreeFilter(condition: string): string {
+  sqlParenthesizedJoinFilter(condition: string): string {
     return condition;
   }
 

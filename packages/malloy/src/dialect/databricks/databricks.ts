@@ -119,7 +119,9 @@ export class DatabricksDialect extends Dialect {
     arrays: false,
   };
   readsNestedData = false;
-  supportsUnnestInJoinTree = false;
+  // An unnest is a LATERAL VIEW, which comes after the FROM, not inside a
+  // join.
+  supportsUnnestInParenthesizedJoin = false;
   supportsArraysInData = false;
   compoundObjectInSchema = false;
   booleanType: BooleanTypeSupport = 'supported';

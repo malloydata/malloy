@@ -130,9 +130,9 @@ function malloyTypeToJSONTableType(malloyType: AtomicTypeDef): string {
       // JSON_TABLE needs a length. Without a character set the column takes
       // the connection's collation, which need not be a table's, and comparing
       // the two is an error; utf8mb4's default is what a table gets by default.
-      // The trade-off: a table whose collation is a non-default one the
-      // session also uses (utf8mb4_unicode_ci, say) now gets that error
-      // instead; a query can compare with an explicit COLLATE.
+      // A table whose collation is another one the session also uses
+      // (utf8mb4_unicode_ci, say) gets that error; a query can compare with
+      // an explicit COLLATE.
       return 'CHAR(255) CHARACTER SET utf8mb4';
     case 'boolean':
       // MySQL has no boolean; TINYINT(1) is only a spelling of TINYINT.
@@ -173,7 +173,13 @@ export class MySQLDialect extends Dialect {
   supportsNesting = true;
   experimental = false;
   supportsFullJoin = false;
-  supportsJoinOnReadingBelow = false;
+  // A condition in the ON of a parenthesized join which rejects NULLs from a
+  // join inside it lets MySQL make that join inner and carry its equalities
+  // out to the outer join, leaving the joins inside the parentheses with no
+  // condition: a cross join. A `where:` is written to hide the NULL
+  // rejection (`sqlParenthesizedJoinFilter`); an `on` which reads a join
+  // inside is refused.
+  supportsJoinOnItsOwnJoins = false;
   supportsPipelinesInViews = false;
   // MySQL materializes a CTE with GROUP BY, a window or LIMIT once per
   // query, and every tail query's stream has one.
@@ -457,11 +463,8 @@ export class MySQLDialect extends Dialect {
     return `COALESCE(${arraySQL}, JSON_ARRAY())`;
   }
 
-  // A condition which rejects NULLs from a join inside the tree lets MySQL
-  // turn that join inner and carry its equalities out to the outer join,
-  // leaving the joins inside the parentheses with no condition: a cross
-  // join. COALESCE hides the NULL rejection; in an ON it changes nothing.
-  sqlJoinTreeFilter(condition: string): string {
+  // See `supportsJoinOnItsOwnJoins`. In an ON, COALESCE changes nothing.
+  sqlParenthesizedJoinFilter(condition: string): string {
     return `COALESCE(${condition}, FALSE)`;
   }
 

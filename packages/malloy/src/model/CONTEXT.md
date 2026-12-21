@@ -201,13 +201,10 @@ four expanded fields below; how it does both is in `lang/CONTEXT.md`,
 "Reference summaries: collection and expansion". This section is the contract
 the compiler reads: what an entry means, what a path is rooted at, and what the
 two readers do with it. The expanded summary is the single source of truth for
-"what does this query touch"; the compiler never walks expressions to find out,
-with one exception: which joins and arrays a join's own `on`, or a filtered
-join's filter, reads below it, which decides whether the join is written as a
-parenthesized tree and which arrays go inside it (see "Join trees" and "Arrays
-beneath a join tree"). No segment's summary records that per join. An array
-counts as read only where its elements are; an array named whole is a column
-of the join above it, read in place.
+"what does this query touch"; the compiler doesn't walk expressions to find
+that out. How a join is written is another question: it depends on what the
+join's own `on` and `where:` read, which no segment's summary records per
+join, so the compiler reads those expressions (see "Parenthesized joins").
 
 ### Field usage entries
 
@@ -315,19 +312,11 @@ alias** (`two_0`), not by Malloy path, so a consumer holding usage paths has to
 cross between the two. `addDependantPath` crosses with
 `getFieldByName(path)`.
 
-### Join trees
+### Parenthesized joins
 
-A join with a `where:` is written inline, its filter in its `ON`:
-`LEFT JOIN products AS ip_0 ON (…) AND (filter)`, ahead of the joins below
-it. That is right only when the filter reads none of the joins below, and
-each of them can match only where the filtered join matched: a left join
-whose `on` equates a stored column of the filtered join to something, or an
-array, which is unnested after the filtered join either way
-(`unmatchedWithParent`). An `on true`
-or a declared inner join below could match, or drop, a row of its own beside
-an unmatched filtered join. Otherwise (`parenthesizes` in `query_query.ts`)
-the join is written as a parenthesized join tree, with the joins beneath it
-inside the parentheses and its filter in the `ON`:
+A join is written with its own joins inside parentheses when its `on` reads
+one of them, or when it has a `where:` and a join of its own, or an array the
+`where:` reads (`parenthesizes` in `query_query.ts`):
 
 ```sql
 LEFT JOIN (
@@ -336,50 +325,28 @@ LEFT JOIN (
 ) ON (ip_0.id = base.product_id) AND (s_0.product_id IS NOT NULL)
 ```
 
-The filter decides only whether the filtered join matched, so the rows of
-the sources above are kept. The parentheses have no alias, so every alias
-inside stays visible, and the rest of the query reads `ip_0` and `s_0` as it
-would any join. The tree is kept to the joins that need it, since a
-database can plan one badly. MySQL, given a filter which rejects NULLs from a
-join inside the tree, turns that join inner and carries its equalities out to
-the outer join, which leaves the tables inside the parentheses joined with no
-condition: a cross join, minutes for what takes milliseconds. Its
-`sqlJoinTreeFilter` writes the filter as `COALESCE(filter, FALSE)`, which
-means the same in an `ON` and hides the NULL rejection.
+The `on` and `where:` then decide whether the whole group matched, so a
+`where:` can read the joins inside without dropping rows of the sources above.
+The parentheses have no alias, so the rest of the query reads `ip_0` and
+`s_0` as it would any join. Any other join is written inline, its `where:` in
+its `ON`.
 
-A join whose own `on` reads a join or an array below it, as in
-`join_many: orders on product_id = orders.items.product_id`, is written as a
-tree for the same reason, filtered or not: what it reads is joined or unnested
-inside the parentheses, ahead of the `ON` which reads it (#1481). MySQL can't
-plan that tree (the `ON`'s equality on a table inside it leaves the tables
-inside joined with no condition), so there it is an error
-(`supportsJoinOnReadingBelow`).
+A `right` or `full` join can't keep a `where:` in its `ON`, and inside a
+parenthesized join it would lose its own rows; both are compile errors
+(`generateSQLJoinBlock`). MySQL needs a `where:` written differently there, and
+can't run an `on` which reads a join inside (`supportsJoinOnItsOwnJoins` in
+`mysql.ts`).
 
-A `right` or `full` join (under `experimental.join_types`) keeps the joined
-source's rows which match nothing, so a filter in its `ON`, where failing means
-only "no match", would keep the rows it rejects; and inside a join tree, a
-`right` or `full` join's own rows are lost where the tree as a whole doesn't
-match. Both are compile errors (`generateSQLJoinBlock`): a source with a
-`where:` can't be joined `right` or `full`, and no join inside a tree can be.
-The check is in the compiler, not the translator, because a joined composite
-source's `where:` can come from the slice chosen at query time.
+### Arrays beneath a parenthesized join
 
-### Arrays beneath a join tree
-
-An array beneath a join tree is unnested **after** the tree, so unnesting it
-cannot decide whether the tree matched. The exception is an array the tree
-reads itself, in the tree's own `on` or `where:` or in the `on` or `where:`
-of a join inside it: that array, and any array inside it,
-is unnested **inside**, since the filter applies there. Read from outside,
-such an array has only the elements the filter keeps.
-
-The placement is decided once per query (`placeArraysBeneathTrees`, read
-through `QueryQuery.arrayPlacement`), and `generateSQLJoinBlock` writes each
-array where it is placed. A dialect which can't write an unnest inside a join
-tree (`supportsUnnestInJoinTree`: Databricks, whose unnest is a `LATERAL
-VIEW`) reports an error for an array placed inside. Which arrays a tree reads
-is found by walking the filter and `on` expressions (`arrayAliasesReadIn`),
-since no reference summary records them per join.
+An array beneath a parenthesized join is unnested after it, so unnesting it
+cannot decide whether the join matched, unless the join reads the array in
+its `on` or `where:`, or a join inside it does; then the array, and any array
+inside it, is unnested inside (`placeArraysInParenthesizedJoins`, decided once
+per query). An array counts as read only where its elements are; an array
+named whole is a column of the join above it, read in place. Read from
+outside, an array unnested inside has only the elements the `where:` keeps.
+Databricks can't unnest inside a join (`supportsUnnestInParenthesizedJoin`).
 
 `this.firstSegment` is set in the `QueryQuery` constructor, so
 `this.firstSegment.expandedFieldUsage` is in hand in any method of the class,

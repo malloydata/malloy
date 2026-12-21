@@ -12,10 +12,7 @@ afterAll(() => testDatabase.shutdown());
 
 /*
  * A join whose on names a field nested inside the joined source, such as
- * `join_many: a on fac_type = a.by_fac_type.fac_type`, is written as a
- * parenthesized join tree: the nested data is unnested inside it, ahead of
- * the ON which reads it. https://github.com/malloydata/malloy/issues/1481
- * The tests, and their expected values, are from #3192.
+ * `join_many: a on fac_type = a.by_fac_type.fac_type`.
  */
 describe('a join on a field nested in the joined source', () => {
   const model = `
@@ -51,9 +48,8 @@ describe('a join on a field nested in the joined source', () => {
   `;
   const tm = wrapTestModel(testDatabase, model);
   const supported =
-    testDatabase.dialect.readsNestedData &&
-    testDatabase.dialect.supportsUnnestInJoinTree &&
-    testDatabase.dialect.supportsJoinOnReadingBelow;
+    testDatabase.dialect.supportsUnnestInParenthesizedJoin &&
+    testDatabase.dialect.supportsJoinOnItsOwnJoins;
 
   test.when(supported)('on a field of a repeated record', async () => {
     await expect(`
@@ -168,7 +164,7 @@ describe('a join on a field nested in the joined source', () => {
   });
 
   test.when(supported)(
-    'a join on a plain column is not a join tree',
+    'a join on a plain column is not parenthesized',
     async () => {
       // The joined source has nested data, but the ON does not reach into it.
       const query = `
@@ -178,7 +174,8 @@ describe('a join on a field nested in the joined source', () => {
         aggregate: airport_count is a.by_fac_type.airport_count.sum()
       }
     `;
-      // A join tree opens with a parenthesis before the joined source.
+      // A parenthesized join opens with a parenthesis before the joined
+      // source.
       const sql = await testDatabase.runtime
         .loadModel(model)
         .loadQuery(query)

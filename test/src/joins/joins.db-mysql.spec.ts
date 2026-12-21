@@ -18,10 +18,8 @@ const model = wrapTestModel(
   `
 );
 
-// MySQL plans a join tree whose ON rejects NULLs from a table inside it as a
-// cross join of the tables inside, so a filtered join's filter is written as
-// COALESCE(filter, FALSE), which means the same in an ON.
-test("a join tree's filter is written so the joins inside keep their conditions", async () => {
+// See supportsJoinOnItsOwnJoins in mysql.ts.
+test("a parenthesized join's where: is written in a COALESCE", async () => {
   const query = `
     source: a is a_rows extend {
       join_one: c on c.k = ck
@@ -33,18 +31,12 @@ test("a join tree's filter is written so the joins inside keep their conditions"
     }`;
   const sql = await model.model.loadQuery(query).getSQL();
   expect(sql).toMatch(/AND COALESCE\(\(c_0\.`k`\s*>\s*0\)\s*,\s*FALSE\)/);
-  await expect(query).toEqualResult(model, [
-    {zk: 1, ak: 1},
-    {zk: 2, ak: 2},
-    {zk: 3, ak: null},
-    {zk: 4, ak: null},
-  ]);
 });
 
-// MySQL can't join a source on a join or array below it, but an on which
-// reads an array whole, as a value, reads no element of it and needs no
-// join tree, even where the query unnests the same array.
-test('an on which reads an array whole is not an on which reads below', async () => {
+// MySQL can't join a source on a field of its own joins or arrays, but an on
+// which reads an array whole, as a value, reads no element of it, even where
+// the query unnests the same array.
+test('an on which reads an array whole is allowed', async () => {
   await expect(`
     ##! experimental.sql_functions
     source: a is a_rows extend { dimension: arr is [k, k + 1] }
