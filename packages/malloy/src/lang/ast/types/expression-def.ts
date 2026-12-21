@@ -122,6 +122,15 @@ export abstract class ExpressionDef extends MalloyElement {
     return defaultMoment(this.getForms(fs));
   }
 
+  // A duration can offset a time, but it has no value to put in SQL.
+  // Check at the point of use so operators can still report type errors.
+  asValue(value: ExprValue): Expr {
+    if (value.type === 'duration') {
+      this.logError('duration-as-value', 'Duration is not a value');
+    }
+    return value.value;
+  }
+
   /**
    * Every form of this node's value, for the few places which can use more
    * than the plain value: what `?`, a comparison, a choice, a function
@@ -392,12 +401,13 @@ export class ExprDuration extends ExpressionDef {
   }
 }
 
-function timeCompare(
+function comparison(
   left: ExpressionDef,
   lhs: ExprValue,
   op: CompareMalloyOperator,
+  right: ExpressionDef,
   rhs: ExprValue
-): Expr | undefined {
+): Expr {
   const leftIsTime = isTemporalType(lhs.type);
   const rightIsTime = isTemporalType(rhs.type);
   const node = getExprNode(op);
@@ -420,7 +430,11 @@ function timeCompare(
     );
     return {node: 'false'};
   }
-  return undefined;
+  if (right instanceof ExprDuration) {
+    // A duration on the right already rejected this comparison in apply.
+    return {node: 'false'};
+  }
+  return {node, kids: {left: left.asValue(lhs), right: right.asValue(rhs)}};
 }
 
 function regexEqual(left: ExprValue, right: ExprValue): Expr | undefined {
@@ -524,7 +538,6 @@ function equality(
   right: ExpressionDef
 ): ExprValue {
   const [lhs, rhs] = comparedValues(fs, left, right);
-  const node = getExprNode(op);
 
   const err =
     errorCascade('boolean', lhs, rhs) ||
@@ -601,10 +614,7 @@ function equality(
     } else {
       const noCompare = booleanAgainstString(left, lhs, rhs);
       if (noCompare) return noCompare;
-      value = timeCompare(left, lhs, op, rhs) || {
-        node,
-        kids: {left: lhs.value, right: rhs.value},
-      };
+      value = comparison(left, lhs, op, right, rhs);
     }
   }
 
@@ -634,10 +644,7 @@ function compare(
   }
   const mismatch = booleanAgainstString(left, lhs, rhs);
   if (mismatch) return mismatch;
-  const value = timeCompare(left, lhs, op, rhs) || {
-    node: getExprNode(op),
-    kids: {left: lhs.value, right: rhs.value},
-  };
+  const value = comparison(left, lhs, op, right, rhs);
 
   return computedExprValue({
     dataType: {type: 'boolean'},

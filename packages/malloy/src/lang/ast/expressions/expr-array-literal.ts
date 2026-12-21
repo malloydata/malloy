@@ -43,7 +43,7 @@ export class ArrayLiteral extends ExpressionDef {
         } else if (v.type !== 'null') {
           firstValue = v;
         }
-        values.push(v.value);
+        values.push(nextElement.asValue(v));
       }
     }
     const elementTypeDef = TDU.atomicDef(firstValue || {type: 'number'});

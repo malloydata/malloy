@@ -150,7 +150,10 @@ export class ExprAlternationTree extends ExpressionDef {
           value: {
             node: 'in',
             not: applyOp === '!=',
-            kids: {e: isIn.value, oneOf: values.map(v => v.value)},
+            kids: {
+              e: expr.asValue(isIn),
+              oneOf: values.map((v, i) => inList[i].asValue(v)),
+            },
           },
           from: [isIn, ...values],
         });

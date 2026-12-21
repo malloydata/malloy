@@ -57,9 +57,10 @@ export class ExprCast extends ExpressionDef {
         'write a comparison'
       );
     if (noCast) return noCast;
+    const value = this.expr.asValue(expr);
     return computedExprValue({
       dataType,
-      value: castTo(this.castType, expr.value, expr.type, this.safe),
+      value: castTo(this.castType, value, expr.type, this.safe),
       from: [expr],
     });
   }

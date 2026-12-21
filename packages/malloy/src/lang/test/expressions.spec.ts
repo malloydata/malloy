@@ -83,6 +83,21 @@ describe('expressions', () => {
     });
   });
 
+  test('a duration cannot be used as a value', () => {
+    const noValue = errorMessage('Duration is not a value');
+    expect(expr`(${'2 days'})::number`).toLog(noValue);
+    expect(expr`${'2 days'} is null`).toLog(noValue);
+    expect(expr`${'2 days'} = 2`).toLog(noValue);
+    expect(expr`2 days in (1, 2)`).toLog(warning('sql-in'), noValue);
+    expect(expr`1 = 2 | ${'2 days'}`).toLog(noValue);
+    expect(expr`f!(1, ${'2 days'})`).toLog(noValue);
+    expect(expr`[${'2 days'}]`).toLog(noValue);
+    expect(expr`case 1 day when 2 days then 1 end`).toLog(
+      warning('sql-case'),
+      noValue
+    );
+  });
+
   test('field name', () => {
     expect(expr`astr`).compilesTo('astr');
   });
