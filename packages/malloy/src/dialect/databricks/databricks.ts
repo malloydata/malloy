@@ -119,6 +119,7 @@ export class DatabricksDialect extends Dialect {
     arrays: false,
   };
   readsNestedData = false;
+  supportsUnnestInJoinTree = false;
   supportsArraysInData = false;
   compoundObjectInSchema = false;
   booleanType: BooleanTypeSupport = 'supported';

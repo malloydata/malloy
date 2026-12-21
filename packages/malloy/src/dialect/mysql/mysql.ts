@@ -127,7 +127,10 @@ function malloyTypeToJSONTableType(malloyType: AtomicTypeDef): string {
         return 'DOUBLE';
       }
     case 'string':
-      return 'CHAR(255)'; // JSON_TABLE needs a length
+      // JSON_TABLE needs a length. Without a character set the column takes
+      // the connection's collation, which need not be a table's, and comparing
+      // the two is an error; utf8mb4's default is what a table gets by default.
+      return 'CHAR(255) CHARACTER SET utf8mb4';
     case 'boolean':
       // MySQL has no boolean; TINYINT(1) is only a spelling of TINYINT.
       return 'INT';

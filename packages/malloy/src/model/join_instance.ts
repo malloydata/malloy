@@ -8,7 +8,7 @@ import {QueryFieldBoolean} from './query_node';
 import {getDialectFieldList} from './utils';
 import type {JoinRelationship} from './malloy_types';
 
-import {isSourceDef, isJoined, isJoinedSource} from './malloy_types';
+import {isSourceDef, isJoined} from './malloy_types';
 import type {DialectFieldList} from '../dialect';
 
 export class JoinInstance {
@@ -49,17 +49,6 @@ export class JoinInstance {
           )
       );
     }
-  }
-
-  // A filtered join with joins of its own, which are written inside
-  // parentheses with it, ahead of the ON which applies its filter.
-  isParenthesized(): boolean {
-    return (
-      this.children.length > 0 &&
-      this.joinFilterConditions !== undefined &&
-      this.joinFilterConditions.length > 0 &&
-      isJoinedSource(this.queryStruct.structDef)
-    );
   }
 
   parentRelationship(): 'root' | JoinRelationship {

@@ -102,9 +102,9 @@ test('joined filtered explores with dependencies', async () => {
     `).toMatchResult(testModel, {model_count: 60461, b_count: 355});
 });
 
-// A filtered join is emitted as a subquery, so every join below it lives
-// inside that subquery and has to be projected back out for the outer query
-// to name it -- at every depth, not just the direct children.
+// The joins below a filtered join, at every depth, read from the outer
+// query: inline when the filter reads only the filtered join's own columns,
+// inside a parenthesized join tree when it reads a join below.
 describe('joins below a filtered join', () => {
   const chain = (filterTwo: string) => `
       source: sf is db.table('malloytest.state_facts')
@@ -134,6 +134,8 @@ describe('joins below a filtered join', () => {
     await expect(`
           ${chain('')}
           run: zero -> {
+            // MySQL sorts NULL first: keep the rows which reach three
+            where: state ~ 'A%'
             group_by: grandchild_state is one.two.three.state
             order_by: grandchild_state
             limit: 1
@@ -147,6 +149,7 @@ describe('joins below a filtered join', () => {
     await expect(`
           ${chain('')}
           run: zero -> {
+            where: state ~ 'A%'
             group_by: grandchild_state is one.two.three.state
             aggregate: rows_here is count()
             having: rows_here > 0
@@ -156,17 +159,17 @@ describe('joins below a filtered join', () => {
         `).toMatchResult(testModel, {grandchild_state: 'AK', rows_here: 1});
   });
 
-  // The packed columns are the source's own column names, so the struct has
-  // to quote them on the value side and in any type it declares.
-  test('a packed column name which needs quoting', async () => {
-    const oddName = testDatabase.dialect.sqlQuoteIdentifier('order');
+  // A column of a join below a filtered join, read from outside it, whose
+  // name needs quoting.
+  test('a column name which needs quoting, below a filtered join', async () => {
+    const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
     await expect(`
-          source: two is db.sql("""SELECT 1 as ${oddName}, 1 as k""")
-          source: one is db.sql("""SELECT 1 as k, 2 as j""") extend {
+          source: two is db.sql("""SELECT 1 as ${q('order')}, 1 as ${q('k')} """)
+          source: one is db.sql("""SELECT 1 as ${q('k')}, 2 as ${q('j')} """) extend {
             where: j > 0
             join_one: two on two.k = k
           }
-          source: zero is db.sql("""SELECT 1 as k""") extend {
+          source: zero is db.sql("""SELECT 1 as ${q('k')} """) extend {
             join_one: one on one.k = k
           }
 
@@ -174,9 +177,9 @@ describe('joins below a filtered join', () => {
         `).toMatchResult(testModel, {g: 1});
   });
 
-  // A distinct key is the one thing the packed struct must carry which no
-  // expression in the query names, and when the key is computed what the
-  // query reads is the columns its expression reads, not the key's name.
+  // A distinct key is read without any expression in the query naming it,
+  // and when the key is computed what the query reads is the columns its
+  // expression reads, not the key's name.
   test('two levels below, reached by a computed primary key', async () => {
     await expect(`
           source: sf is db.table('malloytest.state_facts')
@@ -200,8 +203,8 @@ describe('joins below a filtered join', () => {
         `).toMatchResult(testModel, {child: 4, grandchild: 4});
   });
 
-  // `two` is filtered as well, so it becomes a subquery of its own inside
-  // the one for `one`, and `three` reaches the outer query through it.
+  // `two` is filtered as well, and `three` reaches the outer query through
+  // both filtered joins.
   test('two levels below, both filtered', async () => {
     await expect(`
           ${chain("where: state != 'AK'")}
@@ -215,14 +218,15 @@ describe('joins below a filtered join', () => {
     await expect(`
           ${chain("where: state != 'AK'")}
           run: zero -> {
+            where: state ~ 'A%' and state != 'AK'
             group_by: grandchild_state is one.two.three.state
             order_by: grandchild_state
             limit: 1
           }
         `).toMatchResult(testModel, {grandchild_state: 'AL'});
   });
-  // An array is a column of the join above it: the subquery packs that
-  // column, and the array is unnested outside the subquery from it.
+  // An array is a column of the join above it, and is unnested after the
+  // joins it is below.
   describe('an array two levels below', () => {
     const arrayChain = (filterTwo: string) => `
         source: sf is db.table('malloytest.state_facts')
@@ -245,6 +249,7 @@ describe('joins below a filtered join', () => {
       await expect(`
             ${arrayChain('')}
             run: zero -> {
+              where: state ~ 'A%'
               group_by: s is one.two.three.state
               aggregate: n is one.two.three.types.count()
               order_by: s
@@ -264,9 +269,11 @@ describe('joins below a filtered join', () => {
     });
 
     // An array the filtered join reads itself, in its `where:` or in an
-    // `on` inside it, stays inside the subquery.
-    test('read by the filtered join itself', async () => {
-      const twoArrays = `
+    // `on` inside it, is unnested inside its parenthesized join tree.
+    test.when(testDatabase.dialect.supportsUnnestInJoinTree)(
+      'read by the filtered join itself',
+      async () => {
+        const twoArrays = `
             source: sf is db.table('malloytest.state_facts')
             source: three is db.table('malloytest.airports') -> {
               group_by: state
@@ -276,8 +283,8 @@ describe('joins below a filtered join', () => {
               join_one: three on three.state = state
               join_one: sf2 is sf on sf2.state = three.types.fac_type
             }`;
-      // Of Alabama's facility types, only airports number over 100
-      await expect(`
+        // Of Alabama's facility types, only airports number over 100
+        await expect(`
             ${twoArrays}
             source: one is two extend { where: three.types.c > 100 }
             source: zero is sf extend { join_one: one on one.state = state }
@@ -286,8 +293,8 @@ describe('joins below a filtered join', () => {
               select: state, x is one.three.state
             }
           `).toMatchResult(testModel, {state: 'AL', x: 'AL'});
-      // No facility type is a state's name
-      await expect(`
+        // No facility type is a state's name
+        await expect(`
             ${twoArrays}
             source: one is two extend { where: state ~ 'A%' }
             source: zero is sf extend { join_one: one on one.state = state }
@@ -296,12 +303,14 @@ describe('joins below a filtered join', () => {
               aggregate: n is count(one.sf2.state)
             }
           `).toMatchResult(testModel, {n: 0});
-    });
+      }
+    );
 
     test('below two filtered joins', async () => {
       await expect(`
             ${arrayChain("where: state != 'AK'")}
             run: zero -> {
+              where: state ~ 'A%' and state != 'AK'
               group_by: s is one.two.three.state
               aggregate: n is one.two.three.types.count()
               order_by: s
@@ -312,8 +321,8 @@ describe('joins below a filtered join', () => {
   });
 
   // An array the filtered join's `where:` reads is unnested inside its
-  // subquery; read from outside, it answers as the filtered source does on
-  // its own.
+  // parenthesized join tree; read from outside, it answers as the filtered
+  // source does on its own.
   describe('an array the filtered join reads, read outside it', () => {
     // Ten values, as the result matchers read at most ten rows
     const countdown = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
@@ -335,10 +344,11 @@ describe('joins below a filtered join', () => {
         }
       `;
 
-    test.when(testDatabase.dialect.requiresExplicitUnnestOrdering)(
-      'array of values keeps its order',
-      async () => {
-        await expect(`
+    test.when(
+      testDatabase.dialect.supportsUnnestInJoinTree &&
+        testDatabase.dialect.requiresExplicitUnnestOrdering
+    )('array of values keeps its order', async () => {
+      await expect(`
           ${readArrays}
           run: zero -> {
             where: state = 'AL'
@@ -346,14 +356,15 @@ describe('joins below a filtered join', () => {
             order_by: state
           }
         `).toEqualResult(
-          testModel,
-          countdown.filter(n => n > 0).map(e => ({state: 'AL', e}))
-        );
-      }
-    );
+        testModel,
+        countdown.filter(n => n > 0).map(e => ({state: 'AL', e}))
+      );
+    });
 
-    test('array of records aggregated', async () => {
-      await expect(`
+    test.when(testDatabase.dialect.supportsUnnestInJoinTree)(
+      'array of records aggregated',
+      async () => {
+        await expect(`
             ${readArrays}
             run: zero -> {
               where: state ~ 'A%'
@@ -366,14 +377,17 @@ describe('joins below a filtered join', () => {
               limit: 2
             }
           `).toMatchResult(
-        testModel,
-        {state: 'AK', rows: 1, n: 2, total: 578},
-        {state: 'AL', rows: 1, n: 1, total: 180}
-      );
-    });
+          testModel,
+          {state: 'AK', rows: 1, n: 2, total: 578},
+          {state: 'AL', rows: 1, n: 1, total: 180}
+        );
+      }
+    );
 
-    test('array of records selected', async () => {
-      await expect(`
+    test.when(testDatabase.dialect.supportsUnnestInJoinTree)(
+      'array of records selected',
+      async () => {
+        await expect(`
             ${readArrays}
             run: zero -> {
               where: state = 'AK'
@@ -381,13 +395,16 @@ describe('joins below a filtered join', () => {
               order_by: fac_type
             }
           `).toEqualResult(testModel, [
-        {state: 'AK', fac_type: 'AIRPORT', c: 474},
-        {state: 'AK', fac_type: 'SEAPLANE BASE', c: 104},
-      ]);
-    });
+          {state: 'AK', fac_type: 'AIRPORT', c: 474},
+          {state: 'AK', fac_type: 'SEAPLANE BASE', c: 104},
+        ]);
+      }
+    );
 
-    test('array of values aggregated', async () => {
-      await expect(`
+    test.when(testDatabase.dialect.supportsUnnestInJoinTree)(
+      'array of values aggregated',
+      async () => {
+        await expect(`
             ${readArrays}
             run: zero -> {
               where: state = 'AL'
@@ -397,10 +414,13 @@ describe('joins below a filtered join', () => {
                 total is bn.top.each.sum()
             }
           `).toMatchResult(testModel, {rows: 1, n: 2, total: 5});
-    });
+      }
+    );
 
-    test('array of values selected', async () => {
-      await expect(`
+    test.when(testDatabase.dialect.supportsUnnestInJoinTree)(
+      'array of values selected',
+      async () => {
+        await expect(`
             ${readArrays}
             run: zero -> {
               where: state = 'AL'
@@ -408,10 +428,11 @@ describe('joins below a filtered join', () => {
               order_by: e
             }
           `).toEqualResult(testModel, [
-        {state: 'AL', e: 2},
-        {state: 'AL', e: 3},
-      ]);
-    });
+          {state: 'AL', e: 2},
+          {state: 'AL', e: 3},
+        ]);
+      }
+    );
   });
 });
 

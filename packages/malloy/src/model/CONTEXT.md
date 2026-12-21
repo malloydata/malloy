@@ -313,9 +313,12 @@ cross between the two. `addDependantPath` crosses with
 
 ### Filtered joins
 
-A join with a `where:` and joins of its own (`JoinInstance.isParenthesized`)
-is written as a parenthesized join tree, with the joins beneath it inside the
-parentheses and its filter in the `ON`:
+A join with a `where:` is written inline, its filter in its `ON`:
+`LEFT JOIN products AS ip_0 ON (…) AND (filter)`, ahead of the joins below
+it. When the filter reads one of those joins (`parenthesizes` in
+`query_query.ts`), that order can't work, so the join is written as a
+parenthesized join tree, with the joins beneath it inside the parentheses
+and its filter in the `ON`:
 
 ```sql
 LEFT JOIN (
@@ -324,12 +327,13 @@ LEFT JOIN (
 ) ON (ip_0.id = base.product_id) AND (s_0.product_id IS NOT NULL)
 ```
 
-The filter can read any join inside the tree, and it decides only whether
-the filtered join matched, so the rows of the sources above are kept. The
-parentheses have no alias, so every alias inside stays visible, and the rest
-of the query reads `ip_0` and `s_0` as it would any join. A filtered join with
-no joins of its own is written inline: `LEFT JOIN products AS ip_0 ON (…) AND
-(filter)`.
+The filter decides only whether the filtered join matched, so the rows of
+the sources above are kept. The parentheses have no alias, so every alias
+inside stays visible, and the rest of the query reads `ip_0` and `s_0` as it
+would any join. The tree is kept to the joins that need it, because a
+database can plan one badly: MySQL joins the tables inside the parentheses
+with no condition, a cross join, so a query with a tree can take minutes there
+where the same query written inline takes milliseconds.
 
 ### Arrays beneath a filtered join
 
@@ -342,7 +346,9 @@ such an array has only the elements the filter keeps.
 
 The placement is decided once per query (`placeArraysBeneathTrees`, read
 through `QueryQuery.arrayPlacement`), and `generateSQLJoinBlock` writes each
-array where it is placed. Which arrays a tree reads is found by walking the
+array where it is placed. A dialect which can't write an unnest inside a join
+tree (`supportsUnnestInJoinTree`: Databricks, whose unnest is a `LATERAL
+VIEW`) reports an error for an array placed inside. Which arrays a tree reads is found by walking the
 filter and `on` expressions (`arrayAliasesReadIn`), since no reference summary
 records them per join.
 

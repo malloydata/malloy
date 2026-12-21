@@ -269,7 +269,7 @@ function placeArraysBeneathTrees(
 ): Map<JoinInstance, ArrayPlacement> {
   const placement = new Map<JoinInstance, ArrayPlacement>();
   const visit = (j: JoinInstance, readInside: Set<string> | undefined) => {
-    const reads = j.isParenthesized()
+    const reads = parenthesizes(j)
       ? new Set([...(readInside ?? []), ...arrayAliasesReadIn(j)])
       : readInside;
     for (const child of j.children) {
@@ -293,35 +293,16 @@ function placeArraysBeneathTrees(
  * through a computed field.
  */
 function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
+  // Every alias read is collected; only an array's is ever looked up.
   const found = new Set<string>();
-  const readFrom = (e: Expr, from: QueryStruct) => {
-    for (const node of exprWalk(e)) {
-      if (node.node !== 'field') continue;
-      let struct = from;
-      for (const name of node.path) {
-        const child = struct.getChildByName(name);
-        if (child instanceof QueryFieldStruct) {
-          struct = child.queryStruct;
-          if (struct.structDef.type === 'array') {
-            found.add(struct.getIdentifier());
-          }
-        } else {
-          if (child !== undefined && hasExpression(child.fieldDef)) {
-            readFrom(child.fieldDef.e, child.parent);
-          }
-          break;
-        }
-      }
-    }
-  };
   const visit = (j: JoinInstance, isTop: boolean) => {
     const qs = j.queryStruct;
     for (const f of j.joinFilterConditions ?? []) {
-      if (f.fieldDef.e) readFrom(f.fieldDef.e, qs);
+      if (f.fieldDef.e) aliasesReadBy(f.fieldDef.e, qs, found);
     }
     const sd = qs.structDef;
     if (!isTop && isJoinedSource(sd) && sd.onExpression && qs.parent) {
-      readFrom(sd.onExpression, qs.parent);
+      aliasesReadBy(sd.onExpression, qs.parent, found);
     }
     for (const below of j.children) {
       if (!isArrayJoin(below)) visit(below, false);
@@ -329,6 +310,53 @@ function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
   };
   visit(ji, true);
   return found;
+}
+
+/**
+ * The aliases of the joins and arrays an expression reads, written in the
+ * namespace of `from`, directly or through a computed field.
+ */
+function aliasesReadBy(e: Expr, from: QueryStruct, found: Set<string>) {
+  for (const node of exprWalk(e)) {
+    if (node.node !== 'field') continue;
+    let struct = from;
+    for (const name of node.path) {
+      const child = struct.getChildByName(name);
+      if (child instanceof QueryFieldStruct) {
+        struct = child.queryStruct;
+        found.add(struct.getIdentifier());
+      } else {
+        if (child !== undefined && hasExpression(child.fieldDef)) {
+          aliasesReadBy(child.fieldDef.e, child.parent, found);
+        }
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * Whether a filtered join is written as a parenthesized join tree: when its
+ * filter reads a join or array below it, which has to be joined before the
+ * ON that applies the filter. A filter which reads only the join's own
+ * columns is written inline, in its ON, ahead of the joins below.
+ */
+function parenthesizes(ji: JoinInstance): boolean {
+  const sd = ji.queryStruct.structDef;
+  if (
+    ji.children.length === 0 ||
+    !ji.joinFilterConditions?.length ||
+    !isJoinedSource(sd)
+  ) {
+    return false;
+  }
+  const read = new Set<string>();
+  for (const f of ji.joinFilterConditions) {
+    if (f.fieldDef.e) aliasesReadBy(f.fieldDef.e, ji.queryStruct, read);
+  }
+  const below = (j: JoinInstance): boolean =>
+    j.children.some(c => read.has(c.alias) || below(c));
+  return below(ji);
 }
 
 /** A grouped stage of the group-set stream, and its columns, quoted. */
@@ -1274,7 +1302,7 @@ export class QueryQuery extends QueryField {
         filters = ` AND ${conditions.join(' AND ')}`;
         onCondition = `(${onCondition})`;
       }
-      if (!ji.isParenthesized()) {
+      if (!parenthesizes(ji)) {
         s += ` ${matrixOperation} JOIN ${structSQL} AS ${ji.alias}\n  ON ${onCondition}${filters}\n`;
       } else {
         // The joins below a filtered join are written with it, inside
@@ -1307,6 +1335,18 @@ export class QueryQuery extends QueryField {
     } else if (qsDef.type === 'array') {
       if (qs.parent === undefined || ji.parent === undefined) {
         throw new Error('Internal Error, nested structure with no parent.');
+      }
+      // Only a parenthesized join tree passes `unnestAfter`, and an array
+      // written inside one is one its filtered join reads.
+      if (
+        unnestAfter !== undefined &&
+        !this.parent.dialect.supportsUnnestInJoinTree
+      ) {
+        throw new MalloyCompileError(
+          `The ${this.parent.dialect.name} dialect cannot read array '${activeName(qsDef)}' in the filter of a joined source`,
+          'compiler-unnest-in-join-tree',
+          this.fieldDef.location
+        );
       }
       // We need an SQL expression which results in the array for us to pass to un-nest
       let arrayExpression: string;
