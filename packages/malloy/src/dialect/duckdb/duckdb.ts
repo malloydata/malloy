@@ -134,7 +134,7 @@ export class DuckDBDialect extends PostgresBase {
   }
 
   sqlAnyValue(groupSet: number, fieldName: string): string {
-    return `FIRST(${fieldName}) FILTER (WHERE ${fieldName} IS NOT NULL)`;
+    return `FIRST(${fieldName}) FILTER (WHERE group_set=${groupSet} AND ${fieldName} IS NOT NULL)`;
   }
 
   // DuckDB WASM has an issue with returning invalid DecimalBigNum
