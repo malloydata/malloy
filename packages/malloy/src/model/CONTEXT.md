@@ -342,6 +342,11 @@ condition: a cross join, minutes for what takes milliseconds. Its
 `sqlJoinTreeFilter` writes the filter as `COALESCE(filter, FALSE)`, which
 means the same in an `ON` and hides the NULL rejection.
 
+A join whose own `on` reads an array nested in the joined source, as in
+`join_many: orders on product_id = orders.items.product_id`, is written as a
+tree for the same reason, filtered or not: the array is unnested inside the
+parentheses, ahead of the `ON` which reads it (#1481).
+
 A `right` or `full` join keeps the joined source's rows which match nothing,
 so a filter in its `ON`, where failing means only "no match", would keep the
 rows it rejects. A filtered source joined that way is filtered before it is

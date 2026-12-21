@@ -296,20 +296,21 @@ function placeArraysBeneathTrees(
 function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
   // Every alias read is collected; only an array's is ever looked up.
   const found = new Set<string>();
-  const visit = (j: JoinInstance, isTop: boolean) => {
+  const visit = (j: JoinInstance) => {
     const qs = j.queryStruct;
     for (const f of j.joinFilterConditions ?? []) {
       if (f.fieldDef.e) aliasesReadBy(f.fieldDef.e, qs, found);
     }
+    // The tree's own ON reads an array the same way a join inside it does.
     const sd = qs.structDef;
-    if (!isTop && isJoinedSource(sd) && sd.onExpression && qs.parent) {
+    if (isJoinedSource(sd) && sd.onExpression && qs.parent) {
       aliasesReadBy(sd.onExpression, qs.parent, found);
     }
     for (const below of j.children) {
-      if (!isArrayJoin(below)) visit(below, false);
+      if (!isArrayJoin(below)) visit(below);
     }
   };
-  visit(ji, true);
+  visit(ji);
   return found;
 }
 
@@ -351,12 +352,26 @@ function aliasesReadBy(e: Expr, from: QueryStruct, found: Set<string>) {
  * decides whether the whole tree matched.
  */
 function parenthesizes(ji: JoinInstance): boolean {
-  const sd = ji.queryStruct.structDef;
-  if (
-    ji.children.length === 0 ||
-    !ji.joinFilterConditions?.length ||
-    !isJoinedSource(sd)
-  ) {
+  const qs = ji.queryStruct;
+  const sd = qs.structDef;
+  if (ji.children.length === 0 || !isJoinedSource(sd)) {
+    return false;
+  }
+  const read = new Set<string>();
+  // A join's own `on` can read an array nested in the joined source, as in
+  // `join_many: orders on product_id = orders.items.product_id`: the array is
+  // unnested inside the tree, ahead of the ON which reads it.
+  if (sd.onExpression && qs.parent) {
+    aliasesReadBy(sd.onExpression, qs.parent, read);
+  }
+  const arrayBelow = (j: JoinInstance): boolean =>
+    j.children.some(
+      c => isArrayJoin(c) && (read.has(c.alias) || arrayBelow(c))
+    );
+  if (arrayBelow(ji)) {
+    return true;
+  }
+  if (!ji.joinFilterConditions?.length) {
     return false;
   }
   // At every depth: a join below one which can't match on its own could.
@@ -365,9 +380,8 @@ function parenthesizes(ji: JoinInstance): boolean {
   if (!inlineBelow(ji)) {
     return true;
   }
-  const read = new Set<string>();
   for (const f of ji.joinFilterConditions) {
-    if (f.fieldDef.e) aliasesReadBy(f.fieldDef.e, ji.queryStruct, read);
+    if (f.fieldDef.e) aliasesReadBy(f.fieldDef.e, qs, read);
   }
   const below = (j: JoinInstance): boolean =>
     j.children.some(c => read.has(c.alias) || below(c));
