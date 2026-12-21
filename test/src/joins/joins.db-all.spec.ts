@@ -1443,3 +1443,85 @@ it('turtle references joined element', async () => {
       } -> foo
     `).toMatchResult(orderByModel, {});
 });
+
+// A right or full join keeps the rows of the joined source which match
+// nothing, so a filtered source is filtered before it is joined: a row its
+// `where:` rejects is not one of its rows, matched or not.
+describe('a right or full join of a filtered source', () => {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  // `one` keeps k = 2 and 3; `zero` has k = 1 and 3.
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    ##! experimental.join_types
+    source: two is db.sql("""
+      SELECT 1 AS ${q('k')}, 'x' AS ${q('name')}
+      UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z'
+    """)
+    source: one_rows is db.sql("""
+      SELECT 1 AS ${q('k')}, 0 AS ${q('flag')}
+      UNION ALL SELECT 2, 1 UNION ALL SELECT 3, 1
+    """)
+    source: own_column is one_rows extend {
+      where: flag = 1
+      join_one: two on two.k = k
+    }
+    source: reads_two is one_rows extend {
+      join_one: two on two.k = k
+      where: two.name != 'x'
+    }
+    source: zero_rows is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 3 """)
+    source: zero_many is db.sql("""SELECT 1 AS ${q('k')} """)
+    source: reads_many is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """) extend {
+      join_many: two on two.k = k
+      where: two.name != 'x'
+    }
+    `
+  );
+  // The rows as `zero_k/one_k`, sorted: the order NULLs sort in differs.
+  async function rowsOf(query: string): Promise<string[]> {
+    const {data} = await runQuery(model.model, query);
+    return data
+      .map(r => `${r['zero_k'] ?? 'null'}/${r['one_k'] ?? 'null'}`)
+      .sort();
+  }
+  const variants: [string, string, string][] = [
+    ['a filter on its own columns', 'own_column', ''],
+    [
+      'a filter on its own columns, reading a join below',
+      'own_column',
+      ', n is one.two.name',
+    ],
+    ['a filter which reads a join below', 'reads_two', ', n is one.two.name'],
+  ];
+  describe.each(variants)('%s', (_name, source, reads) => {
+    const query = (op: string) => `
+      run: zero_rows extend { join_one: one is ${source} ${op} on one.k = k } -> {
+        select: zero_k is k, one_k is one.k${reads}
+      }`;
+    test('right', async () => {
+      expect(await rowsOf(query('right'))).toEqual(['3/3', 'null/2']);
+    });
+    test.when(testDatabase.dialect.supportsFullJoin)('full', async () => {
+      expect(await rowsOf(query('full'))).toEqual(['1/null', '3/3', 'null/2']);
+    });
+  });
+
+  test('an aggregate over the right joined source', async () => {
+    await expect(`
+      run: zero_rows extend { join_one: one is own_column right on one.k = k } -> {
+        aggregate: one_count is one.count(), two_count is one.two.count()
+      }`).toMatchResult(model, {one_count: 2, two_count: 2});
+  });
+
+  test('a filter which reads a join_many is an error', async () => {
+    await expect(
+      runQuery(
+        model.model,
+        `run: zero_many extend { join_one: m is reads_many right on m.k = k } -> {
+          select: k, m_k is m.k
+        }`
+      )
+    ).rejects.toThrow(/cannot apply its filter/);
+  });
+});

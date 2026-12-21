@@ -51,6 +51,7 @@ import {
   TD,
   expressionIsScalar,
   activeName,
+  isJoined,
   isJoinedSource,
   isBasicArray,
   arrayQueryReturnsValue,
@@ -1321,6 +1322,15 @@ export class QueryQuery extends QueryField {
       if (!this.parent.dialect.supportsFullJoin && matrixOperation === 'FULL') {
         throw new Error('FULL JOIN not supported');
       }
+      // A right or full join keeps the rows of the joined source which match
+      // nothing, so its filter can't be in the ON, where failing it means only
+      // "no match": the source is filtered before it is joined.
+      const filteredFirst =
+        (matrixOperation === 'RIGHT' || matrixOperation === 'FULL') &&
+        (ji.joinFilterConditions?.length ?? 0) > 0;
+      if (filteredFirst) {
+        structSQL = this.filteredSourceSQL(stageWriter, ji, structSQL, depth);
+      }
       if (ji.makeUniqueKey) {
         const passKeys = this.generateSQLPassthroughKeys(qs);
         structSQL = `(SELECT ${qs.dialect.sqlGenerateUUID()} as ${qs.dialect.sqlQuoteIdentifier(
@@ -1353,7 +1363,7 @@ export class QueryQuery extends QueryField {
       }
       let filters = '';
       let conditions: string[] | undefined = undefined;
-      if (ji.joinFilterConditions) {
+      if (ji.joinFilterConditions && !filteredFirst) {
         // Each is a whole condition, and is written beside AND
         conditions = ji.joinFilterConditions.map(qf => {
           const tempInstance = new FieldInstanceField(
@@ -1370,7 +1380,7 @@ export class QueryQuery extends QueryField {
         filters = ` AND ${conditions.join(' AND ')}`;
         onCondition = `(${onCondition})`;
       }
-      if (!parenthesizes(ji)) {
+      if (filteredFirst || !parenthesizes(ji)) {
         s += ` ${matrixOperation} JOIN ${structSQL} AS ${ji.alias}\n  ON ${onCondition}${filters}\n`;
       } else {
         // The joins below a filtered join are written with it, inside
@@ -1499,6 +1509,50 @@ export class QueryQuery extends QueryField {
       ji.parent !== undefined &&
       !isArrayJoin(ji.parent)
     );
+  }
+
+  /**
+   * A filtered source with its filter applied: `SELECT alias.* FROM source
+   * AS alias WHERE filter`, with any joins the filter reads joined inside
+   * it, under the same aliases. The query joins them again outside to read
+   * them. A join_many the filter reads would repeat the source's rows, so
+   * that is an error.
+   */
+  private filteredSourceSQL(
+    stageWriter: StageWriter,
+    ji: JoinInstance,
+    structSQL: string,
+    depth: number
+  ): string {
+    const read = new Set<string>();
+    for (const f of ji.joinFilterConditions ?? []) {
+      if (f.fieldDef.e) aliasesReadBy(f.fieldDef.e, ji.queryStruct, read);
+    }
+    const readBelow = (j: JoinInstance): boolean =>
+      read.has(j.alias) || j.children.some(readBelow);
+    let joins = '';
+    for (const child of ji.children) {
+      if (!readBelow(child)) continue;
+      const sd = child.queryStruct.structDef;
+      if (!isJoined(sd) || sd.join !== 'one' || isArrayJoin(child)) {
+        throw new MalloyCompileError(
+          `A right or full join of '${activeName(ji.queryStruct.structDef)}' cannot apply its filter, which reads '${activeName(sd)}', a join that is not join_one`,
+          'compiler-filtered-right-join',
+          this.fieldDef.location
+        );
+      }
+      joins += this.generateSQLJoinBlock(stageWriter, child, depth + 1);
+    }
+    const conditions = (ji.joinFilterConditions ?? []).map(qf => {
+      const tempInstance = new FieldInstanceField(
+        qf,
+        {type: 'where'},
+        this.rootResult,
+        undefined
+      );
+      return `(${tempInstance.generateExpression()})`;
+    });
+    return `(SELECT ${ji.alias}.* FROM ${structSQL} AS ${ji.alias}\n${joins}WHERE ${conditions.join(' AND ')})`;
   }
 
   // BigQuery has wildcard psudo columns that are treated differently

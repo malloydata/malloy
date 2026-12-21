@@ -342,6 +342,15 @@ condition: a cross join, minutes for what takes milliseconds. Its
 `sqlJoinTreeFilter` writes the filter as `COALESCE(filter, FALSE)`, which
 means the same in an `ON` and hides the NULL rejection.
 
+A `right` or `full` join keeps the joined source's rows which match nothing,
+so a filter in its `ON`, where failing means only "no match", would keep the
+rows it rejects. A filtered source joined that way is filtered before it is
+joined (`filteredSourceSQL`): `RIGHT JOIN (SELECT one_0.* FROM one AS one_0
+WHERE filter) AS one_0`, with any joins the filter reads joined inside, under
+the same aliases, and again outside for the query to read. A filter reading a
+join below that isn't a `join_one` would repeat the source's rows there, so it
+is an error.
+
 ### Arrays beneath a filtered join
 
 An array beneath a filtered join's tree is unnested **after** the tree, so
