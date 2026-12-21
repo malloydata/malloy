@@ -525,6 +525,17 @@
       ]
     },
     {
+      "name": "keyword coverage: join_one_where_exists:",
+      "code": "join_one_where_exists: s is stock on s.product_id = id",
+      "expect": [
+        {
+          "text": "join_one_where_exists",
+          "lexer": "JOIN_ONE_WHERE_EXISTS",
+          "scope": "keyword.control.malloy"
+        }
+      ]
+    },
+    {
       "name": "source-builder .virtual() is a function like .table() (NOT a control keyword)",
       "code": "source: v is duckdb.virtual('x')",
       "expect": [

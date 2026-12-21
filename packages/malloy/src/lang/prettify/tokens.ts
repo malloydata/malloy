@@ -39,6 +39,7 @@ export const SECTION_TOKENS = new Set<number>([
   L.INTERNAL,
   L.JOIN_CROSS,
   L.JOIN_ONE,
+  L.JOIN_ONE_WHERE_EXISTS,
   L.JOIN_MANY,
   L.LIMIT,
   L.MEASURE,

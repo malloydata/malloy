@@ -10,6 +10,8 @@ import type {MalloyParserVisitor} from './lib/Malloy/MalloyParserVisitor';
 import type * as parse from './lib/Malloy/MalloyParser';
 import {
   ExprExprContext,
+  JoinOnContext,
+  JoinWithContext,
   PartialAllowedFieldExprContext,
 } from './lib/Malloy/MalloyParser';
 import * as ast from './ast';
@@ -818,6 +820,49 @@ export class MalloyToAST
           join.joinType = 'one';
         }
       }
+    }
+    const joinOne = new ast.JoinStatement(joins, accessLabel);
+    extendOwnAnnotation(joinOne, {blockNotes: this.getNotes(pcx.tags())});
+    return joinOne;
+  }
+
+  // `join_one_where_exists:` is a `join_one:` which also keeps only the rows of the
+  // source where it matched: the source gets a `where:` testing the joined
+  // side of the join's keys (see `RefinedSource`).
+  visitDefJoinOneWhereExists(
+    pcx: parse.DefJoinOneWhereExistsContext
+  ): ast.JoinStatement {
+    const accessLabel = this.getAccessLabel(pcx.accessLabel());
+    // It keeps only the rows which match, whatever the join type, so a
+    // join type would say nothing, or something it doesn't do.
+    for (const joinCx of pcx.joinList().joinDef()) {
+      const mopCx =
+        joinCx instanceof JoinOnContext || joinCx instanceof JoinWithContext
+          ? joinCx.matrixOperation()
+          : undefined;
+      if (mopCx) {
+        this.contextError(
+          mopCx,
+          'join-one-where-exists-join-type',
+          `join_one_where_exists: keeps only the rows which match, and takes no join type; remove '${mopCx.text}'`
+        );
+      }
+    }
+    const joins: ast.Join[] = [];
+    for (const join of this.getJoinList(pcx.joinList())) {
+      if (join instanceof ast.ExpressionJoin) {
+        join.joinType = 'one';
+        join.matrixOperation = 'left';
+        if (join.joinOn === undefined) {
+          this.contextError(
+            pcx,
+            'missing-on-in-join-one-where-exists',
+            'join_one_where_exists: requires ON expression or WITH key'
+          );
+        }
+      }
+      join.filtersSource = true;
+      joins.push(join);
     }
     const joinOne = new ast.JoinStatement(joins, accessLabel);
     extendOwnAnnotation(joinOne, {blockNotes: this.getNotes(pcx.tags())});

@@ -415,6 +415,10 @@ type MessageParameterTypes = {
   'failed-to-parse-time-literal': string;
   'table-function': string;
   'missing-on-in-join-many': string;
+  'missing-on-in-join-one-where-exists': string;
+  'join-one-where-exists-no-key': string;
+  'join-one-where-exists-join-type': string;
+  'join-one-where-exists-in-query': string;
   'foreign-key-in-join-many': string;
   'join-statement-in-view': string;
   'unknown-matrix-operation': string;

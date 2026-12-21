@@ -9,7 +9,9 @@ import type {
   SourceDef,
 } from '../../../model/malloy_types';
 import {
+  activeName,
   expressionIsCalculation,
+  isJoined,
   isPersistableSourceDef,
 } from '../../../model/malloy_types';
 
@@ -27,7 +29,8 @@ import {ObjectAnnotation} from '../types/annotation-elements';
 import {Renames} from '../source-properties/renames';
 import type {MakeEntry} from '../types/space-entry';
 import {ParameterSpace} from '../field-space/parameter-space';
-import {JoinStatement} from '../source-properties/join';
+import type {Join} from '../source-properties/join';
+import {JoinStatement, joinMatchedFilter} from '../source-properties/join';
 import type {IncludeItem} from '../source-query-elements/include-item';
 import {
   getIncludeStateForJoin,
@@ -64,6 +67,7 @@ export class RefinedSource extends Source {
     let fieldListEdit: FieldListEdit | undefined;
     const fields: MakeEntry[] = [];
     const filters: Filter[] = [];
+    const filteringJoins: Join[] = [];
     let newTimezone: string | undefined;
 
     const inlineAccessModifiers: {
@@ -97,6 +101,9 @@ export class RefinedSource extends Source {
         el instanceof Renames
       ) {
         fields.push(...el.list);
+        if (el instanceof JoinStatement) {
+          filteringJoins.push(...el.list.filter(j => j.filtersSource));
+        }
         if (el.accessModifier) {
           inlineAccessModifiers.push({
             fields: el.delarationNames,
@@ -161,6 +168,24 @@ export class RefinedSource extends Source {
     // Clone the filterList to avoid mutating the original source's filters
     const filterList = retStruct.filterList ? [...retStruct.filterList] : [];
     let moreFilters = false;
+    for (const join of filteringJoins) {
+      const joinDef = retStruct.fields.find(
+        f => activeName(f) === join.name.refString
+      );
+      if (joinDef === undefined || !isJoined(joinDef)) {
+        continue;
+      }
+      const matched = joinMatchedFilter(joinDef);
+      if (matched === undefined) {
+        join.logError(
+          'join-one-where-exists-no-key',
+          'join_one_where_exists: needs an `on` which equates a stored column of the join to something, or a `with` key which is a stored column'
+        );
+      } else {
+        filterList.push(matched);
+        moreFilters = true;
+      }
+    }
     for (const filter of filters) {
       for (const el of filter.list) {
         const fc = el.filterCondition(fs);
