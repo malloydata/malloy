@@ -323,6 +323,11 @@ function aliasesReadBy(e: Expr, from: QueryStruct, found: Set<string>) {
     for (const name of node.path) {
       const child = struct.getChildByName(name);
       if (child instanceof QueryFieldStruct) {
+        // A computed record's fields are its expression's, which reads in
+        // the namespace the record is in.
+        if (hasExpression(child.fieldDef)) {
+          aliasesReadBy(child.fieldDef.e, struct, found);
+        }
         struct = child.queryStruct;
         found.add(struct.getIdentifier());
       } else {
@@ -336,10 +341,12 @@ function aliasesReadBy(e: Expr, from: QueryStruct, found: Set<string>) {
 }
 
 /**
- * Whether a filtered join is written as a parenthesized join tree: when its
- * filter reads a join or array below it, which has to be joined before the
- * ON that applies the filter. A filter which reads only the join's own
- * columns is written inline, in its ON, ahead of the joins below.
+ * Whether a filtered join is written as a parenthesized join tree. Written
+ * inline, its filter is in its ON, ahead of the joins below it; that is
+ * right only when the filter reads none of them, and each of them matches
+ * nothing where the filtered join didn't match (`unmatchedWithParent`).
+ * Otherwise the joins below go inside the parentheses, where the filter
+ * decides whether the whole tree matched.
  */
 function parenthesizes(ji: JoinInstance): boolean {
   const sd = ji.queryStruct.structDef;
@@ -350,6 +357,9 @@ function parenthesizes(ji: JoinInstance): boolean {
   ) {
     return false;
   }
+  if (!ji.children.every(unmatchedWithParent)) {
+    return true;
+  }
   const read = new Set<string>();
   for (const f of ji.joinFilterConditions) {
     if (f.fieldDef.e) aliasesReadBy(f.fieldDef.e, ji.queryStruct, read);
@@ -357,6 +367,57 @@ function parenthesizes(ji: JoinInstance): boolean {
   const below = (j: JoinInstance): boolean =>
     j.children.some(c => read.has(c.alias) || below(c));
   return below(ji);
+}
+
+/**
+ * Whether a join can match only where the join above it matched: a left
+ * join whose `on` equates a stored column of the join above to something,
+ * which is NULL where that join didn't match, or an array unnested from such
+ * a column. Anything else, an `on true`, a declared inner join, could match
+ * a row of its own beside an unmatched join above.
+ */
+function unmatchedWithParent(child: JoinInstance): boolean {
+  const qs = child.queryStruct;
+  const sd = qs.structDef;
+  if (sd.type === 'array') {
+    return !hasExpression(sd);
+  }
+  if (
+    !isJoinedSource(sd) ||
+    (sd.matrixOperation ?? 'left') !== 'left' ||
+    qs.parent === undefined
+  ) {
+    return false;
+  }
+  const parent = qs.parent;
+  const storedColumnOfParent = (e: Expr) => {
+    if (e.node !== 'field' || e.path.length !== 1) return false;
+    const f = parent.getChildByName(e.path[0]);
+    return (
+      f !== undefined &&
+      !(f instanceof QueryFieldStruct) &&
+      !hasExpression(f.fieldDef)
+    );
+  };
+  const equatesParentColumn = (e: Expr | undefined): boolean => {
+    if (e === undefined) return false;
+    switch (e.node) {
+      case '()':
+        return equatesParentColumn(e.e);
+      case 'and':
+        return (
+          equatesParentColumn(e.kids.left) || equatesParentColumn(e.kids.right)
+        );
+      case '=':
+        return (
+          storedColumnOfParent(e.kids.left) ||
+          storedColumnOfParent(e.kids.right)
+        );
+      default:
+        return false;
+    }
+  };
+  return equatesParentColumn(sd.onExpression);
 }
 
 /** A grouped stage of the group-set stream, and its columns, quoted. */

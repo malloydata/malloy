@@ -159,6 +159,40 @@ describe('joins below a filtered join', () => {
         `).toMatchResult(testModel, {grandchild_state: 'AK', rows_here: 1});
   });
 
+  // A join below a filtered join whose `on` doesn't read the filtered join
+  // still matches nothing where the filtered join didn't match.
+  test('a join below whose on does not read the filtered join', async () => {
+    const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+    await expect(`
+          source: c is db.sql("""SELECT 9 as ${q('v')} """)
+          source: one is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            where: k > 1
+            join_one: c on true
+          }
+          source: zero is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: one on one.k = k
+          }
+          run: zero -> { select: k, v is one.c.v }
+        `).toMatchResult(testModel, {k: 1, v: null});
+  });
+
+  // A filter can read a join below through a computed record.
+  test('a filter reading a join below through a computed record', async () => {
+    const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+    await expect(`
+          source: two is db.sql("""SELECT 1 as ${q('k')}, 5 as ${q('x')} """)
+          source: one is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: two on two.k = k
+            dimension: r is {x is two.x}
+            where: r.x > 0
+          }
+          source: zero is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: one on one.k = k
+          }
+          run: zero -> { select: k, x is one.two.x }
+        `).toMatchResult(testModel, {k: 1, x: 5});
+  });
+
   // A column of a join below a filtered join, read from outside it, whose
   // name needs quoting.
   test('a column name which needs quoting, below a filtered join', async () => {
