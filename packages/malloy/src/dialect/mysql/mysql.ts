@@ -173,6 +173,7 @@ export class MySQLDialect extends Dialect {
   supportsNesting = true;
   experimental = false;
   supportsFullJoin = false;
+  supportsJoinOnReadingBelow = false;
   supportsPipelinesInViews = false;
   // MySQL materializes a CTE with GROUP BY, a window or LIMIT once per
   // query, and every tail query's stream has one.
@@ -456,7 +457,6 @@ export class MySQLDialect extends Dialect {
     return `COALESCE(${arraySQL}, JSON_ARRAY())`;
   }
 
-  // TODO: Check what this is.
   // A condition which rejects NULLs from a join inside the tree lets MySQL
   // turn that join inner and carry its equalities out to the outer join,
   // leaving the joins inside the parentheses with no condition: a cross
@@ -465,6 +465,7 @@ export class MySQLDialect extends Dialect {
     return `COALESCE(${condition}, FALSE)`;
   }
 
+  // TODO: Check what this is.
   sqlCreateTableAsSelect(_tableName: string, _sql: string): string {
     throw new Error('Not implemented Yet');
   }

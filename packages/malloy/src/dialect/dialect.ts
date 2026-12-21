@@ -487,6 +487,12 @@ export abstract class Dialect {
   // as a LATERAL VIEW, which comes after the FROM, not inside a join.
   supportsUnnestInJoinTree = true;
 
+  // A join's own ON can read a join or array below it, which is joined inside
+  // its parenthesized tree. MySQL turns the join inside into an inner one and
+  // moves that equality out to the outer join, leaving the joins inside the
+  // parentheses with no condition: a cross join.
+  supportsJoinOnReadingBelow = true;
+
   // Can have arrays of arrays
   nestedArrays = true;
   // An array or record will reveal type of contents on schema read

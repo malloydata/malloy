@@ -202,8 +202,10 @@ four expanded fields below; how it does both is in `lang/CONTEXT.md`,
 the compiler reads: what an entry means, what a path is rooted at, and what the
 two readers do with it. The expanded summary is the single source of truth for
 "what does this query touch"; the compiler never walks expressions to find out,
-with one exception: which arrays a filtered join's tree reads itself (see
-"Arrays beneath a filtered join"), which no segment's summary records.
+with one exception: which joins and arrays a join's own `on`, or a filtered
+join's filter, reads below it, which decides whether the join is written as a
+parenthesized tree and which arrays go inside it (see "Filtered joins" and
+"Arrays beneath a filtered join"). No segment's summary records that per join.
 
 ### Field usage entries
 
@@ -342,14 +344,22 @@ condition: a cross join, minutes for what takes milliseconds. Its
 `sqlJoinTreeFilter` writes the filter as `COALESCE(filter, FALSE)`, which
 means the same in an `ON` and hides the NULL rejection.
 
-A `right` or `full` join keeps the joined source's rows which match nothing,
-so a filter in its `ON`, where failing means only "no match", would keep the
-rows it rejects. A filtered source joined that way is filtered before it is
-joined (`filteredSourceSQL`): `RIGHT JOIN (SELECT one_0.* FROM one AS one_0
-WHERE filter) AS one_0`, with any joins the filter reads joined inside, under
-the same aliases, and again outside for the query to read. A filter reading a
-join below that isn't a `join_one` would repeat the source's rows there, so it
-is an error.
+A join whose own `on` reads a join or an array below it, as in
+`join_many: orders on product_id = orders.items.product_id`, is written as a
+tree for the same reason, filtered or not: what it reads is joined or unnested
+inside the parentheses, ahead of the `ON` which reads it (#1481). MySQL can't plan
+that tree (the `ON`'s equality on a table inside it leaves the tables inside
+joined with no condition), so there it is an error
+(`supportsJoinOnReadingBelow`), as the SQL already was on `main`.
+
+A `right` or `full` join (under `experimental.join_types`) keeps the joined
+source's rows which match nothing, so a filter in its `ON`, where failing means
+only "no match", would keep the rows it rejects; and inside a filtered join's
+tree, a `right` or `full` join's own rows are lost where the filtered join
+doesn't match. Both are compile errors (`generateSQLJoinBlock`): a source with
+a `where:` can't be joined `right` or `full`, and no join below one can be.
+The check is in the compiler, not the translator, because a joined composite
+source's `where:` can come from the slice chosen at query time.
 
 ### Arrays beneath a filtered join
 

@@ -212,6 +212,108 @@ describe('joins below a filtered join', () => {
         `).toEqualResult(testModel, [{e: 1}, {e: 2}]);
   });
 
+  // The base rows whose filtered joins didn't match are kept, at every depth.
+  test('rows whose filtered joins did not match', async () => {
+    // Of 51 states, 47 aren't A states; with AK filtered out of two, 48
+    await expect(`
+          ${chain('')}
+          run: zero -> { where: one.two.three.state = null; aggregate: n is count() }
+        `).toMatchResult(testModel, {n: 47});
+    await expect(`
+          ${chain("where: state != 'AK'")}
+          run: zero -> { where: one.two.three.state = null; aggregate: n is count() }
+        `).toMatchResult(testModel, {n: 48});
+  });
+
+  describe('a join whose on reads a join or array below it', () => {
+    const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+    const rows = `
+          source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 """)
+          source: a_rows is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')}, 100 AS ${q('amt')} UNION ALL SELECT 2, 2, 200 UNION ALL SELECT 3, 9, 300 """)
+          source: c is db.sql("""SELECT 1 AS ${q('k')}, 'c1' AS ${q('nm')} UNION ALL SELECT 2, 'c2' """) extend {
+            primary_key: k
+            dimension: arr is [k, k + 10]
+          }`;
+    const matched = [
+      {zk: 1, ak: 1},
+      {zk: 2, ak: 2},
+      {zk: 3, ak: null},
+      {zk: 4, ak: null},
+    ];
+    const supported = testDatabase.dialect.supportsJoinOnReadingBelow;
+    (supported ? test : test.skip).each([
+      ['filtered', 'where: amt > 0', 'a.c.k'],
+      ['unfiltered', '', 'a.c.k'],
+      [
+        'filtered, an array under a join below',
+        'where: amt > 0',
+        'a.c.arr.each',
+      ],
+    ])('%s', async (_name, where, read) => {
+      await expect(`
+          ${rows}
+          source: a is a_rows extend { join_one: c on c.k = ck; ${where} }
+          run: zero extend { join_one: a on ${read} = k } -> {
+            select: zk is k, ak is a.k
+            order_by: zk
+          }
+        `).toEqualResult(testModel, matched);
+    });
+    test.when(!supported)('is an error where the dialect cannot', async () => {
+      await expect(
+        runQuery(
+          testModel.model,
+          `${rows}
+          source: a is a_rows extend { join_one: c on c.k = ck }
+          run: zero extend { join_one: a on a.c.k = k } -> { select: zk is k, ak is a.k }`
+        )
+      ).rejects.toThrow("cannot join 'a' on a join or array below it");
+    });
+  });
+
+  // Each joins its own row, whatever the filtered join above did: it goes in
+  // the filtered join's tree, which is unmatched where the filter rejects it.
+  test('a join_cross below a filtered join', async () => {
+    const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+    await expect(`
+          source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """)
+          source: cr is db.sql("""SELECT 7 AS ${q('v')} """)
+          source: a is db.sql("""SELECT 1 AS ${q('k')}, 100 AS ${q('amt')} UNION ALL SELECT 2, 200 """) extend {
+            where: amt > 150
+            join_cross: cr
+          }
+          run: zero extend { join_one: a on a.k = k } -> {
+            select: zk is k, ak is a.k, v is a.cr.v
+            order_by: zk
+          }
+        `).toEqualResult(testModel, [
+      {zk: 1, ak: null, v: null},
+      {zk: 2, ak: 2, v: 7},
+    ]);
+  });
+
+  // A declared inner join below a filtered join drops rows of the filtered
+  // join, inside its tree, never rows of the source it is joined to.
+  test('a declared inner join below a filtered join', async () => {
+    const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+    await expect(`
+          ##! experimental.join_types
+          source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 3 """)
+          source: c is db.sql("""SELECT 1 AS ${q('k')}, 'c1' AS ${q('nm')} """)
+          source: a is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')}, 100 AS ${q('amt')} UNION ALL SELECT 3, 9, 300 """) extend {
+            join_one: c inner on c.k = ck
+            where: amt > 0
+          }
+          run: zero extend { join_one: a on a.k = k } -> {
+            select: zk is k, ak is a.k, cn is a.c.nm
+            order_by: zk
+          }
+        `).toEqualResult(testModel, [
+      {zk: 1, ak: 1, cn: 'c1'},
+      {zk: 3, ak: null, cn: null},
+    ]);
+  });
+
   // A filter can read a join below through a computed record.
   test('a filter reading a join below through a computed record', async () => {
     const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
@@ -388,6 +490,17 @@ describe('joins below a filtered join', () => {
           `).toMatchResult(testModel, {n: 0});
       }
     );
+
+    test('rows whose filtered joins did not match', async () => {
+      await expect(`
+            ${arrayChain('')}
+            run: zero -> { where: one.two.three.state = null; aggregate: n is count() }
+          `).toMatchResult(testModel, {n: 47});
+      await expect(`
+            ${arrayChain("where: state != 'AK'")}
+            run: zero -> { where: one.two.three.state = null; aggregate: n is count() }
+          `).toMatchResult(testModel, {n: 48});
+    });
 
     test('below two filtered joins', async () => {
       await expect(`
@@ -1444,84 +1557,58 @@ it('turtle references joined element', async () => {
     `).toMatchResult(orderByModel, {});
 });
 
-// A right or full join keeps the rows of the joined source which match
-// nothing, so a filtered source is filtered before it is joined: a row its
-// `where:` rejects is not one of its rows, matched or not.
-describe('a right or full join of a filtered source', () => {
+// A right or full join keeps the joined source's rows which match nothing,
+// so a filter in its ON would keep the rows it rejects; and inside a filtered
+// join's tree, a right or full join's own rows are lost. Malloy writes
+// neither: both are errors.
+describe('right and full joins with a filtered source', () => {
   const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
-  // `one` keeps k = 2 and 3; `zero` has k = 1 and 3.
   const model = wrapTestModel(
     testDatabase,
     `
     ##! experimental.join_types
     source: two is db.sql("""
-      SELECT 1 AS ${q('k')}, 'x' AS ${q('name')}
-      UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z'
+      SELECT 1 AS ${q('k')}, 'x' AS ${q('name')} UNION ALL SELECT 2, 'y'
     """)
     source: one_rows is db.sql("""
-      SELECT 1 AS ${q('k')}, 0 AS ${q('flag')}
-      UNION ALL SELECT 2, 1 UNION ALL SELECT 3, 1
+      SELECT 1 AS ${q('k')}, 0 AS ${q('flag')} UNION ALL SELECT 2, 1
     """)
-    source: own_column is one_rows extend {
+    source: filtered is one_rows extend {
       where: flag = 1
       join_one: two on two.k = k
     }
-    source: reads_two is one_rows extend {
-      join_one: two on two.k = k
-      where: two.name != 'x'
+    source: right_below is one_rows extend {
+      where: flag = 1
+      join_one: two right on two.k = k
     }
-    source: zero_rows is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 3 """)
-    source: zero_many is db.sql("""SELECT 1 AS ${q('k')} """)
-    source: reads_many is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """) extend {
-      join_many: two on two.k = k
-      where: two.name != 'x'
-    }
+    source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 3 """)
     `
   );
-  // The rows as `zero_k/one_k`, sorted: the order NULLs sort in differs.
-  async function rowsOf(query: string): Promise<string[]> {
-    const {data} = await runQuery(model.model, query);
-    return data
-      .map(r => `${r['zero_k'] ?? 'null'}/${r['one_k'] ?? 'null'}`)
-      .sort();
-  }
-  const variants: [string, string, string][] = [
-    ['a filter on its own columns', 'own_column', ''],
-    [
-      'a filter on its own columns, reading a join below',
-      'own_column',
-      ', n is one.two.name',
-    ],
-    ['a filter which reads a join below', 'reads_two', ', n is one.two.name'],
-  ];
-  describe.each(variants)('%s', (_name, source, reads) => {
-    const query = (op: string) => `
-      run: zero_rows extend { join_one: one is ${source} ${op} on one.k = k } -> {
-        select: zero_k is k, one_k is one.k${reads}
-      }`;
-    test('right', async () => {
-      expect(await rowsOf(query('right'))).toEqual(['3/3', 'null/2']);
-    });
-    test.when(testDatabase.dialect.supportsFullJoin)('full', async () => {
-      expect(await rowsOf(query('full'))).toEqual(['1/null', '3/3', 'null/2']);
-    });
-  });
+  const run = (query: string) => runQuery(model.model, query);
 
-  test('an aggregate over the right joined source', async () => {
-    await expect(`
-      run: zero_rows extend { join_one: one is own_column right on one.k = k } -> {
-        aggregate: one_count is one.count(), two_count is one.two.count()
-      }`).toMatchResult(model, {one_count: 2, two_count: 2});
-  });
-
-  test('a filter which reads a join_many is an error', async () => {
+  test.each(['right', 'full'])('a filtered source joined %s', async op => {
     await expect(
-      runQuery(
-        model.model,
-        `run: zero_many extend { join_one: m is reads_many right on m.k = k } -> {
-          select: k, m_k is m.k
-        }`
-      )
-    ).rejects.toThrow(/cannot apply its filter/);
+      run(`run: zero extend { join_one: one is filtered ${op} on one.k = k } -> {
+        select: k, one_k is one.k
+      }`)
+    ).rejects.toThrow(`'one' has a where:, so it cannot be joined ${op}`);
+  });
+
+  test('a right join below a filtered source', async () => {
+    await expect(
+      run(`run: zero extend { join_one: one is right_below on one.k = k } -> {
+        select: k, n is one.two.name
+      }`)
+    ).rejects.toThrow(
+      "'two' cannot be joined right below a joined source with a where:"
+    );
+  });
+
+  test('a right join of a source without a where: is not an error', async () => {
+    const {data} = await run(`
+      run: zero extend { join_one: one is one_rows right on one.k = k } -> {
+        select: one_k is one.k
+      }`);
+    expect(data.map(r => Number(r['one_k'])).sort()).toEqual([1, 2]);
   });
 });
