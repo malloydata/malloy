@@ -946,6 +946,72 @@ describe('query tz', () => {
     }
   );
 
+  describe("a source's timezone, in a query with extend:", () => {
+    const tm = wrapTestModel(
+      testDatabase,
+      `source: utc_midnight is db.sql(${selectMidnight})
+      source: mex is utc_midnight extend {
+        timezone: '${zone}'
+        view: by_hour is {
+          extend: { dimension: ts_hour is hour(utc_midnight_ts) }
+          group_by: ts_hour
+        }
+      }
+      source: la is mex extend { timezone: 'America/Los_Angeles' }`
+    );
+
+    test('is overridden by the timezone of the query', async () => {
+      await expect(
+        "run: mex -> by_hour + { timezone: 'America/Los_Angeles' }"
+      ).toEqualResult(tm, [{ts_hour: 16}]);
+    });
+
+    test('is the default for a join in the extend:', async () => {
+      await expect(
+        `run: mex -> {
+          extend: {
+            join_one: other is utc_midnight on hour(other.utc_midnight_ts) = 18
+          }
+          group_by: other_hour is hour(other.utc_midnight_ts)
+        }`
+      ).toEqualResult(tm, [{other_hour: 18}]);
+    });
+
+    test('is the default for a later stage', async () => {
+      await expect(
+        `run: mex -> { group_by: utc_midnight_ts } -> {
+          extend: { dimension: ts_hour is hour(utc_midnight_ts) }
+          group_by: ts_hour
+        }`
+      ).toEqualResult(tm, [{ts_hour: 18}]);
+    });
+
+    test('is the one of the source which runs the view', async () => {
+      await expect('run: mex -> by_hour').toEqualResult(tm, [{ts_hour: 18}]);
+      await expect('run: la -> by_hour').toEqualResult(tm, [{ts_hour: 16}]);
+      await expect('run: mex -> by_hour').toEqualResult(tm, [{ts_hour: 18}]);
+    });
+
+    test.when(testDatabase.dialect.supportsNesting)(
+      'is the default for a nest without its own',
+      async () => {
+        await expect(
+          `run: mex -> {
+            extend: { dimension: ts_hour is hour(utc_midnight_ts) }
+            group_by: ts_hour
+            nest: mex_nest is { group_by: ts_hour }
+            nest: la_nest is {
+              timezone: 'America/Los_Angeles'
+              group_by: ts_hour
+            }
+          }`
+        ).toEqualResult(tm, [
+          {ts_hour: 18, mex_nest: [{ts_hour: 18}], la_nest: [{ts_hour: 16}]},
+        ]);
+      }
+    );
+  });
+
   test('truncate day', async () => {
     // At midnight in london it the 19th in Mexico, so that truncates to
     // midnight on the 19th
