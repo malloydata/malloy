@@ -119,7 +119,6 @@ export class DatabricksDialect extends Dialect {
     arrays: false,
   };
   readsNestedData = false;
-  supportsComplexFilteredSources = false;
   supportsArraysInData = false;
   compoundObjectInSchema = false;
   booleanType: BooleanTypeSupport = 'supported';
@@ -405,13 +404,6 @@ export class DatabricksDialect extends Dialect {
   ): string {
     const namedStruct = this.buildNamedStructExpression(fieldList);
     return `SELECT COLLECT_LIST(${namedStruct}) FROM ${lastStageName}\n`;
-  }
-
-  sqlSelectAliasAsStruct(alias: string, fieldList: DialectFieldList) {
-    const fields = fieldList
-      .map(f => `${alias}.${this.sqlQuoteIdentifier(f.rawName)}`)
-      .join(', ');
-    return `STRUCT(${fields})`;
   }
 
   sqlCreateTableAsSelect(tableName: string, sql: string): string {

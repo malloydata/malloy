@@ -200,17 +200,14 @@ describe('a join reading beneath itself, beside an unnested array', () => {
         -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`
     );
   });
-  it.when(testDatabase.dialect.supportsComplexFilteredSources)(
-    'a filtered source reading its own join, and an array',
-    async () => {
-      await sameAs(
-        `run: base extend { join_one: t is filtered on t.id = arr.each }
+  it('a filtered source reading its own join, and an array', async () => {
+    await sameAs(
+      `run: base extend { join_one: t is filtered on t.id = arr.each }
           -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`,
-        `run: base extend { join_one: t is filtered_flat on t.id = arr.each }
+      `run: base extend { join_one: t is filtered_flat on t.id = arr.each }
           -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`
-      );
-    }
-  );
+    );
+  });
   it('a right join reading its own record, beside a computed array', async () => {
     await sameAs(
       `run: rows3 extend {

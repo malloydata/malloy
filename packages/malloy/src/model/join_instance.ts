@@ -51,14 +51,14 @@ export class JoinInstance {
     }
   }
 
-  // A filtered join whose own joins go inside its subquery, so that the
-  // subquery has to project them back out for anything outside to name them.
-  isSubquery(): boolean {
+  // A filtered join with joins of its own, which are written inside
+  // parentheses with it, ahead of the ON which applies its filter.
+  isParenthesized(): boolean {
     return (
       this.children.length > 0 &&
       this.joinFilterConditions !== undefined &&
-      isJoinedSource(this.queryStruct.structDef) &&
-      this.queryStruct.dialect.supportsComplexFilteredSources
+      this.joinFilterConditions.length > 0 &&
+      isJoinedSource(this.queryStruct.structDef)
     );
   }
 
