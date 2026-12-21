@@ -1377,6 +1377,9 @@ export class QueryQuery extends QueryField {
         // parentheses, ahead of the ON which can read them. The filter then
         // decides only whether this join matched, and the aliases inside are
         // read from outside like any other.
+        const treeFilters = (conditions ?? [])
+          .map(c => ` AND ${qs.dialect.sqlJoinTreeFilter(c)}`)
+          .join('');
         let tree = `${structSQL} AS ${ji.alias}\n`;
         const after = unnestAfter ?? [];
         for (const childJoin of ji.children) {
@@ -1395,7 +1398,7 @@ export class QueryQuery extends QueryField {
         s +=
           tree === `${structSQL} AS ${ji.alias}\n`
             ? ` ${matrixOperation} JOIN ${structSQL} AS ${ji.alias}\n  ON ${onCondition}${filters}\n`
-            : ` ${matrixOperation} JOIN (\n${indent(tree)})\n  ON ${onCondition}${filters}\n`;
+            : ` ${matrixOperation} JOIN (\n${indent(tree)})\n  ON ${onCondition}${treeFilters}\n`;
         // The outermost tree writes the arrays placed outside it.
         if (unnestAfter === undefined) {
           for (const arrayJoin of after) {
