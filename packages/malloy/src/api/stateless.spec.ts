@@ -853,6 +853,7 @@ LIMIT 101
                 contents: `
                   source: users is connection.table('orders') extend {
                     dimension: signup_year is created_at.year
+                    dimension: \`signup month\` is created_at.month
                   }
                   source: orders is connection.table('orders') extend {
                     join_one: users is users on created_at = users.created_at
@@ -872,6 +873,15 @@ LIMIT 101
         const staged = drillQuery('staged');
         expect(staged).toBeDefined();
         expect(tagFor(staged).has('drillable')).toBe(false);
+      });
+
+      test('a joined wildcard quotes each part of the drill path', () => {
+        const field = drillQuery('{ select: `date`.* }')?.schema.fields.find(
+          f => f.name === 'signup month'
+        );
+        expect(tagFor(field).text('drill_expression', 'code')).toBe(
+          '`date`.`signup month`'
+        );
       });
 
       test.each([

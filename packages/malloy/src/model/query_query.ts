@@ -107,6 +107,12 @@ function pathToCol(path: string[]): string {
   return path.map(el => encodeURIComponent(el)).join('/');
 }
 
+function quoteMalloyIdentifier(name: string): string {
+  // Malloy identifiers use JSON escapes with a backtick delimiter.
+  const escaped = JSON.stringify(name).slice(1, -1).replace(/`/g, '\\`');
+  return `\`${escaped}\``;
+}
+
 /**
  * Is this result's row limit applied by the ROW_NUMBER "shave" in
  * generateSQLHavingLimit? A nested projection's is not: its limit slices its
@@ -856,7 +862,8 @@ export class QueryQuery extends QueryField {
           ];
           // A joined dimension's declaration is relative to the joined source.
           if (ref?.type === 'fieldref' && ref.path.length > 1) {
-            base.sourceExpression = ref.code;
+            base.sourceExpression =
+              ref.code ?? ref.path.map(quoteMalloyIdentifier).join('.');
           }
           return {
             ...base,
