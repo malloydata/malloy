@@ -370,17 +370,20 @@ function parenthesizes(ji: JoinInstance): boolean {
 }
 
 /**
- * Whether a join can match only where the join above it matched: a left
- * join whose `on` equates a stored column of the join above to something,
- * which is NULL where that join didn't match, or an array unnested from such
- * a column. Anything else, an `on true`, a declared inner join, could match
- * a row of its own beside an unmatched join above.
+ * Whether a join below a filtered join can be written after it, its filter
+ * inline: a left join whose `on` equates a stored column of the join above to
+ * something, which is NULL where that join didn't match, or an array, which is
+ * unnested after the filtered join in either form. Anything else, an `on
+ * true`, a declared inner join, could match a row of its own beside an
+ * unmatched join above.
  */
 function unmatchedWithParent(child: JoinInstance): boolean {
   const qs = child.queryStruct;
   const sd = qs.structDef;
+  // An array is unnested after the filtered join, outside any tree, unless
+  // the filter reads it, so it never needs one.
   if (sd.type === 'array') {
-    return !hasExpression(sd);
+    return true;
   }
   if (
     !isJoinedSource(sd) ||
@@ -1384,7 +1387,11 @@ export class QueryQuery extends QueryField {
             after
           );
         }
-        s += ` ${matrixOperation} JOIN (\n${indent(tree)})\n  ON ${onCondition}${filters}\n`;
+        // Every join below was placed after the tree: nothing to enclose.
+        s +=
+          tree === `${structSQL} AS ${ji.alias}\n`
+            ? ` ${matrixOperation} JOIN ${structSQL} AS ${ji.alias}\n  ON ${onCondition}${filters}\n`
+            : ` ${matrixOperation} JOIN (\n${indent(tree)})\n  ON ${onCondition}${filters}\n`;
         // The outermost tree writes the arrays placed outside it.
         if (unnestAfter === undefined) {
           for (const arrayJoin of after) {

@@ -176,6 +176,22 @@ describe('joins below a filtered join', () => {
         `).toMatchResult(testModel, {k: 1, v: null});
   });
 
+  // An array below a filtered join, which its filter doesn't read, is
+  // unnested after the filtered join; nothing else forces a join tree.
+  test('a computed array below a filtered join', async () => {
+    const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+    await expect(`
+          source: one is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            where: k > 0
+            dimension: arr is [k, k + 1]
+          }
+          source: zero is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: one on one.k = k
+          }
+          run: zero -> { group_by: e is one.arr.each; order_by: e }
+        `).toEqualResult(testModel, [{e: 1}, {e: 2}]);
+  });
+
   // A filter can read a join below through a computed record.
   test('a filter reading a join below through a computed record', async () => {
     const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
