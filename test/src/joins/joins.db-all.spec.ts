@@ -251,21 +251,17 @@ describe('joins below a filtered join', () => {
           }
         `).toEqualResult(testModel, matched);
     };
-    (supported ? test : test.skip).each([
-      ['filtered', 'where: amt > 0', 'a.c.k'],
-      ['unfiltered', '', 'a.c.k'],
-    ])('%s', joinsOn);
+    test.when(supported)('filtered', () =>
+      joinsOn('filtered', 'where: amt > 0', 'a.c.k')
+    );
+    test.when(supported)('unfiltered', () =>
+      joinsOn('unfiltered', '', 'a.c.k')
+    );
     // The array is unnested inside the tree, which Databricks can't write
-    (supported && testDatabase.dialect.supportsUnnestInJoinTree
-      ? test
-      : test.skip
-    ).each([
-      [
-        'filtered, an array under a join below',
-        'where: amt > 0',
-        'a.c.arr.each',
-      ],
-    ])('%s', joinsOn);
+    test.when(supported && testDatabase.dialect.supportsUnnestInJoinTree)(
+      'filtered, an array under a join below',
+      () => joinsOn('array', 'where: amt > 0', 'a.c.arr.each')
+    );
     test.when(!supported)('is an error where the dialect cannot', async () => {
       await expect(
         runQuery(
@@ -1565,9 +1561,9 @@ it('turtle references joined element', async () => {
 });
 
 // A right or full join keeps the joined source's rows which match nothing,
-// so a filter in its ON would keep the rows it rejects; and inside a filtered
-// join's tree, a right or full join's own rows are lost. Malloy writes
-// neither: both are errors.
+// so a filter in its ON would keep the rows it rejects; and inside a join
+// tree, a right or full join's own rows are lost. Malloy writes neither: both
+// are errors.
 describe('right and full joins with a filtered source', () => {
   const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
   const model = wrapTestModel(
@@ -1607,7 +1603,7 @@ describe('right and full joins with a filtered source', () => {
         select: k, n is one.two.name
       }`)
     ).rejects.toThrow(
-      "'two' cannot be joined right below a joined source with a where:"
+      "'two' cannot be joined right inside a join tree, where its own rows would be lost"
     );
   });
 

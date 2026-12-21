@@ -250,19 +250,18 @@ function isArrayJoin(ji: JoinInstance): boolean {
 }
 
 /**
- * Where an array beneath a filtered join's parenthesized tree is unnested:
- * after the tree, or inside it, when the tree's filters read the array. See
- * `placeArraysBeneathTrees`.
+ * Where an array beneath a parenthesized join tree is unnested: after the
+ * tree, or inside it, when the tree's own `on` or filter, or one inside it,
+ * reads the array. See `placeArraysBeneathTrees`.
  */
 type ArrayPlacement = 'inside' | 'outside';
 
 /**
- * The placement of every array beneath a filtered join's parenthesized tree.
- * An array which the tree reads in its own `where:`, or in the `on` or
- * `where:` of a join inside it, is unnested inside, since the filter applies
- * there; any other is unnested after the tree, so that unnesting it cannot
- * decide whether the filtered join matched. An array inside an array is
- * unnested with it.
+ * The placement of every array beneath a parenthesized join tree. An array
+ * which the tree reads in its own `on` or `where:`, or in the `on` or `where:`
+ * of a join inside it, is unnested inside, ahead of the ON which reads it; any
+ * other is unnested after the tree, so that unnesting it cannot decide
+ * whether the tree matched. An array inside an array is unnested with it.
  */
 function placeArraysBeneathTrees(
   root: JoinInstance
@@ -288,7 +287,7 @@ function placeArraysBeneathTrees(
 }
 
 /**
- * The aliases of the arrays a filtered join's tree reads itself: in its own
+ * The aliases of the arrays a join tree reads itself: in its own `on` and
  * `where:`, and in the `on` or `where:` of a join inside it, directly or
  * through a computed field.
  */
@@ -321,13 +320,21 @@ function aliasesReadBy(e: Expr, from: QueryStruct, found: Set<string>) {
   for (const node of exprWalk(e)) {
     if (node.node !== 'field') continue;
     let struct = from;
-    for (const name of node.path) {
+    for (const [i, name] of node.path.entries()) {
       const child = struct.getChildByName(name);
       if (child instanceof QueryFieldStruct) {
         // A computed record's fields are its expression's, which reads in
         // the namespace the record is in.
         if (hasExpression(child.fieldDef)) {
           aliasesReadBy(child.fieldDef.e, struct, found);
+        }
+        // An array named whole is a column of the struct above it, read in
+        // place; only a read of its elements needs it unnested.
+        if (
+          child.queryStruct.structDef.type === 'array' &&
+          i === node.path.length - 1
+        ) {
+          break;
         }
         struct = child.queryStruct;
         found.add(struct.getIdentifier());
@@ -1320,8 +1327,8 @@ export class QueryQuery extends QueryField {
   }
 
   /**
-   * `unnestAfter` is set while writing the joins inside a filtered join's
-   * parenthesized tree: the arrays placed outside it (`arrayPlacement`) are
+   * `unnestAfter` is set while writing the joins inside a parenthesized join
+   * tree: the arrays placed outside it (`arrayPlacement`) are
    * collected there instead of being written, and the outermost tree writes
    * them after itself.
    */
@@ -1343,9 +1350,9 @@ export class QueryQuery extends QueryField {
         : (qsDef.matrixOperation || 'left').toUpperCase();
       // A right or full join keeps the joined source's rows which match
       // nothing, so a filter in its ON, where failing means only "no match",
-      // would keep the rows it rejects. And inside a filtered join's tree
-      // (`unnestAfter`), a right or full join's own rows are lost when the
-      // filtered join doesn't match. Malloy writes neither.
+      // would keep the rows it rejects. And inside a join tree
+      // (`unnestAfter`), a right or full join's own rows are lost where the
+      // tree as a whole doesn't match. Malloy writes neither.
       const declared = qsDef.matrixOperation;
       if (declared === 'right' || declared === 'full') {
         if (ji.joinFilterConditions?.length) {
@@ -1357,7 +1364,7 @@ export class QueryQuery extends QueryField {
         }
         if (unnestAfter !== undefined) {
           throw new MalloyCompileError(
-            `'${activeName(qsDef)}' cannot be joined ${declared} below a joined source with a where:`,
+            `'${activeName(qsDef)}' cannot be joined ${declared} inside a join tree, where its own rows would be lost`,
             'compiler-right-join-in-tree',
             this.fieldDef.location
           );
@@ -1530,8 +1537,8 @@ export class QueryQuery extends QueryField {
   }
 
   /**
-   * Where an array beneath a filtered join's tree is unnested; undefined for
-   * any other join. Decided once for the query's join tree.
+   * Where an array beneath a join tree is unnested; undefined for any other
+   * join. Decided once for the query's joins.
    */
   private arrayPlacement(ji: JoinInstance): ArrayPlacement | undefined {
     if (this.arrayPlacements === undefined) {
