@@ -334,10 +334,13 @@ LEFT JOIN (
 The filter decides only whether the filtered join matched, so the rows of
 the sources above are kept. The parentheses have no alias, so every alias
 inside stays visible, and the rest of the query reads `ip_0` and `s_0` as it
-would any join. The tree is kept to the joins that need it, because a
-database can plan one badly: MySQL joins the tables inside the parentheses
-with no condition, a cross join, so a query with a tree can take minutes there
-where the same query written inline takes milliseconds.
+would any join. The tree is kept to the joins that need it, since a
+database can plan one badly. MySQL, given a filter which rejects NULLs from a
+join inside the tree, turns that join inner and carries its equalities out to
+the outer join, which leaves the tables inside the parentheses joined with no
+condition: a cross join, minutes for what takes milliseconds. Its
+`sqlJoinTreeFilter` writes the filter as `COALESCE(filter, FALSE)`, which
+means the same in an `ON` and hides the NULL rejection.
 
 ### Arrays beneath a filtered join
 

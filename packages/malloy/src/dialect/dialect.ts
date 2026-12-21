@@ -807,6 +807,15 @@ export abstract class Dialect {
       `Internal Error: the ${this.name} dialect has supportsPipelinesInViews but does not implement sqlCreateFunctionCombineLastStageRecord`
     );
   }
+  /**
+   * A filtered join's condition, as written in the ON of its parenthesized
+   * join tree (`generateSQLJoinBlock`), which reads the joins inside the
+   * parentheses.
+   */
+  sqlJoinTreeFilter(condition: string): string {
+    return condition;
+  }
+
   abstract sqlCreateTableAsSelect(tableName: string, sql: string): string;
 
   sqlFinalStage(_lastStageName: string, _fields: string[]): string {

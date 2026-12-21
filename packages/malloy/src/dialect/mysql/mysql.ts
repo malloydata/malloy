@@ -454,6 +454,14 @@ export class MySQLDialect extends Dialect {
   }
 
   // TODO: Check what this is.
+  // A condition which rejects NULLs from a join inside the tree lets MySQL
+  // turn that join inner and carry its equalities out to the outer join,
+  // leaving the joins inside the parentheses with no condition: a cross
+  // join. COALESCE hides the NULL rejection; in an ON it changes nothing.
+  sqlJoinTreeFilter(condition: string): string {
+    return `COALESCE(${condition}, FALSE)`;
+  }
+
   sqlCreateTableAsSelect(_tableName: string, _sql: string): string {
     throw new Error('Not implemented Yet');
   }
