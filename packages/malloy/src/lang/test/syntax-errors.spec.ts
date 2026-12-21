@@ -465,6 +465,16 @@ describe('custom error messages', () => {
       );
     });
 
+    test.each([
+      ['a quote after a percent', "SELECT '%\"%%{'"],
+      ['an unclosed %{', 'SELECT * FROM %{ a'],
+      ['a closed %{ }', 'SELECT * FROM %{ a } WHERE x'],
+    ])('with %s', (_name, sql) => {
+      expect(`source: s is _db_.sql("""${sql}`).toLog(
+        errorMessage('Missing closing \'"""\'')
+      );
+    });
+
     test('does not print the source', () => {
       const consoleError = jest.spyOn(console, 'error').mockImplementation();
       try {
