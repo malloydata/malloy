@@ -58,6 +58,7 @@ import {
   isBaseTable,
   expressionIsAnalytic,
   isTemporalType,
+  isRecordOrRepeatedRecord,
 } from './malloy_types';
 import {
   AndChain,
@@ -511,6 +512,15 @@ export class QueryQuery extends QueryField {
     const firstStage = turtleWithFilters.pipeline[0];
     const sourceDef = parentStruct.structDef;
 
+    if (
+      isSourceDef(sourceDef) &&
+      sourceDef.queryTimezone &&
+      isQuerySegment(firstStage) &&
+      firstStage.queryTimezone === undefined
+    ) {
+      firstStage.queryTimezone = sourceDef.queryTimezone;
+    }
+
     // if we are generating code
     //  and have extended declaration, we need to make a new QueryStruct
     //  copy the definitions into a new structdef
@@ -539,15 +549,6 @@ export class QueryQuery extends QueryField {
           ...turtleWithFilters.pipeline.slice(1),
         ],
       };
-    }
-
-    if (
-      isSourceDef(sourceDef) &&
-      sourceDef.queryTimezone &&
-      isQuerySegment(firstStage) &&
-      firstStage.queryTimezone === undefined
-    ) {
-      firstStage.queryTimezone = sourceDef.queryTimezone;
     }
 
     switch (firstStage.type) {
@@ -1080,7 +1081,15 @@ export class QueryQuery extends QueryField {
             case 'sql native':
             case 'record':
             case 'array': {
-              fields.push({...fOut, ...common});
+              // The stage writes the column under its output name, so a
+              // renamed field is read by that name in the next stage.
+              const queryTimezone =
+                isRecordOrRepeatedRecord(fOut) && fOut.queryTimezone;
+              fields.push({
+                ...mkFieldDef(fOut, name),
+                ...common,
+                ...(queryTimezone && {queryTimezone}),
+              });
               break;
             }
             default:

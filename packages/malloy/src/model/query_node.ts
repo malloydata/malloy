@@ -532,9 +532,10 @@ export class QueryStruct {
       throw new Error('INTERNAL ERROR, record field alias not pre-computed');
     }
 
-    // if this is an inline object, include the parents alias.
+    // if this is an inline object, include the parents alias. Read it by
+    // its column name, which a rename leaves unchanged.
     if (this.structDef.type === 'record' && this.parent) {
-      return this.parent.sqlSimpleChildReference(activeName(this.structDef));
+      return this.parent.sqlSimpleChildReference(this.structDef.name);
     }
     // we are somewhere in the join tree.  Make sure the alias is unique.
     return this.getAliasIdentifier();

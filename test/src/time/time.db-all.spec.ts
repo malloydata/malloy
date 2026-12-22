@@ -946,6 +946,156 @@ describe('query tz', () => {
     }
   );
 
+  describe("a source's timezone, in a query with extend:", () => {
+    const tm = wrapTestModel(
+      testDatabase,
+      `source: utc_midnight is db.sql(${selectMidnight})
+      source: mex is utc_midnight extend {
+        timezone: '${zone}'
+        view: by_hour is {
+          extend: { dimension: ts_hour is hour(utc_midnight_ts) }
+          group_by: ts_hour
+        }
+      }
+      source: la is mex extend { timezone: 'America/Los_Angeles' }`
+    );
+
+    test('is overridden by the timezone of the query', async () => {
+      await expect(
+        "run: mex -> by_hour + { timezone: 'America/Los_Angeles' }"
+      ).toEqualResult(tm, [{ts_hour: 16}]);
+    });
+
+    test('is the default for a join in the extend:', async () => {
+      await expect(
+        `run: mex -> {
+          extend: {
+            join_one: other is utc_midnight on hour(other.utc_midnight_ts) = 18
+          }
+          group_by: other_hour is hour(other.utc_midnight_ts)
+        }`
+      ).toEqualResult(tm, [{other_hour: 18}]);
+    });
+
+    test('is the default for a later stage', async () => {
+      await expect(
+        `run: mex -> { group_by: utc_midnight_ts } -> {
+          extend: { dimension: ts_hour is hour(utc_midnight_ts) }
+          group_by: ts_hour
+        }`
+      ).toEqualResult(tm, [{ts_hour: 18}]);
+    });
+
+    test('is the one of the source which runs the view', async () => {
+      await expect('run: mex -> by_hour').toEqualResult(tm, [{ts_hour: 18}]);
+      await expect('run: la -> by_hour').toEqualResult(tm, [{ts_hour: 16}]);
+      await expect('run: mex -> by_hour').toEqualResult(tm, [{ts_hour: 18}]);
+    });
+
+    test.when(testDatabase.dialect.supportsNesting)(
+      'is the default for a nest without its own',
+      async () => {
+        await expect(
+          `run: mex -> {
+            extend: { dimension: ts_hour is hour(utc_midnight_ts) }
+            group_by: ts_hour
+            nest: mex_nest is { group_by: ts_hour }
+            nest: la_nest is {
+              timezone: 'America/Los_Angeles'
+              group_by: ts_hour
+            }
+          }`
+        ).toEqualResult(tm, [
+          {ts_hour: 18, mex_nest: [{ts_hour: 18}], la_nest: [{ts_hour: 16}]},
+        ]);
+      }
+    );
+  });
+
+  describe("a view's timezone, in a refinement of it", () => {
+    const tm = wrapTestModel(
+      testDatabase,
+      `source: mex is db.sql(${selectMidnight}) extend {
+        timezone: '${zone}'
+        dimension: ts_hour is hour(utc_midnight_ts)
+        measure: row_count is count()
+        view: counted is { aggregate: row_count }
+        view: utc_ext is {
+          timezone: 'UTC'
+          extend: { dimension: ext_hour is hour(utc_midnight_ts) }
+          group_by: ext_hour
+        }
+        view: la_ext is {
+          timezone: 'America/Los_Angeles'
+          extend: { dimension: ext_hour is hour(utc_midnight_ts) }
+          group_by: ext_hour
+        }
+        view: utc is { timezone: 'UTC' group_by: ts_hour }
+        view: la is { timezone: 'America/Los_Angeles' group_by: ts_hour }
+        view: la_counted is {
+          timezone: 'America/Los_Angeles'
+          aggregate: row_count
+        }
+      }`
+    );
+
+    test('is kept with extend:, when it is UTC', async () => {
+      await expect('run: mex -> utc_ext + { limit: 1 }').toEqualResult(tm, [
+        {ext_hour: 0},
+      ]);
+    });
+
+    test('is kept with extend:, when it is not UTC', async () => {
+      await expect('run: mex -> la_ext + { limit: 1 }').toEqualResult(tm, [
+        {ext_hour: 16},
+      ]);
+    });
+
+    test('is kept without extend:', async () => {
+      await expect('run: mex -> utc + { limit: 1 }').toEqualResult(tm, [
+        {ts_hour: 0},
+      ]);
+      await expect(
+        'run: mex -> la + { limit: 1 } + { aggregate: row_count }'
+      ).toEqualResult(tm, [{ts_hour: 16, row_count: 1}]);
+    });
+
+    test('is kept when the refinement is a named view', async () => {
+      await expect('run: mex -> la + counted').toEqualResult(tm, [
+        {ts_hour: 16, row_count: 1},
+      ]);
+      await expect('run: mex -> counted + la').toEqualResult(tm, [
+        {ts_hour: 16, row_count: 1},
+      ]);
+      await expect('run: mex -> utc + la_counted').toEqualResult(tm, [
+        {ts_hour: 0, row_count: 1},
+      ]);
+    });
+
+    test('is kept in a refinement without fields', async () => {
+      await expect(
+        `run: mex -> { limit: 1 } + (
+          { timezone: 'America/Los_Angeles' } + { where: true }
+        ) + { group_by: ts_hour }`
+      ).toEqualResult(tm, [{ts_hour: 16}]);
+    });
+
+    test('is kept in a later stage', async () => {
+      await expect(
+        `run: mex -> { group_by: utc_midnight_ts } -> {
+          timezone: 'America/Los_Angeles'
+          group_by: ts_hour is hour(utc_midnight_ts)
+        } + { limit: 1 }`
+      ).toEqualResult(tm, [{ts_hour: 16}]);
+    });
+
+    test('is overridden by the timezone of the refinement', async () => {
+      await expect(
+        "run: mex -> utc + { timezone: 'America/Los_Angeles' }"
+      ).toEqualResult(tm, [{ts_hour: 16}]);
+    });
+  });
+
   test('truncate day', async () => {
     // At midnight in london it the 19th in Mexico, so that truncates to
     // midnight on the 19th
@@ -1115,6 +1265,34 @@ describe('query tz', () => {
       `).toMatchResult(tzModel(), {before_end: 'in', after_end: 'out'});
     });
   });
+
+  test.when(testDatabase.dialect.supportsNesting)(
+    'a nest selected in a later stage keeps its timezone',
+    async () => {
+      const result = await runQuery(
+        testDatabase.runtime,
+        `run: db.table('malloytest.flights') extend {
+        view: arrivals is {
+          group_by: arr_time.hour
+          order_by: arr_time desc
+          limit: 1
+        }
+      } -> {
+        nest: arrive_utc is arrivals
+        nest: arrive_yekaterinburg is arrivals + { timezone: 'Asia/Yekaterinburg' }
+      } -> {
+        select:
+          arrive_utc
+          arrive_yekaterinburg
+      }`
+      );
+      const fields = result.resultExplore.structDef.fields;
+      const timezoneOf = (name: string) =>
+        fields.find(f => f.name === name)!['queryTimezone'];
+      expect(timezoneOf('arrive_utc')).toBeUndefined();
+      expect(timezoneOf('arrive_yekaterinburg')).toBe('Asia/Yekaterinburg');
+    }
+  );
 
   // Test for timezone rendering issue with nested queries
   test.when(testDatabase.dialect.supportsNesting)(

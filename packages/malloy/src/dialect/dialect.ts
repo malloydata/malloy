@@ -692,6 +692,8 @@ export abstract class Dialect {
     fieldList: DialectFieldList
   ): string;
 
+  // In the group-set fan-out's final stage, reads a value back from its group
+  // set, for a nest and for an ungrouped aggregate (all(), exclude()) alike.
   abstract sqlAnyValueLastTurtle(
     name: string,
     groupSet: number,
