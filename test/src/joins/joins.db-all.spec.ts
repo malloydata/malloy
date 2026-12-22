@@ -1548,6 +1548,77 @@ it('turtle references joined element', async () => {
     `).toMatchResult(orderByModel, {});
 });
 
+// A join with joins of its own is one unit: where it doesn't match, its own
+// joins are unmatched too, whatever their `on`, and an inner join inside it
+// narrows it, never the rows of the source it is joined to.
+describe('a join with joins of its own is one unit', () => {
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    ##! experimental.join_types
+    source: c is db.sql("""SELECT 9 AS ${q('v')} """)
+    source: c2 is db.sql("""SELECT 9 AS ${q('v')} UNION ALL SELECT 10 """)
+    source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """)
+    source: one_rows is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')} """)
+    `
+  );
+  // `one` matches zero's k = 1 and not k = 2
+  const query = (join: string) => `
+    source: one is one_rows extend { ${join} }
+    run: zero extend { join_one: one on one.k = k } -> {
+      select: k, one_k is one.k, v is one.c.v
+      order_by: k, v
+    }`;
+  const unmatchedC = [
+    {k: 1, one_k: 1, v: 9},
+    {k: 2, one_k: null, v: null},
+  ];
+
+  test.each([
+    ['an on which reads nothing of the join above', 'join_one: c on true'],
+    ['a join_cross', 'join_cross: c'],
+    ['an on which matches a NULL', 'join_one: c on c.v = 9 or ck = null'],
+  ])('%s', async (_name, join) => {
+    await expect(query(join)).toEqualResult(model, unmatchedC);
+  });
+
+  // Malloy's != matches a NULL, so without the unit the unmatched row would
+  // be repeated once per row of c2
+  test('a join_many whose on matches a NULL', async () => {
+    await expect(query('join_many: c is c2 on c.v != ck')).toEqualResult(
+      model,
+      [
+        {k: 1, one_k: 1, v: 9},
+        {k: 1, one_k: 1, v: 10},
+        {k: 2, one_k: null, v: null},
+      ]
+    );
+  });
+
+  test('an inner join inside keeps the rows of the source above', async () => {
+    await expect(query('join_one: c inner on c.v = ck + 8')).toEqualResult(
+      model,
+      unmatchedC
+    );
+    // where c doesn't match, one doesn't either
+    await expect(query('join_one: c inner on c.v = ck + 100')).toEqualResult(
+      model,
+      [
+        {k: 1, one_k: null, v: null},
+        {k: 2, one_k: null, v: null},
+      ]
+    );
+  });
+
+  test('a right join inside is an error', async () => {
+    await expect(
+      runQuery(model.model, query('join_one: c is c2 right on c.v = ck + 8'))
+    ).rejects.toThrow(
+      "'c' cannot be joined right inside 'one'; remove the right"
+    );
+  });
+});
+
 // Why these are errors is at the check, in generateSQLJoinBlock.
 describe('right and full joins with a filtered source', () => {
   const model = wrapTestModel(
@@ -1593,12 +1664,12 @@ describe('right and full joins with a filtered source', () => {
     });
   });
 
-  test('a right join inside a filtered source', async () => {
+  test('a right join inside a joined source', async () => {
     const query = `run: zero extend { join_one: one is right_below on one.k = k } -> {
         select: k, n is one.two.name
       }`;
     await expect(run(query)).rejects.toThrow(
-      "'two' cannot be joined right inside 'one' because 'one' has a where:; remove the right"
+      "'two' cannot be joined right inside 'one'; remove the right"
     );
     // `join_one: two right`, line 14 of the model
     expect(await problemAt(query)).toEqual({

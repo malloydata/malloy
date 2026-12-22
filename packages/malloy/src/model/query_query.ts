@@ -347,33 +347,32 @@ function aliasesReadBy(e: Expr, from: QueryStruct, found: Set<string>) {
 }
 
 /**
- * Why a join is written as a parenthesized join, or undefined if it isn't.
- * A parenthesized join is written with its own joins inside parentheses,
- * `LEFT JOIN (x AS x_0 LEFT JOIN y AS y_0 ON ...) ON ...`, so that its `on`
- * and `where:` decide whether the whole group matched, and can read the
- * joins inside. It is needed when the join's `on` reads one of its own joins
- * or arrays, or when the join has a `where:` and a join of its own, or an
- * array which the `where:` reads.
+ * Whether a join is written as a parenthesized join: with its own joins
+ * inside parentheses, `LEFT JOIN (x AS x_0 LEFT JOIN y AS y_0 ON ...) ON ...`,
+ * as one unit, which matches or doesn't as a whole. Where it doesn't, its
+ * own joins are unmatched too, whatever their `on`, and its `on` and `where:`
+ * can read the joins inside. Every join with a join of its own is written
+ * this way. An array of its own goes inside only when the join's `on` or
+ * `where:` reads it; another is unnested after it, so a join with only such
+ * arrays is written inline.
  */
-function parenthesizes(ji: JoinInstance): 'on' | 'where' | undefined {
+function parenthesizes(ji: JoinInstance): boolean {
   const qs = ji.queryStruct;
-  if (ji.children.length === 0 || !isJoinedSource(qs.structDef)) {
-    return undefined;
-  }
-  if (onReadsItsJoins(ji)) {
-    return 'on';
-  }
-  if (!ji.joinFilterConditions?.length) {
-    return undefined;
+  const sd = qs.structDef;
+  if (ji.children.length === 0 || !isJoinedSource(sd)) {
+    return false;
   }
   if (ji.children.some(c => !isArrayJoin(c))) {
-    return 'where';
+    return true;
   }
   const read = new Set<string>();
-  for (const f of ji.joinFilterConditions) {
+  for (const f of ji.joinFilterConditions ?? []) {
     if (f.fieldDef.e) aliasesReadBy(f.fieldDef.e, qs, read);
   }
-  return readsAJoinOf(ji, read) ? 'where' : undefined;
+  if (sd.onExpression && qs.parent) {
+    aliasesReadBy(sd.onExpression, qs.parent, read);
+  }
+  return readsAJoinOf(ji, read);
 }
 
 /** Whether `read` holds a join or array of `ji`, at any depth. */
@@ -399,7 +398,6 @@ function onReadsItsJoins(ji: JoinInstance): boolean {
 /** The parenthesized join whose inside is being written. */
 interface ParenthesizedJoin {
   name: string;
-  reason: 'on' | 'where';
   location: DocumentLocation | undefined;
   /**
    * The arrays placed after it (`ArrayPlacement`), collected while its
@@ -1314,12 +1312,8 @@ export class QueryQuery extends QueryField {
           );
         }
         if (inside !== undefined) {
-          const because =
-            inside.reason === 'where'
-              ? `'${inside.name}' has a where:`
-              : `'${inside.name}' is joined on a field of its own joins`;
           throw new MalloyCompileError(
-            `'${name}' cannot be joined ${declared} inside '${inside.name}' because ${because}; remove the ${declared}`,
+            `'${name}' cannot be joined ${declared} inside '${inside.name}'; remove the ${declared}`,
             'compiler-right-join-in-parenthesized-join',
             qsDef.location
           );
@@ -1388,7 +1382,6 @@ export class QueryQuery extends QueryField {
       } else {
         const here: ParenthesizedJoin = {
           name: activeName(qsDef),
-          reason: parenthesized,
           location: qsDef.location,
           unnestAfter: inside?.unnestAfter ?? [],
         };

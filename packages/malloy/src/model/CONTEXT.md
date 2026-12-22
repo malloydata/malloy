@@ -314,9 +314,8 @@ cross between the two. `addDependantPath` crosses with
 
 ### Parenthesized joins
 
-A join is written with its own joins inside parentheses when its `on` reads
-one of them, or when it has a `where:` and a join of its own, or an array the
-`where:` reads (`parenthesizes` in `query_query.ts`):
+A join with joins of its own is written as one unit, its joins inside
+parentheses with it (`parenthesizes` in `query_query.ts`):
 
 ```sql
 LEFT JOIN (
@@ -325,11 +324,13 @@ LEFT JOIN (
 ) ON (ip_0.id = base.product_id) AND (s_0.product_id IS NOT NULL)
 ```
 
-The `on` and `where:` then decide whether the whole group matched, so a
-`where:` can read the joins inside without dropping rows of the sources above.
-The parentheses have no alias, so the rest of the query reads `ip_0` and
-`s_0` as it would any join. Any other join is written inline, its `where:` in
-its `ON`.
+The unit matches or doesn't as a whole. Where it doesn't, its own joins are
+unmatched too, whatever their `on`; an `inner` join inside narrows the unit,
+never the rows of the sources above; and its `on` and `where:` can read the
+joins inside. The parentheses have no alias, so the rest of the query reads
+`ip_0` and `s_0` as it would any join. An array of the join goes inside only
+when the join's `on` or `where:` reads it (below), so a join with no joins of
+its own, or only such arrays, is written inline, its `where:` in its `ON`.
 
 A `right` or `full` join can't keep a `where:` in its `ON`, and inside a
 parenthesized join it would lose its own rows; both are compile errors
