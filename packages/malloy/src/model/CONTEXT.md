@@ -233,7 +233,7 @@ read by the compiler:
 | Field | What it holds |
 |---|---|
 | `expandedFieldUsage` | every field the segment reaches, transitively, source-rooted |
-| `activeJoins` | the joins needed, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked `inner` when the segment's filters require a match |
+| `activeJoins` | the joins needed, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked `inner` when the segment's filters require a match, and `unmatchedWithParent` when it can't match where the join above it doesn't |
 | `expandedGivenUsage` | every `GivenID` reachable from the segment |
 | `expandedUngroupings` | `all:`/`exclude:` ungroupings, path-adjusted through nests |
 
@@ -314,8 +314,12 @@ cross between the two. `addDependantPath` crosses with
 
 ### Parenthesized joins
 
-A join with joins of its own is written as one unit, its joins inside
-parentheses with it (`parenthesizes` in `query_query.ts`):
+A join with joins of its own matches or doesn't as one unit: where it doesn't,
+its own joins are unmatched too. When each of them is proved to be
+(`ActiveJoin.unmatchedWithParent`), and the join's `on` and `where:` read none
+of them, they are written after it, which gives the same rows. Otherwise they
+go inside parentheses with it (`parenthesizes` in `query_query.ts`). Each
+level is decided on its own.
 
 ```sql
 LEFT JOIN (

@@ -1422,6 +1422,13 @@ export interface ActiveJoin {
    * is one where it is unmatched.
    */
   inner?: true;
+  /**
+   * Wherever the join above this one is unmatched, this one is proved to be
+   * unmatched too, so the two can be written one after the other. Absent when
+   * unproved: the join may match on its own, and has to be written in
+   * parentheses with the join above it.
+   */
+  unmatchedWithParent?: true;
 }
 
 export interface SegmentUsageSummary {

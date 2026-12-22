@@ -217,6 +217,8 @@ references. The translator builds it in three steps:
    source's `where:` keep no row in which it is unmatched (`inner-joins.ts`). That is proved only from
    operations which pass a NULL through; anything else proves nothing, and
    the join stays a left join.
+   The same proof, applied to a join's own `on`, marks it
+   `unmatchedWithParent`; unproved, it is written in parentheses.
 
 **Join order.** The SQL writes the joins in exactly `activeJoins` order; the
 compiler never reorders them, so the order is decided here

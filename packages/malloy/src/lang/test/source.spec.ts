@@ -1048,8 +1048,14 @@ describe('source:', () => {
       if (query.type === 'project') {
         expect(query.activeJoins).toEqual([
           {path: ['carrier_flights']},
-          {path: ['carrier_flights', 'origin_airport']},
-          {path: ['carrier_flights', 'dest_airport']},
+          {
+            path: ['carrier_flights', 'origin_airport'],
+            unmatchedWithParent: true,
+          },
+          {
+            path: ['carrier_flights', 'dest_airport'],
+            unmatchedWithParent: true,
+          },
         ]);
       }
     }

@@ -18,6 +18,8 @@ export class JoinInstance {
   // The segment's filters keep no row in which this join is unmatched
   // (`ActiveJoin.inner`), so it is written INNER.
   inner = false;
+  // `ActiveJoin.unmatchedWithParent`
+  unmatchedWithParent = false;
   // The joined result can have rows with no row from this source, as an
   // outer join writes where nothing matched. A join declared inner is not
   // told apart, which costs it a key test that is always true.

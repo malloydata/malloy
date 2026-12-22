@@ -352,10 +352,15 @@ function aliasesReadBy(e: Expr, from: QueryStruct, found: Set<string>) {
  * inside parentheses, `LEFT JOIN (x AS x_0 LEFT JOIN y AS y_0 ON ...) ON ...`,
  * as one unit, which matches or doesn't as a whole. Where it doesn't, its
  * own joins are unmatched too, whatever their `on`, and its `on` and `where:`
- * can read the joins inside. Every join with a join of its own is written
- * this way. An array of its own goes inside only when the join's `on` or
- * `where:` reads it; another is unnested after it, so a join with only such
- * arrays is written inline.
+ * can read the joins inside.
+ *
+ * Written inline, its own joins after it, a join gives the same rows as the
+ * unit only when each of its own joins is unmatched wherever it is
+ * (`ActiveJoin.unmatchedWithParent`), its `on` and `where:` read none of its
+ * joins or arrays, and none of its joins reads one of its arrays: a computed
+ * array has elements even where the join is unmatched, unless it is unnested
+ * inside. Each level is decided on its own, since a join below either is a
+ * unit or meets the same test.
  */
 function parenthesizes(ji: JoinInstance): boolean {
   const qs = ji.queryStruct;
@@ -363,7 +368,7 @@ function parenthesizes(ji: JoinInstance): boolean {
   if (ji.children.length === 0 || !isJoinedSource(sd)) {
     return false;
   }
-  if (ji.children.some(c => !isArrayJoin(c))) {
+  if (ji.children.some(c => !isArrayJoin(c) && !c.unmatchedWithParent)) {
     return true;
   }
   const read = new Set<string>();
@@ -373,7 +378,11 @@ function parenthesizes(ji: JoinInstance): boolean {
   if (sd.onExpression && qs.parent) {
     aliasesReadBy(sd.onExpression, qs.parent, read);
   }
-  return readsAJoinOf(ji, read);
+  if (readsAJoinOf(ji, read)) {
+    return true;
+  }
+  const readInside = aliasesReadInside(ji);
+  return ji.children.some(c => isArrayJoin(c) && readInside.has(c.alias));
 }
 
 /** Whether `read` holds a join or array of `ji`, at any depth. */
@@ -632,6 +641,9 @@ export class QueryQuery extends QueryField {
       const join = this.addDependantPath(joinUsage.path, false);
       if (joinUsage.inner) {
         join.inner = true;
+      }
+      if (joinUsage.unmatchedWithParent) {
+        join.unmatchedWithParent = true;
       }
     }
     for (const usage of this.firstSegment.expandedFieldUsage || []) {

@@ -1619,6 +1619,125 @@ describe('a join with joins of its own is one unit', () => {
   });
 });
 
+// `one` has a row for zero's k = 1 and none for k = 2. Its own join is written
+// after it when that gives the same rows, and otherwise in one unit with it.
+describe('a join of a join is written in a unit only when it has to be', () => {
+  const rows = (cols: string[], ...values: number[][]) =>
+    values
+      .map(r => `SELECT ${r.map((v, i) => `${v} AS ${q(cols[i])}`).join(', ')}`)
+      .join(' UNION ALL ');
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    ##! experimental.join_types
+    source: zero is db.sql("""${rows(['k'], [1], [2])} """)
+    source: one_rows is db.sql("""${rows(['k', 'ck'], [1, 1])} """)
+    source: c is db.sql("""${rows(['k', 'v'], [1, 9], [0, 8])} """)
+    `
+  );
+  const query = (inOne: string, v = 'c.v') => `
+    source: one is one_rows extend { ${inOne} }
+    run: zero extend { join_one: one on one.k = k } -> {
+      select: k, one_k is one.k, v is one.${v}
+      order_by: k, v
+    }`;
+  const units = async (malloy: string) => {
+    const sql = await model.model.loadQuery(malloy).getSQL();
+    return (sql.match(/JOIN \(\n/g) ?? []).length;
+  };
+  const matched = [
+    {k: 1, one_k: 1, v: 9},
+    {k: 2, one_k: null, v: null},
+  ];
+  const unmatched = [
+    {k: 1, one_k: null, v: null},
+    {k: 2, one_k: null, v: null},
+  ];
+
+  test.each([
+    ['a key', 'join_one: c on c.k = ck', matched],
+    [
+      'a dimension over a key',
+      'dimension: d is ck + 0 join_one: c on c.k = d',
+      matched,
+    ],
+    [
+      "the join's where: accepts",
+      'where: ck = 1 join_one: c on c.k = ck',
+      matched,
+    ],
+    [
+      "the join's where: rejects",
+      'where: ck = 2 join_one: c on c.k = ck',
+      unmatched,
+    ],
+    [
+      'a sibling',
+      'join_one: s is c on s.k = ck join_one: c on c.k = s.k',
+      matched,
+    ],
+  ])('written after it: %s', async (_name, inOne, expected) => {
+    expect(await units(query(inOne))).toBe(0);
+    await expect(query(inOne)).toEqualResult(model, expected);
+  });
+
+  test.each([
+    [
+      'a dimension which is never NULL',
+      'dimension: d is ck ?? 0 join_one: c on c.k = d',
+      matched,
+    ],
+    [
+      'a constant dimension',
+      'dimension: d is 1 join_one: c on c.k = d',
+      matched,
+    ],
+    [
+      'a sibling which can match on its own',
+      'join_one: s is c on s.v = 9 join_one: c on c.k = s.k',
+      matched,
+    ],
+    [
+      'the where: reads it, and accepts',
+      'join_one: c on c.k = ck where: c.v = 9',
+      matched,
+    ],
+    [
+      'the where: reads it, and rejects',
+      'join_one: c on c.k = ck where: c.v = 8',
+      unmatched,
+    ],
+  ])('in a unit: %s', async (_name, inOne, expected) => {
+    expect(await units(query(inOne))).toBe(1);
+    await expect(query(inOne)).toEqualResult(model, expected);
+  });
+
+  test('only the level which needs it', async () => {
+    const two = query(
+      'join_one: two is one_rows extend { join_one: c on c.v = 9 } on two.k = ck',
+      'two.c.v'
+    );
+    expect(await units(two)).toBe(1);
+    await expect(two).toEqualResult(model, matched);
+  });
+
+  // The array has elements even where `one` doesn't match, and unnested
+  // beside it they would repeat the unmatched row.
+  test.when(testDatabase.dialect.supportsUnnestInParenthesizedJoin)(
+    'in a unit: a computed array the join reads',
+    async () => {
+      const inOne = `dimension: list is [1, 1]
+        join_one: c on c.k = ck and c.k = list.each`;
+      expect(await units(query(inOne))).toBe(1);
+      await expect(query(inOne)).toEqualResult(model, [
+        {k: 1, one_k: 1, v: 9},
+        {k: 1, one_k: 1, v: 9},
+        {k: 2, one_k: null, v: null},
+      ]);
+    }
+  );
+});
+
 // Why these are errors is at the check, in generateSQLJoinBlock.
 describe('right and full joins with a filtered source', () => {
   const model = wrapTestModel(
