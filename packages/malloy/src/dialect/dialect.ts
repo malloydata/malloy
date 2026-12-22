@@ -1280,16 +1280,18 @@ export abstract class Dialect {
   sumDistinctByHash: SumDistinctByHash | undefined = undefined;
 
   /**
-   * SUM or AVG of a value over the distinct rows of a fanned-out join: each
-   * value is added to a hash of its row's key, so that SUM(DISTINCT) folds
-   * exactly the rows the join repeated.
+   * AVG of a value. A dialect whose AVG answers in its operand's type casts
+   * the operand, so that an integer column's average is not truncated.
    */
-  // A dialect whose AVG answers in its operand's type casts the
-  // operand, so that an integer column's average is not truncated.
   sqlAvg(value: string): string {
     return `AVG(${value})`;
   }
 
+  /**
+   * SUM or AVG of a value over the distinct rows of a fanned-out join: each
+   * value is added to a hash of its row's key, so that SUM(DISTINCT) folds
+   * exactly the rows the join repeated.
+   */
   sqlSumDistinct(key: string, value: string, funcName: 'SUM' | 'AVG'): string {
     const byHash = this.sumDistinctByHash;
     if (byHash === undefined) {
