@@ -1116,6 +1116,34 @@ describe('query tz', () => {
     });
   });
 
+  test.when(testDatabase.dialect.supportsNesting)(
+    'a nest selected in a later stage keeps its timezone',
+    async () => {
+      const result = await runQuery(
+        testDatabase.runtime,
+        `run: db.table('malloytest.flights') extend {
+        view: arrivals is {
+          group_by: arr_time.hour
+          order_by: arr_time desc
+          limit: 1
+        }
+      } -> {
+        nest: arrive_utc is arrivals
+        nest: arrive_yekaterinburg is arrivals + { timezone: 'Asia/Yekaterinburg' }
+      } -> {
+        select:
+          arrive_utc
+          arrive_yekaterinburg
+      }`
+      );
+      const fields = result.resultExplore.structDef.fields;
+      const timezoneOf = (name: string) =>
+        fields.find(f => f.name === name)!['queryTimezone'];
+      expect(timezoneOf('arrive_utc')).toBeUndefined();
+      expect(timezoneOf('arrive_yekaterinburg')).toBe('Asia/Yekaterinburg');
+    }
+  );
+
   // Test for timezone rendering issue with nested queries
   test.when(testDatabase.dialect.supportsNesting)(
     'nested queries preserve timezone in rendering',
