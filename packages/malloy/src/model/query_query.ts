@@ -61,7 +61,6 @@ import {
   isTemporalType,
   fieldUsageFrom,
   isRecordOrRepeatedRecord,
-  mkFieldDef,
 } from './malloy_types';
 import {
   AndChain,
