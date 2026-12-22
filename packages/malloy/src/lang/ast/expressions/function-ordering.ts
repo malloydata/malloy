@@ -107,7 +107,7 @@ export class FunctionOrderBy extends MalloyElement {
       return {
         modelFunctionOrderBy: {
           node: 'functionOrderBy',
-          e: this.field.asValue(expr),
+          e: expr.value,
           dir,
         },
         fieldUsage,

@@ -89,13 +89,7 @@ describe('expressions', () => {
     expect(expr`${'2 days'} is null`).toLog(noValue);
     expect(expr`${'2 days'} = 2`).toLog(noValue);
     expect(expr`2 days in (1, 2)`).toLog(warning('sql-in'), noValue);
-    expect(expr`1 = 2 | ${'2 days'}`).toLog(noValue);
-    expect(expr`f!(1, ${'2 days'})`).toLog(noValue);
     expect(expr`[${'2 days'}]`).toLog(noValue);
-    expect(expr`case 1 day when 2 days then 1 end`).toLog(
-      warning('sql-case'),
-      noValue
-    );
   });
 
   test('field name', () => {
@@ -540,7 +534,9 @@ describe('expressions', () => {
         );
       });
       test('a pick of durations cannot offset a time', () => {
-        expect(expr`ats + ${'pick 1 day when abool else 2 days'}`).toLog(
+        expect(expr`ats + pick ${'1 day'} when abool else ${'2 days'}`).toLog(
+          error('duration-as-value'),
+          error('duration-as-value'),
           error('time-offset-type-mismatch')
         );
       });

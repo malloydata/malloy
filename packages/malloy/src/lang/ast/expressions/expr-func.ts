@@ -218,7 +218,7 @@ export class ExprFunc extends ExpressionDef {
         if (i !== 0) {
           funcCall.push(',');
         }
-        funcCall.push(this.args[i].asValue(expr));
+        funcCall.push(expr.value);
       });
       funcCall.push(')');
 

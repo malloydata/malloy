@@ -77,10 +77,7 @@ export class ExprLegacyIn extends ExpressionDef {
       value: {
         node: 'in',
         not: this.notIn,
-        kids: {
-          e: this.expr.asValue(lookFor),
-          oneOf: oneOf.map((v, i) => this.choices[i].asValue(v)),
-        },
+        kids: {e: lookFor.value, oneOf: oneOf.map(v => v.value)},
       },
       from: [lookFor, ...oneOf],
     });

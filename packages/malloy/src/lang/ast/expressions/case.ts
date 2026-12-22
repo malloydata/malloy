@@ -70,7 +70,7 @@ export class Case extends ExpressionDef {
       }
     }
     dependents.push(...whens);
-    const caseValue = value && this.value?.asValue(value);
+    const caseValue = value?.value;
     const caseWhen = whens.map(w => w.value);
     const chosen = choose(
       results,

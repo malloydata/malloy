@@ -27,7 +27,7 @@ function doIsNull(fs: FieldSpace, op: string, expr: ExpressionDef): ExprValue {
     dataType: {type: 'boolean'},
     value: {
       node: op === '=' ? 'is-null' : 'is-not-null',
-      e: expr.asValue(nullCmp),
+      e: nullCmp.value,
     },
     from: [nullCmp],
   });
