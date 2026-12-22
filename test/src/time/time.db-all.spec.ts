@@ -1012,6 +1012,90 @@ describe('query tz', () => {
     );
   });
 
+  describe("a view's timezone, in a refinement of it", () => {
+    const tm = wrapTestModel(
+      testDatabase,
+      `source: mex is db.sql(${selectMidnight}) extend {
+        timezone: '${zone}'
+        dimension: ts_hour is hour(utc_midnight_ts)
+        measure: row_count is count()
+        view: counted is { aggregate: row_count }
+        view: utc_ext is {
+          timezone: 'UTC'
+          extend: { dimension: ext_hour is hour(utc_midnight_ts) }
+          group_by: ext_hour
+        }
+        view: la_ext is {
+          timezone: 'America/Los_Angeles'
+          extend: { dimension: ext_hour is hour(utc_midnight_ts) }
+          group_by: ext_hour
+        }
+        view: utc is { timezone: 'UTC' group_by: ts_hour }
+        view: la is { timezone: 'America/Los_Angeles' group_by: ts_hour }
+        view: la_counted is {
+          timezone: 'America/Los_Angeles'
+          aggregate: row_count
+        }
+      }`
+    );
+
+    test('is kept with extend:, when it is UTC', async () => {
+      await expect('run: mex -> utc_ext + { limit: 1 }').toEqualResult(tm, [
+        {ext_hour: 0},
+      ]);
+    });
+
+    test('is kept with extend:, when it is not UTC', async () => {
+      await expect('run: mex -> la_ext + { limit: 1 }').toEqualResult(tm, [
+        {ext_hour: 16},
+      ]);
+    });
+
+    test('is kept without extend:', async () => {
+      await expect('run: mex -> utc + { limit: 1 }').toEqualResult(tm, [
+        {ts_hour: 0},
+      ]);
+      await expect(
+        'run: mex -> la + { limit: 1 } + { aggregate: row_count }'
+      ).toEqualResult(tm, [{ts_hour: 16, row_count: 1}]);
+    });
+
+    test('is kept when the refinement is a named view', async () => {
+      await expect('run: mex -> la + counted').toEqualResult(tm, [
+        {ts_hour: 16, row_count: 1},
+      ]);
+      await expect('run: mex -> counted + la').toEqualResult(tm, [
+        {ts_hour: 16, row_count: 1},
+      ]);
+      await expect('run: mex -> utc + la_counted').toEqualResult(tm, [
+        {ts_hour: 0, row_count: 1},
+      ]);
+    });
+
+    test('is kept in a refinement without fields', async () => {
+      await expect(
+        `run: mex -> { limit: 1 } + (
+          { timezone: 'America/Los_Angeles' } + { where: true }
+        ) + { group_by: ts_hour }`
+      ).toEqualResult(tm, [{ts_hour: 16}]);
+    });
+
+    test('is kept in a later stage', async () => {
+      await expect(
+        `run: mex -> { group_by: utc_midnight_ts } -> {
+          timezone: 'America/Los_Angeles'
+          group_by: ts_hour is hour(utc_midnight_ts)
+        } + { limit: 1 }`
+      ).toEqualResult(tm, [{ts_hour: 16}]);
+    });
+
+    test('is overridden by the timezone of the refinement', async () => {
+      await expect(
+        "run: mex -> utc + { timezone: 'America/Los_Angeles' }"
+      ).toEqualResult(tm, [{ts_hour: 16}]);
+    });
+  });
+
   test('truncate day', async () => {
     // At midnight in london it the 19th in Mexico, so that truncates to
     // midnight on the 19th

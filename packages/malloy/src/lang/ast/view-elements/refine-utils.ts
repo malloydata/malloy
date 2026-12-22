@@ -54,6 +54,10 @@ export function refine(
         }
       }
 
+      if (from.queryTimezone && to.queryTimezone === undefined) {
+        to.queryTimezone = from.queryTimezone;
+      }
+
       if (from.limit !== undefined) {
         if (to.limit === undefined) {
           to.limit = from.limit;

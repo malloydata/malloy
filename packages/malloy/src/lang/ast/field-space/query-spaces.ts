@@ -554,8 +554,9 @@ export abstract class QuerySpace extends QueryOperationSpace {
       }
       segment.extendSource = mergeFields(segment.extendSource, newExtends);
     }
-    if (this.newTimezone) {
-      segment.queryTimezone = this.newTimezone;
+    const queryTimezone = this.newTimezone ?? refineFrom?.queryTimezone;
+    if (queryTimezone) {
+      segment.queryTimezone = queryTimezone;
     }
     return segment;
   }
