@@ -1193,8 +1193,7 @@ describe('compound atomic datatypes', () => {
           ${renamedSizes}
           run: renamed_src -> {
             nest: n is {
-              group_by: renamed, s is renamed.s
-              aggregate: c is count()
+              select: renamed, s is renamed.s
             } -> { select: renamed, s }
           }
         `).toMatchResult(testModel, {n: [{renamed: sizesObj, s: 0}]});
