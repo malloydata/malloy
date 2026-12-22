@@ -440,6 +440,15 @@ export class QueryQuery extends QueryField {
     const firstStage = turtleWithFilters.pipeline[0];
     const sourceDef = parentStruct.structDef;
 
+    if (
+      isSourceDef(sourceDef) &&
+      sourceDef.queryTimezone &&
+      isQuerySegment(firstStage) &&
+      firstStage.queryTimezone === undefined
+    ) {
+      firstStage.queryTimezone = sourceDef.queryTimezone;
+    }
+
     // if we are generating code
     //  and have extended declaration, we need to make a new QueryStruct
     //  copy the definitions into a new structdef
@@ -468,15 +477,6 @@ export class QueryQuery extends QueryField {
           ...turtleWithFilters.pipeline.slice(1),
         ],
       };
-    }
-
-    if (
-      isSourceDef(sourceDef) &&
-      sourceDef.queryTimezone &&
-      isQuerySegment(firstStage) &&
-      firstStage.queryTimezone === undefined
-    ) {
-      firstStage.queryTimezone = sourceDef.queryTimezone;
     }
 
     switch (firstStage.type) {
