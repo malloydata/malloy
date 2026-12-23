@@ -47,6 +47,8 @@ const q = (x: TemplateStringsArray) =>
   testDatabase.dialect.sqlQuoteIdentifier(x.toString());
 
 const emptyModel = wrapTestModel(testDatabase, '');
+const rowsOf = async (query: string) =>
+  (await runQuery(emptyModel.model, query)).data;
 
 it('basic calculations', async () => {
   await expect(`
@@ -1201,8 +1203,6 @@ test.when(testDatabase.dialect.supportsNesting)(
 describe('ungrouped aggregates in a nest', () => {
   const source = "db.table('malloytest.airports')";
   type Row = Record<string, unknown>;
-  const rowsOf = async (query: string) =>
-    (await runQuery(emptyModel.model, query)).data as Row[];
   // The rows of `rows` whose `key` is `value`, without `key`.
   const rowsWhere = (rows: Row[], key: string, value: unknown) =>
     rows.filter(r => r[key] === value).map(({[key]: _, ...rest}) => rest);
@@ -1365,9 +1365,9 @@ describe('ungrouped aggregates in a nest', () => {
 });
 
 // An ungrouped aggregate is a window over the grouped rows of every group set,
-// and must read only those of its own. Malloy's own aggregates are NULL on the
-// others; a function aggregate is not, and neither is `sum(x) ?? 0`. Each test
-// compares such operands with the same aggregate computed by a plain query.
+// and must read only those of its own. Each test compares the query with the
+// same aggregates computed by a plain query, except the having: test, which
+// lists the rows it keeps.
 describe('ungrouped aggregates of a function, or of a value never NULL', () => {
   const a = testDatabase.dialect.sqlLiteralString('a');
   const b = testDatabase.dialect.sqlLiteralString('b');
@@ -1386,9 +1386,6 @@ describe('ungrouped aggregates of a function, or of a value never NULL', () => {
       UNION ALL SELECT NULL, 1, 2
       UNION ALL SELECT NULL, 1, 3
     """)`;
-  type Row = Record<string, unknown>;
-  const rowsOf = async (query: string) =>
-    (await runQuery(emptyModel.model, query)).data as Row[];
 
   it('all() and exclude() at the top level read only their own rows', async () => {
     const byK = await rowsOf(`run: ${t} -> {
@@ -1418,7 +1415,7 @@ describe('ungrouped aggregates of a function, or of a value never NULL', () => {
     );
   });
 
-  test.when('count_approx' in testDatabase.dialect.getDialectFunctions())(
+  test.when(testDatabase.dialect.supportsCountApprox)(
     "all() of a dialect's aggregate reads only its own rows",
     async () => {
       const byK = await rowsOf(`run: ${t} -> {

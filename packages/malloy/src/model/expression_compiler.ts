@@ -194,12 +194,13 @@ function compileExpr<T extends Expr>(
             `Internal Error: Unknown aggregate function ${expr.function}`
           );
         }
-        if (resultSet.root().isComplexQuery && resultSet.root().emitsGroupSet) {
-          let groupSet = resultSet.groupSet;
-          if (state.totalGroupSet !== -1) {
-            groupSet = state.totalGroupSet;
-          }
-          return caseGroup([groupSet], agg);
+        // In all() or exclude(), generateUngroupedFragment gates the operand.
+        if (
+          state.totalGroupSet === -1 &&
+          resultSet.root().isComplexQuery &&
+          resultSet.root().emitsGroupSet
+        ) {
+          return caseGroup([resultSet.groupSet], agg);
         }
         return agg;
       }
@@ -1014,17 +1015,9 @@ export function generateUngroupedFragment(
   if (fieldsString.length > 0) {
     partitionBy = `PARTITION BY ${fieldsString}`;
   }
-  // A partition holds rows of other group sets too: those of a finer group set
-  // (this result's own, a nest's), and those of one that drops a partition
-  // field, which is NULL on them. Malloy's own aggregates in `s` are NULL on
-  // those rows, but a function aggregate is not, nor is `sum(x) ?? 0`, so the
-  // whole operand is gated.
-  const root = resultSet.root();
-  const operand =
-    root.isComplexQuery && root.emitsGroupSet
-      ? caseGroup([totalGroupSet], s)
-      : s;
-  return `MAX(${operand}) OVER (${partitionBy})`;
+  // A partition also holds other group sets' rows, so the whole operand is
+  // gated to the group set it reads.
+  return `MAX(${caseGroup([totalGroupSet], s)}) OVER (${partitionBy})`;
 }
 
 function getDistinctKeySQL(
