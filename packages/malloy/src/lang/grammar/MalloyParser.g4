@@ -291,6 +291,7 @@ declareStatement
 
 joinStatement
   : tags accessLabel? JOIN_ONE joinList                  # defJoinOne
+  | tags accessLabel? JOIN_ONE_WHERE_EXISTS joinList            # defJoinOneWhereExists
   | tags accessLabel? JOIN_MANY joinList                 # defJoinMany
   | tags accessLabel? JOIN_CROSS joinList                # defJoinCross
   ;

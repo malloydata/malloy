@@ -153,6 +153,90 @@ describe('source:', () => {
           'source: y is a extend { join_many: x is b on astr = x.astr }'
         ).toTranslate();
       });
+      describe('join_one_where_exists', () => {
+        function matchedTest(src: string): string | undefined {
+          const x = new TestTranslator(src);
+          expect(x).toTranslate();
+          return x.getSourceDef('x')?.filterList?.[0]?.code;
+        }
+        test('on', () => {
+          expect(
+            matchedTest(
+              'source: x is a extend { join_one_where_exists: y is b on y.astr = astr }'
+            )
+          ).toEqual('y.astr is not null');
+        });
+        test('on, with the join on the right of the equality', () => {
+          expect(
+            matchedTest(
+              'source: x is a extend { join_one_where_exists: y is b on ai > 0 and astr = y.astr }'
+            )
+          ).toEqual('y.astr is not null');
+        });
+        test('with', () => {
+          expect(
+            matchedTest(
+              'source: x is a extend { join_one_where_exists: y is b with astr }'
+            )
+          ).toEqual('y.astr is not null');
+        });
+        test('an on with no equality on the join', () => {
+          expect(
+            model`source: x is a extend { join_one_where_exists: ${'y is b on y.ai > ai'} }`
+          ).toLog(error('join-one-where-exists-no-key'));
+        });
+        test('an equality under an or proves nothing', () => {
+          expect(
+            model`source: x is a extend { join_one_where_exists: ${'y is b on y.astr = astr or y.ai = ai'} }`
+          ).toLog(error('join-one-where-exists-no-key'));
+        });
+        test('no on', () => {
+          expect(
+            model`source: x is a extend { ${'join_one_where_exists: y is b'} }`
+          ).toLog(error('missing-on-in-join-one-where-exists'));
+        });
+        // `ai ?? 0` is not NULL where the join did not match
+        test('a computed field proves nothing', () => {
+          expect(
+            model`source: cb is b extend { dimension: k is ai ?? 0 }
+              source: x is a extend { join_one_where_exists: ${'y is cb on y.k = ai'} }`
+          ).toLog(error('join-one-where-exists-no-key'));
+        });
+        test('a computed field is passed over for a stored one', () => {
+          expect(
+            matchedTest(`
+              source: cb is b extend { dimension: k is ai ?? 0 }
+              source: x is a extend {
+                join_one_where_exists: y is cb on y.k = ai and y.astr = astr
+              }`)
+          ).toEqual('y.astr is not null');
+        });
+        test('a computed primary key proves nothing', () => {
+          expect(
+            model`source: cb is b extend { dimension: k is ai ?? 0; primary_key: k }
+              source: x is a extend { join_one_where_exists: ${'y is cb with ai'} }`
+          ).toLog(error('join-one-where-exists-no-key'));
+        });
+        describe('takes no join type', () => {
+          test.each(['left', 'inner', 'right', 'full'])('%s on', op => {
+            expect(
+              model`##! experimental.join_types
+                source: x is a extend { join_one_where_exists: y is b ${op} on y.astr = astr }`
+            ).toLog(error('join-one-where-exists-join-type'));
+          });
+          test('with', () => {
+            expect(
+              model`##! experimental.join_types
+                source: x is a extend { join_one_where_exists: y is b ${'inner'} with astr }`
+            ).toLog(error('join-one-where-exists-join-type'));
+          });
+        });
+        test('not in a query', () => {
+          expect(
+            model`run: a -> { extend: { join_one_where_exists: ${'y is b on y.astr = astr'} } group_by: astr }`
+          ).toLog(error('join-one-where-exists-in-query'));
+        });
+      });
       test('cross', () => {
         expect('source: nab is a extend { join_cross: b }').toTranslate();
       });

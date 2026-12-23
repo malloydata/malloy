@@ -18,6 +18,7 @@ const EXPLORE_PROPERTIES = [
   'dimension',
   'measure',
   'join_one',
+  'join_one_where_exists',
   'join_many',
   'join_cross',
   'where',
