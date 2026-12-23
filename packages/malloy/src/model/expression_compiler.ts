@@ -194,12 +194,13 @@ function compileExpr<T extends Expr>(
             `Internal Error: Unknown aggregate function ${expr.function}`
           );
         }
-        if (resultSet.root().isComplexQuery && resultSet.root().emitsGroupSet) {
-          let groupSet = resultSet.groupSet;
-          if (state.totalGroupSet !== -1) {
-            groupSet = state.totalGroupSet;
-          }
-          return caseGroup([groupSet], agg);
+        // In all() or exclude(), generateUngroupedFragment gates the operand.
+        if (
+          state.totalGroupSet === -1 &&
+          resultSet.root().isComplexQuery &&
+          resultSet.root().emitsGroupSet
+        ) {
+          return caseGroup([resultSet.groupSet], agg);
         }
         return agg;
       }
@@ -1014,7 +1015,9 @@ export function generateUngroupedFragment(
   if (fieldsString.length > 0) {
     partitionBy = `PARTITION BY ${fieldsString}`;
   }
-  return `MAX(${s}) OVER (${partitionBy})`;
+  // A partition also holds other group sets' rows, so the whole operand is
+  // gated to the group set it reads.
+  return `MAX(${caseGroup([totalGroupSet], s)}) OVER (${partitionBy})`;
 }
 
 function getDistinctKeySQL(
