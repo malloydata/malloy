@@ -1,0 +1,109 @@
+/*
+ * Copyright Contributors to the Malloy project
+ * SPDX-License-Identifier: MIT
+ */
+
+import './parse-expects';
+import {errorMessage, makeModelFunc, model} from './test-translator';
+
+// What a dialect can't run is refused by the translator, at the expression,
+// with a message that says what to write instead. The `${…}` marks where the
+// error is expected.
+const m = makeModelFunc({
+  prefix: `##! experimental.dialect.sqlserver
+source: m is _mssql_.table('aTable') extend { measure: n is count() }
+`,
+});
+
+describe('a regular expression match, where the dialect has none', () => {
+  const refused = (op: string) =>
+    errorMessage(
+      `'sqlserver' does not support matching a regular expression; match a string with % wildcards, as in ${op} '%text%'`
+    );
+  test('~', () => {
+    expect(m`run: m -> { where: astr ~ ${"r'a.*'"}; aggregate: n }`).toLog(
+      refused('~')
+    );
+  });
+  test('!~', () => {
+    expect(m`run: m -> { where: astr !~ ${"r'a.*'"}; aggregate: n }`).toLog(
+      refused('!~')
+    );
+  });
+  test('with the pattern on the left', () => {
+    expect(m`run: m -> { where: ${"r'a.*'"} ~ astr; aggregate: n }`).toLog(
+      refused('~')
+    );
+  });
+  test('each match in one filter is reported', () => {
+    expect(
+      m`run: m -> { where: astr ~ ${"r'a'"} or astr ~ ${"r'b'"}; aggregate: n }`
+    ).toLog(refused('~'), refused('~'));
+  });
+  test('in a source, where it is written', () => {
+    expect(
+      m`source: s is m extend { dimension: d is pick 1 when astr ~ ${"r'a'"} else 0 }`
+    ).toLog(refused('~'));
+  });
+  test('the string match the message suggests is accepted', () => {
+    expect(
+      m`run: m -> { where: astr ~ '%text%' and astr !~ '%text%'; aggregate: n }`
+    ).toTranslate();
+  });
+  test('a dialect with regular expressions is not affected', () => {
+    expect(
+      model`run: _db_.table('aTable') -> { where: astr ~ r'a.*'; select: ai }`
+    ).toTranslate();
+  });
+});
+
+describe('nest:, where the dialect has none', () => {
+  test('the message says to write a flat query', () => {
+    expect(
+      m`run: m -> { group_by: astr; nest: ${'x is { group_by: ai; aggregate: n }'} }`
+    ).toLog(
+      errorMessage(
+        "'sqlserver' does not support nested queries; write a flat query, with the fields of both levels in one 'group_by:'"
+      )
+    );
+  });
+  test('the flat query is accepted', () => {
+    expect(m`run: m -> { group_by: astr, ai; aggregate: n }`).toTranslate();
+  });
+});
+
+describe('a filter which is not a boolean', () => {
+  const notBoolean = (what: string) =>
+    errorMessage(`Filter expression must have boolean value, ${what}`);
+  test('a number field gets a comparison', () => {
+    expect(model`run: a -> { where: ${'ai'}; select: astr }`).toLog(
+      notBoolean("'ai' is type number; compare it, as in ai = 1")
+    );
+  });
+  test('a string field gets a comparison', () => {
+    expect(model`run: a -> { where: ${'astr'}; select: ai }`).toLog(
+      notBoolean("'astr' is type string; compare it, as in astr = 'value'")
+    );
+  });
+  test('any other field gets its type', () => {
+    expect(model`run: a -> { where: ${'ad'}; select: ai }`).toLog(
+      notBoolean("'ad' is type date")
+    );
+  });
+  test('an expression gets its type', () => {
+    expect(model`run: a -> { where: ${'ai + 1'}; select: ai }`).toLog(
+      notBoolean('not type number')
+    );
+  });
+  test('in a filtered aggregate, by the path of a joined field', () => {
+    expect(model`
+      source: j is a extend { join_one: b on b.astr = astr; measure: n is count() }
+      run: j -> { aggregate: x is n { where: ${'b.ai'} } }
+    `).toLog(notBoolean("'b.ai' is type number; compare it, as in b.ai = 1"));
+  });
+  test('the comparison is accepted', () => {
+    expect(
+      model`run: a -> { where: ai = 1, astr = 'value'; select: ai }`
+    ).toTranslate();
+  });
+});

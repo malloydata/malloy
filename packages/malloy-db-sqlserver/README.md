@@ -64,7 +64,7 @@ Each of these is a later change, not a promise.
 | `nest:` | Refused at translation (`supportsNesting` is false) |
 | Arrays and records, in table data or as literals | Declared unsupported; a JSON column is a string |
 | A boolean where SQL expects a value: a declared boolean or a comparison in `select:`, `group_by:`, `aggregate:` or `index:`, as a function argument, in `??`, `is null`, `=` or a cast, or as the result of a `pick` | Compile error at the expression, naming the value to write instead, `pick 'yes' when is_late else 'no'`. A boolean is a condition on this dialect and never a value; `select: *` leaves a boolean out with a warning |
-| `x ~ r'...'` | Error when SQL is generated: no regular expressions before SQL Server 2025 |
+| `x ~ r'...'` | Refused at translation (`supportsRegexpMatch` is false): no regular expressions before SQL Server 2025. Use `x ~ '%text%'` |
 | `regexp_extract`, `replace` with a regular expression | Server error: the functions arrive in SQL Server 2025 |
 | A `timezone:` name absent from the CLDR table | Compile error rather than a located one |
 | `greatest`, `least`, `ltrim`/`rtrim` with a character set | Server error before SQL Server 2022, which has `GREATEST`, `LEAST` and the two-argument `LTRIM`/`RTRIM` |

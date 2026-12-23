@@ -71,13 +71,27 @@ export class FilterElement extends MalloyElement {
     return undefined;
   }
 
+  /**
+   * What the filter is instead of a boolean. A field used as if it were a
+   * condition, a 0/1 flag most often, gets the comparison to write.
+   */
+  private notBoolean(type: string): string {
+    if (this.expr instanceof ExprIdReference) {
+      const name = this.expr.refString;
+      const value = {number: '1', string: "'value'"}[type];
+      const hint = value ? `; compare it, as in ${name} = ${value}` : '';
+      return `'${name}' is type ${type}${hint}`;
+    }
+    return `not type ${type}`;
+  }
+
   filterCondition(fs: FieldSpace): FilterCondition {
     const exprVal = this.expr.getExpression(fs);
     if (exprVal.type !== 'boolean') {
       if (exprVal.type !== 'error') {
         this.expr.logError(
           'non-boolean-filter',
-          'Filter expression must have boolean value'
+          `Filter expression must have boolean value, ${this.notBoolean(exprVal.type)}`
         );
       }
       return {

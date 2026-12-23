@@ -195,6 +195,8 @@ export class SQLServerDialect extends Dialect {
   // condition is expected, `true` and `false` are (1=1) and (1=0), a `bit`
   // column is an integer, and a cast to boolean is refused.
   booleanType: BooleanTypeSupport = 'none';
+  // REGEXP_LIKE arrives in SQL Server 2025
+  supportsRegexpMatch = false;
   // A datetimeoffset is an instant. Its clock is read at UTC, or in the
   // query's time zone, never at the offset it was written in.
   hasTimestamptz = true;
@@ -499,7 +501,7 @@ export class SQLServerDialect extends Dialect {
   }
 
   sqlRegexpMatch(_df: RegexMatchExpr): string {
-    return this.unsupported('regular expressions before SQL Server 2025');
+    return this.unsupported('matching a regular expression');
   }
 
   sqlDateLiteral(_qi: QueryInfo, literal: string): string {
