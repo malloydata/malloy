@@ -210,6 +210,13 @@ export function* exprKids(eNode: Expr): IterableIterator<Expr> {
     yield eNode.e;
   }
 }
+
+interface ExprWalkFrame {
+  node: Expr;
+  kids: IterableIterator<Expr>;
+}
+
+/** Iterative: a recursive generator's `yield*` chain costs size × depth. */
 export function* exprWalk(
   eNode: Expr,
   order: 'pre' | 'post' = 'post'
@@ -217,11 +224,21 @@ export function* exprWalk(
   if (order === 'pre') {
     yield eNode;
   }
-  for (const kid of exprKids(eNode)) {
-    yield* exprWalk(kid, order);
-  }
-  if (order === 'post') {
-    yield eNode;
+  const stack: ExprWalkFrame[] = [{node: eNode, kids: exprKids(eNode)}];
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1];
+    const kid = top.kids.next();
+    if (kid.done) {
+      stack.pop();
+      if (order === 'post') {
+        yield top.node;
+      }
+    } else {
+      if (order === 'pre') {
+        yield kid.value;
+      }
+      stack.push({node: kid.value, kids: exprKids(kid.value)});
+    }
   }
 }
 
