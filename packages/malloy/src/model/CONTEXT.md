@@ -316,8 +316,10 @@ cross between the two. `addDependantPath` crosses with
 
 A join with joins of its own matches or doesn't as one unit: where it doesn't,
 its own joins are unmatched too. When each of them is proved to be
-(`ActiveJoin.unmatchedWithParent`), and the join's `on` and `where:` read none
-of them, they are written after it, which gives the same rows. Otherwise they
+(`ActiveJoin.unmatchedWithParent`), the join's `on` and `where:` read none
+of them, and none of them reads one of the join's arrays (a computed array has
+elements even where the join is unmatched), they are written after it, which
+gives the same rows. Otherwise they
 go inside parentheses with it (`parenthesizes` in `query_query.ts`). Each
 level is decided on its own.
 
