@@ -52,7 +52,7 @@ import {
   mkRefSummary,
 } from '../model/malloy_types';
 import {isNotUndefined} from './utils';
-import {markInnerJoins} from './inner-joins';
+import {markInnerJoins, markUnmatchedWithParent} from './inner-joins';
 import {pathToKey} from '../model/utils';
 import {Annotations} from '../api/foundation/annotation';
 
@@ -629,7 +629,8 @@ function findActiveJoins(
  * - `givenUsage`: The expanded given usage, seed plus every traversed def/join
  * - `missingFields`: References to fields which could not be resolved
  * - `activeJoins`: Topologically sorted list of joins needed to resolve these
- *   uses, each marked `inner` when `filters` require it
+ *   uses, each marked `inner` when `filters` require it, and
+ *   `unmatchedWithParent` when its `on` proves that
  */
 function expandRefUsage(
   seed: RefSummary | undefined,
@@ -810,12 +811,14 @@ function expandRefUsage(
     }
   }
 
-  const activeJoins = markInnerJoins(
-    findActiveJoins(activeJoinGraph, fieldReads, path =>
-      inNamespace(path, fieldNameSpace)
+  const lookup = (path: string[]) => inNamespace(path, fieldNameSpace);
+  const activeJoins = markUnmatchedWithParent(
+    markInnerJoins(
+      findActiveJoins(activeJoinGraph, fieldReads, lookup),
+      filters,
+      lookup
     ),
-    filters,
-    path => inNamespace(path, fieldNameSpace)
+    lookup
   );
 
   return {

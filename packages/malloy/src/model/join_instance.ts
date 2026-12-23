@@ -8,7 +8,7 @@ import {QueryFieldBoolean} from './query_node';
 import {getDialectFieldList} from './utils';
 import type {JoinRelationship} from './malloy_types';
 
-import {isSourceDef, isJoined, isJoinedSource} from './malloy_types';
+import {isSourceDef, isJoined} from './malloy_types';
 import type {DialectFieldList} from '../dialect';
 
 export class JoinInstance {
@@ -18,6 +18,8 @@ export class JoinInstance {
   // The segment's filters keep no row in which this join is unmatched
   // (`ActiveJoin.inner`), so it is written INNER.
   inner = false;
+  // `ActiveJoin.unmatchedWithParent`
+  unmatchedWithParent = false;
   // The joined result can have rows with no row from this source, as an
   // outer join writes where nothing matched. A join declared inner is not
   // told apart, which costs it a key test that is always true.
@@ -49,17 +51,6 @@ export class JoinInstance {
           )
       );
     }
-  }
-
-  // A filtered join whose own joins go inside its subquery, so that the
-  // subquery has to project them back out for anything outside to name them.
-  isSubquery(): boolean {
-    return (
-      this.children.length > 0 &&
-      this.joinFilterConditions !== undefined &&
-      isJoinedSource(this.queryStruct.structDef) &&
-      this.queryStruct.dialect.supportsComplexFilteredSources
-    );
   }
 
   parentRelationship(): 'root' | JoinRelationship {

@@ -51,7 +51,6 @@ import {
   TD,
   expressionIsScalar,
   activeName,
-  fieldIsIntrinsic,
   isJoinedSource,
   isBasicArray,
   arrayQueryReturnsValue,
@@ -59,7 +58,6 @@ import {
   isBaseTable,
   expressionIsAnalytic,
   isTemporalType,
-  fieldUsageFrom,
   isRecordOrRepeatedRecord,
 } from './malloy_types';
 import {
@@ -253,27 +251,26 @@ function isArrayJoin(ji: JoinInstance): boolean {
 }
 
 /**
- * Where an array beneath a filtered join's subquery is unnested: outside
- * the subquery, from the column the subquery packs, or inside it, when the
- * subquery reads the array itself. See `placeArraysBeneathSubqueries`.
+ * Where an array beneath a parenthesized join is unnested: inside it, when
+ * the parenthesized join reads the array, otherwise after it. See
+ * `placeArraysInParenthesizedJoins`.
  */
 type ArrayPlacement = 'inside' | 'outside';
 
 /**
- * The placement of every array beneath a filtered join's subquery. An array
- * which the subquery reads in its own `where:`, or in the `on` or `where:`
- * of a join inside it, is unnested inside, since the filter applies there;
- * any other is unnested outside, where its element and row number are
- * columns of the outer query like any other array's. An array inside an
+ * The placement of every array beneath a parenthesized join. An array which
+ * the parenthesized join reads (`aliasesReadInside`) is unnested inside it,
+ * ahead of the ON which reads it; any other is unnested after it, so that
+ * unnesting it cannot decide whether the join matched. An array inside an
  * array is unnested with it.
  */
-function placeArraysBeneathSubqueries(
+function placeArraysInParenthesizedJoins(
   root: JoinInstance
 ): Map<JoinInstance, ArrayPlacement> {
   const placement = new Map<JoinInstance, ArrayPlacement>();
   const visit = (j: JoinInstance, readInside: Set<string> | undefined) => {
-    const reads = j.isSubquery()
-      ? new Set([...(readInside ?? []), ...arrayAliasesReadIn(j)])
+    const reads = parenthesizes(j)
+      ? new Set([...(readInside ?? []), ...aliasesReadInside(j)])
       : readInside;
     for (const child of j.children) {
       if (reads !== undefined && isArrayJoin(child)) {
@@ -291,47 +288,133 @@ function placeArraysBeneathSubqueries(
 }
 
 /**
- * The aliases of the arrays a filtered join's subquery reads itself: in its
- * own `where:`, and in the `on` or `where:` of a join inside it, directly or
- * through a computed field.
+ * The aliases of the joins and arrays a parenthesized join reads: in its own
+ * `on` and `where:`, and in the `on` or `where:` of a join inside it,
+ * directly or through a computed field.
  */
-function arrayAliasesReadIn(ji: JoinInstance): Set<string> {
+function aliasesReadInside(ji: JoinInstance): Set<string> {
   const found = new Set<string>();
-  const readFrom = (e: Expr, from: QueryStruct) => {
-    for (const node of exprWalk(e)) {
-      if (node.node !== 'field') continue;
-      let struct = from;
-      for (const name of node.path) {
-        const child = struct.getChildByName(name);
-        if (child instanceof QueryFieldStruct) {
-          struct = child.queryStruct;
-          if (struct.structDef.type === 'array') {
-            found.add(struct.getIdentifier());
-          }
-        } else {
-          if (child !== undefined && hasExpression(child.fieldDef)) {
-            readFrom(child.fieldDef.e, child.parent);
-          }
-          break;
-        }
-      }
-    }
-  };
-  const visit = (j: JoinInstance, isTop: boolean) => {
+  const visit = (j: JoinInstance) => {
     const qs = j.queryStruct;
     for (const f of j.joinFilterConditions ?? []) {
-      if (f.fieldDef.e) readFrom(f.fieldDef.e, qs);
+      if (f.fieldDef.e) aliasesReadBy(f.fieldDef.e, qs, found);
     }
     const sd = qs.structDef;
-    if (!isTop && isJoinedSource(sd) && sd.onExpression && qs.parent) {
-      readFrom(sd.onExpression, qs.parent);
+    if (isJoinedSource(sd) && sd.onExpression && qs.parent) {
+      aliasesReadBy(sd.onExpression, qs.parent, found);
     }
     for (const below of j.children) {
-      if (!isArrayJoin(below)) visit(below, false);
+      if (!isArrayJoin(below)) visit(below);
     }
   };
-  visit(ji, true);
+  visit(ji);
   return found;
+}
+
+/**
+ * The aliases of the joins and arrays an expression reads, written in the
+ * namespace of `from`, directly or through a computed field.
+ */
+function aliasesReadBy(e: Expr, from: QueryStruct, found: Set<string>) {
+  for (const node of exprWalk(e)) {
+    if (node.node !== 'field') continue;
+    let struct = from;
+    for (const [i, name] of node.path.entries()) {
+      const child = struct.getChildByName(name);
+      if (child instanceof QueryFieldStruct) {
+        // A computed record's fields are its expression's, which reads in
+        // the namespace the record is in.
+        if (hasExpression(child.fieldDef)) {
+          aliasesReadBy(child.fieldDef.e, struct, found);
+        }
+        // An array named whole is a column of the struct above it, read in
+        // place; only a read of its elements needs it unnested.
+        if (
+          child.queryStruct.structDef.type === 'array' &&
+          i === node.path.length - 1
+        ) {
+          break;
+        }
+        struct = child.queryStruct;
+        found.add(struct.getIdentifier());
+      } else {
+        if (child !== undefined && hasExpression(child.fieldDef)) {
+          aliasesReadBy(child.fieldDef.e, child.parent, found);
+        }
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * Whether a join is written as a parenthesized join: with its own joins
+ * inside parentheses, `LEFT JOIN (x AS x_0 LEFT JOIN y AS y_0 ON ...) ON ...`,
+ * as one unit, which matches or doesn't as a whole. Where it doesn't, its
+ * own joins are unmatched too, whatever their `on`, and its `on` and `where:`
+ * can read the joins inside.
+ *
+ * Written inline, its own joins after it, a join gives the same rows as the
+ * unit only when each of its own joins is unmatched wherever it is
+ * (`ActiveJoin.unmatchedWithParent`), its `on` and `where:` read none of its
+ * joins or arrays, and none of its joins reads one of its arrays: a computed
+ * array has elements even where the join is unmatched, unless it is unnested
+ * inside. Each level is decided on its own, since a join below either is a
+ * unit or meets the same test.
+ */
+function parenthesizes(ji: JoinInstance): boolean {
+  const qs = ji.queryStruct;
+  const sd = qs.structDef;
+  if (ji.children.length === 0 || !isJoinedSource(sd)) {
+    return false;
+  }
+  if (ji.children.some(c => !isArrayJoin(c) && !c.unmatchedWithParent)) {
+    return true;
+  }
+  const read = new Set<string>();
+  for (const f of ji.joinFilterConditions ?? []) {
+    if (f.fieldDef.e) aliasesReadBy(f.fieldDef.e, qs, read);
+  }
+  if (sd.onExpression && qs.parent) {
+    aliasesReadBy(sd.onExpression, qs.parent, read);
+  }
+  if (readsAJoinOf(ji, read)) {
+    return true;
+  }
+  const readInside = aliasesReadInside(ji);
+  return ji.children.some(c => isArrayJoin(c) && readInside.has(c.alias));
+}
+
+/** Whether `read` holds a join or array of `ji`, at any depth. */
+function readsAJoinOf(ji: JoinInstance, read: Set<string>): boolean {
+  return ji.children.some(c => read.has(c.alias) || readsAJoinOf(c, read));
+}
+
+/**
+ * Whether a join's own `on` reads one of its joins or arrays, as in
+ * `join_many: orders on product_id = orders.items.product_id`.
+ */
+function onReadsItsJoins(ji: JoinInstance): boolean {
+  const qs = ji.queryStruct;
+  const sd = qs.structDef;
+  if (!isJoinedSource(sd) || !sd.onExpression || qs.parent === undefined) {
+    return false;
+  }
+  const read = new Set<string>();
+  aliasesReadBy(sd.onExpression, qs.parent, read);
+  return readsAJoinOf(ji, read);
+}
+
+/** The parenthesized join whose inside is being written. */
+interface ParenthesizedJoin {
+  name: string;
+  location: DocumentLocation | undefined;
+  /**
+   * The arrays placed after it (`ArrayPlacement`), collected while its
+   * inside is written; the outermost parenthesized join writes them after
+   * itself.
+   */
+  unnestAfter: JoinInstance[];
 }
 
 /** A grouped stage of the group-set stream, and its columns, quoted. */
@@ -391,7 +474,6 @@ export class QueryQuery extends QueryField {
   maxDepth = 0;
   maxGroupSet = 0;
   rootResult: FieldInstanceResultRoot;
-  private packedColumns: Map<string, Set<string>> | undefined;
   private lambdaElementCache = new Map<string, LambdaElements>();
   private arrayPlacements: Map<JoinInstance, ArrayPlacement> | undefined;
   resultStage: string | undefined;
@@ -559,6 +641,9 @@ export class QueryQuery extends QueryField {
       const join = this.addDependantPath(joinUsage.path, false);
       if (joinUsage.inner) {
         join.inner = true;
+      }
+      if (joinUsage.unmatchedWithParent) {
+        join.unmatchedWithParent = true;
       }
     }
     for (const usage of this.firstSegment.expandedFieldUsage || []) {
@@ -1213,16 +1298,14 @@ export class QueryQuery extends QueryField {
   }
 
   /**
-   * `unnestAfter` is set while writing the joins inside a filtered join's
-   * subquery: the arrays placed outside it (`arrayPlacement`) are collected
-   * there instead of being written, and the outermost subquery writes them
-   * after itself.
+   * `inside` is set while writing the inside of a parenthesized join
+   * (`parenthesizes`).
    */
   generateSQLJoinBlock(
     stageWriter: StageWriter,
     ji: JoinInstance,
     depth: number,
-    unnestAfter?: JoinInstance[]
+    inside?: ParenthesizedJoin
   ): string {
     let s = '';
     const qs = ji.queryStruct;
@@ -1234,6 +1317,37 @@ export class QueryQuery extends QueryField {
       const matrixOperation = ji.inner
         ? 'INNER'
         : (qsDef.matrixOperation || 'left').toUpperCase();
+      // A right or full join keeps the joined source's rows which match
+      // nothing, so a filter in its ON, where failing means only "no match",
+      // would keep the rows it rejects. And inside a parenthesized join, a
+      // right or full join's own rows are lost wherever the parenthesized
+      // join doesn't match. Malloy writes neither.
+      const declared = qsDef.matrixOperation;
+      if (declared === 'right' || declared === 'full') {
+        const name = activeName(qsDef);
+        if (ji.joinFilterConditions?.length) {
+          throw new MalloyCompileError(
+            `'${name}' cannot be joined ${declared} because it has a where:; remove the where: or the ${declared}`,
+            'compiler-filtered-right-join',
+            qsDef.location
+          );
+        }
+        if (inside !== undefined) {
+          throw new MalloyCompileError(
+            `'${name}' cannot be joined ${declared} inside '${inside.name}'; remove the ${declared}`,
+            'compiler-right-join-in-parenthesized-join',
+            qsDef.location
+          );
+        }
+      }
+      if (!qs.dialect.supportsJoinOnItsOwnJoins && onReadsItsJoins(ji)) {
+        const name = activeName(qsDef);
+        throw new MalloyCompileError(
+          `${qs.dialect.name} cannot join '${name}' on a field of its own joins or arrays; join it on fields of '${name}' itself`,
+          'compiler-join-on-its-own-joins',
+          qsDef.location
+        );
+      }
       if (!this.parent.dialect.supportsFullJoin && matrixOperation === 'FULL') {
         throw new Error('FULL JOIN not supported');
       }
@@ -1267,99 +1381,47 @@ export class QueryQuery extends QueryField {
       } else {
         onCondition = '1=1';
       }
-      let filters = '';
-      let conditions: string[] | undefined = undefined;
-      if (ji.joinFilterConditions) {
-        // Each is a whole condition, and is written beside AND
-        conditions = ji.joinFilterConditions.map(qf => {
-          const tempInstance = new FieldInstanceField(
-            qf,
-            {type: 'where'},
-            this.rootResult,
-            undefined
-          );
-          return `(${tempInstance.generateExpression()})`;
-        });
+      const parenthesized = parenthesizes(ji);
+      // Each filter is a whole condition, and is written beside AND
+      const filters = (ji.joinFilterConditions ?? []).map(qf => {
+        const tempInstance = new FieldInstanceField(
+          qf,
+          {type: 'where'},
+          this.rootResult,
+          undefined
+        );
+        const filter = `(${tempInstance.generateExpression()})`;
+        return parenthesized
+          ? qs.dialect.sqlParenthesizedJoinFilter(filter)
+          : filter;
+      });
+      if (filters.length > 0) {
+        onCondition = `(${onCondition})${filters.map(f => ` AND ${f}`).join('')}`;
       }
-
-      if (!ji.isSubquery()) {
-        // LTNOTE: need a check here to see the children's where: conditions are local
-        //  to the source and not to any of it's joined children.
-        //  In Presto, we're going to get a SQL error if in this case
-        //  for now.  We need to inspect the 'condition' of each of the children
-        //  to see if they reference subchildren and blow up if they do
-        //  or move them to the where clause with a (x.distnct_key is NULL or (condition))
-        //
-        // const childrenFiltersAreComplex = somethign(conditions)
-        // if (conditions && childrenFiltersAreComplex !this.parent.dialect.supportsComplexFilteredSources) {
-        //   throw new Error(
-        //     'Cannot join a source with a complex filter on a joined source'
-        //   );
-        // }
-
-        if (conditions !== undefined && conditions.length >= 1) {
-          filters = ` AND ${conditions.join(' AND ')}`;
-          onCondition = `(${onCondition})`;
-        }
-        s += ` ${matrixOperation} JOIN ${structSQL} AS ${ji.alias}\n  ON ${onCondition}${filters}\n`;
+      if (!parenthesized) {
+        s += ` ${matrixOperation} JOIN ${structSQL} AS ${ji.alias}\n  ON ${onCondition}\n`;
       } else {
-        let select = `SELECT ${ji.alias}.*`;
-        let joins = '';
-        // Every join below this one lives inside the subquery, so every one of
-        // them has to be projected out of it, not just the direct children.
-        // A child which became a subquery of its own has already flattened its
-        // whole subtree into columns, so everything under it is read from that
-        // child rather than packed a second time.
-        const projectJoin = (j: JoinInstance, from: string | undefined) => {
-          if (isArrayJoin(j)) {
-            for (const [name, sql] of this.selectUnnestedArray(j)) {
-              select += `, ${from === undefined ? sql : `${from}.${name}`} AS ${name}`;
-            }
-            for (const below of j.children) {
-              projectJoin(below, from);
-            }
-            return;
-          }
-          const fieldList = this.joinProjectionFieldList(j);
-          if (fieldList.length > 0) {
-            select +=
-              from === undefined
-                ? `, ${this.parent.dialect.sqlSelectAliasAsStruct(
-                    j.alias,
-                    fieldList
-                  )} AS ${j.alias}`
-                : `, ${from}.${j.alias} AS ${j.alias}`;
-          }
-          const readFrom = from ?? (j.isSubquery() ? j.alias : undefined);
-          for (const below of j.children) {
-            if (this.arrayPlacement(below) !== 'outside') {
-              projectJoin(below, readFrom);
-            }
-          }
+        const here: ParenthesizedJoin = {
+          name: activeName(qsDef),
+          location: qsDef.location,
+          unnestAfter: inside?.unnestAfter ?? [],
         };
-        const after = unnestAfter ?? [];
+        let joins = `${structSQL} AS ${ji.alias}\n`;
         for (const childJoin of ji.children) {
-          if (this.unnestsAfterSubquery(childJoin)) {
-            after.push(childJoin);
-            continue;
+          if (this.unnestsAfterParenthesizedJoin(childJoin)) {
+            here.unnestAfter.push(childJoin);
+          } else {
+            joins += this.generateSQLJoinBlock(
+              stageWriter,
+              childJoin,
+              depth + 1,
+              here
+            );
           }
-          joins += this.generateSQLJoinBlock(
-            stageWriter,
-            childJoin,
-            depth + 1,
-            after
-          );
-          projectJoin(childJoin, undefined);
         }
-        select += `\nFROM ${structSQL} AS ${
-          ji.alias
-        }\n${joins}\nWHERE ${conditions?.join(' AND ')}\n`;
-        s += `${matrixOperation} JOIN (\n${indent(select)}) AS ${
-          ji.alias
-        }\n  ON ${onCondition}\n`;
-        // The outermost subquery writes the arrays placed outside it.
-        if (unnestAfter === undefined) {
-          for (const arrayJoin of after) {
+        s += ` ${matrixOperation} JOIN (\n${indent(joins)})\n  ON ${onCondition}\n`;
+        if (inside === undefined) {
+          for (const arrayJoin of here.unnestAfter) {
             s += this.generateSQLJoinBlock(stageWriter, arrayJoin, depth + 1);
           }
         }
@@ -1368,6 +1430,18 @@ export class QueryQuery extends QueryField {
     } else if (qsDef.type === 'array') {
       if (qs.parent === undefined || ji.parent === undefined) {
         throw new Error('Internal Error, nested structure with no parent.');
+      }
+      // An array written inside a parenthesized join is one that the
+      // join's `on` or `where:`, or one inside it, reads.
+      if (
+        inside !== undefined &&
+        !this.parent.dialect.supportsUnnestInParenthesizedJoin
+      ) {
+        throw new MalloyCompileError(
+          `${this.parent.dialect.name} cannot read array '${activeName(qsDef)}' in the on or where: of '${inside.name}'`,
+          'compiler-unnest-in-parenthesized-join',
+          inside.location
+        );
       }
       // We need an SQL expression which results in the array for us to pass to un-nest
       let arrayExpression: string;
@@ -1409,14 +1483,17 @@ export class QueryQuery extends QueryField {
       throw new Error(`Join type not implemented ${qs.structDef.type}`);
     }
     for (const childJoin of ji.children) {
-      if (unnestAfter !== undefined && this.unnestsAfterSubquery(childJoin)) {
-        unnestAfter.push(childJoin);
+      if (
+        inside !== undefined &&
+        this.unnestsAfterParenthesizedJoin(childJoin)
+      ) {
+        inside.unnestAfter.push(childJoin);
       } else {
         s += this.generateSQLJoinBlock(
           stageWriter,
           childJoin,
           depth + 1,
-          unnestAfter
+          inside
         );
       }
     }
@@ -1424,166 +1501,26 @@ export class QueryQuery extends QueryField {
   }
 
   /**
-   * Where an array beneath a filtered join's subquery is unnested; undefined
-   * for any other join. Decided once for the query's join tree.
+   * Where an array beneath a parenthesized join is unnested; undefined for
+   * any other join. Decided once for the query's joins.
    */
   private arrayPlacement(ji: JoinInstance): ArrayPlacement | undefined {
     if (this.arrayPlacements === undefined) {
       const [[, root]] = this.rootResult.joins;
-      this.arrayPlacements = placeArraysBeneathSubqueries(root);
+      this.arrayPlacements = placeArraysInParenthesizedJoins(root);
     }
     return this.arrayPlacements.get(ji);
   }
 
   /**
-   * An array placed outside its subquery which is not inside another array
-   * (that one is written with the array it is in).
+   * An array placed after its parenthesized join which is not inside another
+   * array (that one is written with the array it is in).
    */
-  private unnestsAfterSubquery(ji: JoinInstance): boolean {
+  private unnestsAfterParenthesizedJoin(ji: JoinInstance): boolean {
     return (
       this.arrayPlacement(ji) === 'outside' &&
       ji.parent !== undefined &&
       !isArrayJoin(ji.parent)
-    );
-  }
-
-  /**
-   * Which column of which join a reference needs, or undefined when it needs
-   * none.  Walking `path` from `from`, the answer is the member of the
-   * innermost join along it -- a record or an array is kept whole, since a
-   * reference into one is a reference to the column holding it.
-   *
-   * Two kinds of path need no column.  One ending at a computed field
-   * contributes that field's name, which is no column of the source; the
-   * columns the computation reads arrive as references of their own.  And a
-   * `having:` or `calculate:` names an *output* field, so its path is rooted
-   * in the query's output rather than its source and need not resolve here at
-   * all.  An output name which happens to match a source column resolves as
-   * though it were one, which costs nothing: a query's own source is never
-   * packed, only the joins beneath a filtered one.
-   */
-  private packedColumnFor(
-    from: QueryStruct,
-    path: string[],
-    endsInColumn = false
-  ): [string, string] | undefined {
-    let struct = from;
-    let alias = struct.getIdentifier();
-    let column: string | undefined = undefined;
-    for (const [i, name] of path.entries()) {
-      const child = struct.getChildByName(name);
-      if (child === undefined) return undefined;
-      if (
-        !(child instanceof QueryFieldStruct) ||
-        (endsInColumn && i === path.length - 1)
-      ) {
-        column ??= name;
-        break;
-      }
-      struct = child.queryStruct;
-      // A record or an array is a column of the join above it: an array is
-      // unnested from that column, so it is packed like a record.
-      const packsOwnColumns =
-        struct.structDef.type !== 'array' &&
-        struct.getJoinableParent() === struct;
-      if (packsOwnColumns) {
-        // A join: what the path named above it says nothing about what this
-        // one has to pack.
-        alias = struct.getIdentifier();
-        column = undefined;
-      } else {
-        column ??= name;
-      }
-    }
-    return column === undefined ? undefined : [alias, column];
-  }
-
-  /**
-   * Which columns of each join have to survive being packed into a struct:
-   * every column the segment's field usage names, plus each join's primary
-   * key, which the compiler reaches for as a distinct key without any
-   * expression in the query naming it.
-   */
-  private packedColumnsByJoin(): Map<string, Set<string>> {
-    if (this.packedColumns === undefined) {
-      const packed = new Map<string, Set<string>>();
-      const needed = (found: [string, string] | undefined) => {
-        if (found === undefined) return;
-        const [alias, column] = found;
-        const columns = packed.get(alias);
-        if (columns) {
-          columns.add(column);
-        } else {
-          packed.set(alias, new Set([column]));
-        }
-      };
-      const usage = isRawSegment(this.firstSegment)
-        ? []
-        : (this.firstSegment.expandedFieldUsage ?? []);
-      for (const {path, inPlaceDepth} of usage) {
-        // A weak reference reads its array in place, as a column of the
-        // join above it, not as a join of its own.
-        const read =
-          inPlaceDepth === undefined
-            ? path
-            : path.slice(0, path.length - inPlaceDepth + 1);
-        needed(
-          this.packedColumnFor(this.parent, read, inPlaceDepth !== undefined)
-        );
-      }
-      // What a primary key needs is what it reads: a computed key's name is
-      // not a column, and the columns its expression reads are named nowhere
-      // else in the query.
-      for (const ji of this.rootResult.joins.values()) {
-        const primaryKey = ji.queryStruct.primaryKey();
-        if (primaryKey === undefined) continue;
-        const keyDef = primaryKey.fieldDef;
-        if (hasExpression(keyDef)) {
-          for (const {path} of fieldUsageFrom(keyDef.refSummary)) {
-            needed(this.packedColumnFor(ji.queryStruct, path));
-          }
-        } else {
-          needed(this.packedColumnFor(ji.queryStruct, [activeName(keyDef)]));
-        }
-      }
-      this.packedColumns = packed;
-    }
-    return this.packedColumns;
-  }
-
-  // What a join contributes to the SELECT of a filtered join's subquery: every
-  // column named outside the subquery, and the generated __distinct_key when
-  // the join needed one. A field is packed under the column it reads, which
-  // is how references outside the subquery name it; a `rename:` leaves that
-  // different from the name the query knows the field by.
-  private joinProjectionFieldList(ji: JoinInstance): DialectFieldList {
-    const packed = this.packedColumnsByJoin().get(ji.alias);
-    const dialect = ji.queryStruct.dialect;
-    const fieldList: DialectFieldList = ji.queryStruct.structDef.fields
-      .filter(fieldIsIntrinsic)
-      .filter(f => packed?.has(activeName(f)))
-      .map(f => ({
-        typeDef: f,
-        sqlExpression: dialect.sqlQuoteIdentifier(f.name),
-        rawName: f.name,
-      }));
-    if (ji.makeUniqueKey) {
-      fieldList.push({
-        typeDef: {type: 'string'},
-        sqlExpression: dialect.sqlQuoteIdentifier('__distinct_key'),
-        rawName: '__distinct_key',
-      });
-    }
-    return fieldList;
-  }
-
-  private selectUnnestedArray(ji: JoinInstance): Map<string, string> {
-    const sd = ji.queryStruct.structDef;
-    return ji.queryStruct.dialect.sqlSelectUnnestedArray(
-      ji.alias,
-      ji.getDialectFieldList(),
-      ji.makeUniqueKey,
-      sd.type === 'array' && isBasicArray(sd)
     );
   }
 

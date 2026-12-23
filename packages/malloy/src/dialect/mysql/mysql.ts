@@ -127,7 +127,13 @@ function malloyTypeToJSONTableType(malloyType: AtomicTypeDef): string {
         return 'DOUBLE';
       }
     case 'string':
-      return 'CHAR(255)'; // JSON_TABLE needs a length
+      // JSON_TABLE needs a length. Without a character set the column takes
+      // the connection's collation, which need not be a table's, and comparing
+      // the two is an error; utf8mb4's default is what a table gets by default.
+      // A table whose collation is another one the session also uses
+      // (utf8mb4_unicode_ci, say) gets that error; a query can compare with
+      // an explicit COLLATE.
+      return 'CHAR(255) CHARACTER SET utf8mb4';
     case 'boolean':
       // MySQL has no boolean; TINYINT(1) is only a spelling of TINYINT.
       return 'INT';
@@ -167,12 +173,18 @@ export class MySQLDialect extends Dialect {
   supportsNesting = true;
   experimental = false;
   supportsFullJoin = false;
+  // A condition in the ON of a parenthesized join which rejects NULLs from a
+  // join inside it lets MySQL make that join inner and carry its equalities
+  // out to the outer join, leaving the joins inside the parentheses with no
+  // condition: a cross join. A `where:` is written to hide the NULL
+  // rejection (`sqlParenthesizedJoinFilter`); an `on` which reads a join
+  // inside is refused.
+  supportsJoinOnItsOwnJoins = false;
   supportsPipelinesInViews = false;
   // MySQL materializes a CTE with GROUP BY, a window or LIMIT once per
   // query, and every tail query's stream has one.
   supportsTailQueries = true;
   readsNestedData = false;
-  supportsComplexFilteredSources = false;
   supportsArraysInData = false;
   // A query on an array computes one value, as a correlated subquery over
   // JSON_TABLE: MySQL has no lambdas. JSON_TABLE's argument cannot be a
@@ -451,11 +463,9 @@ export class MySQLDialect extends Dialect {
     return `COALESCE(${arraySQL}, JSON_ARRAY())`;
   }
 
-  sqlSelectAliasAsStruct(_alias: string, _fieldList: DialectFieldList) {
-    return 'MYSQL: Implement this';
-    // return `JSON_OBJECT(${physicalFieldNames
-    //   .map(name => `'${name.replace(/`/g, '')}', \`${alias}\`.${name}`)
-    //   .join(',')})`;
+  // See `supportsJoinOnItsOwnJoins`. In an ON, COALESCE changes nothing.
+  sqlParenthesizedJoinFilter(condition: string): string {
+    return `COALESCE(${condition}, FALSE)`;
   }
 
   // TODO: Check what this is.

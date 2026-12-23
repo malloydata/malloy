@@ -201,9 +201,10 @@ four expanded fields below; how it does both is in `lang/CONTEXT.md`,
 "Reference summaries: collection and expansion". This section is the contract
 the compiler reads: what an entry means, what a path is rooted at, and what the
 two readers do with it. The expanded summary is the single source of truth for
-"what does this query touch"; the compiler never walks expressions to find out,
-with one exception: which arrays a filtered join's subquery reads itself (see
-"Arrays beneath a filtered join"), which no segment's summary records.
+"what does this query touch"; the compiler doesn't walk expressions to find
+that out. How a join is written is another question: it depends on what the
+join's own `on` and `where:` read, which no segment's summary records per
+join, so the compiler reads those expressions (see "Parenthesized joins").
 
 ### Field usage entries
 
@@ -232,7 +233,7 @@ read by the compiler:
 | Field | What it holds |
 |---|---|
 | `expandedFieldUsage` | every field the segment reaches, transitively, source-rooted |
-| `activeJoins` | the joins needed, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked `inner` when the segment's filters require a match |
+| `activeJoins` | the joins needed, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked `inner` when the segment's filters require a match, and `unmatchedWithParent` when it can't match where the join above it doesn't |
 | `expandedGivenUsage` | every `GivenID` reachable from the segment |
 | `expandedUngroupings` | `all:`/`exclude:` ungroupings, path-adjusted through nests |
 
@@ -298,51 +299,61 @@ from `prepare()`, builds the join tree and decides what each join needs:
    aggregates read compute-only group sets" below).
 
 It reads no field names — each entry collapses to which join it is and whether
-that join needs a key. `QueryQuery.packedColumnsByJoin` is the reader that does
-use the names: it resolves each path to the column the innermost join on it has
-to supply, which is how a filtered join's subquery knows what to pack for each
-join below it. An array on a path is a column of the join above it, as a record
-is, so a path through an array, weak or not, needs the array itself.
+that join needs a key.
 
 **What the compiler reaches for that no entry names** is a join's distinct key
 (see "Distinct keys", below), so the SQL can read `two_0."ai"` with no
-expression in the query having named `ai`. When the key is a computed
-dimension the SQL reads not its name but the columns its expression reads, so
-anything deciding what a join must supply adds the primary key's own field
-usage, not the key's name.
+expression in the query having named `ai`.
 
 ### Paths and join aliases
 
 `FieldInstanceResultRoot.joins` is a `Map<string, JoinInstance>` keyed by **SQL
 alias** (`two_0`), not by Malloy path, so a consumer holding usage paths has to
-cross between the two. `addDependantPath` crosses one way with
-`getFieldByName(path)`; `packedColumnFor` crosses the other by walking the
-`QueryStruct` tree a name at a time, because it needs the join *and* the member
-of it, and because a record or an array on the path is a column of the join
-above it rather than a join of its own.
+cross between the two. `addDependantPath` crosses with
+`getFieldByName(path)`.
 
-### Arrays beneath a filtered join
+### Parenthesized joins
 
-A join with a `where:` (on a dialect with `supportsComplexFilteredSources`) is
-written as a subquery, and every join beneath it is packed into a struct
-column of that subquery. An array beneath it is unnested **outside** the
-subquery, from the packed column of the join above it, so its element and row
-number are columns of the outer query like any other array's. The exception is
-an array the subquery reads itself, in the filtered join's own `where:` or in
-the `on` or `where:` of a join inside it: that array, and any array inside it,
-is unnested **inside**, since the filter applies there. The subquery selects
-what the outer query reads of it, named the way the outer query refers to an
-unnested array (`Dialect.sqlSelectUnnestedArray`), so the outer query reads it
-as though the array were unnested there. Read from outside, such an array has
-only the elements the filter keeps.
+A join with joins of its own matches or doesn't as one unit: where it doesn't,
+its own joins are unmatched too. When each of them is proved to be
+(`ActiveJoin.unmatchedWithParent`), the join's `on` and `where:` read none
+of them, and none of them reads one of the join's arrays (a computed array has
+elements even where the join is unmatched), they are written after it, which
+gives the same rows. Otherwise they
+go inside parentheses with it (`parenthesizes` in `query_query.ts`). Each
+level is decided on its own.
 
-The placement is decided once per query (`placeArraysBeneathSubqueries`,
-read through `QueryQuery.arrayPlacement`), and two places must agree with it:
-`generateSQLJoinBlock` writes each array where it is placed, and selects what
-the outer query reads of the ones placed inside; and `packedColumnFor` packs
-the array's column into the join above it. Which arrays a subquery reads is
-found by walking the filter and `on` expressions (`arrayAliasesReadIn`),
-since no reference summary records them per join.
+```sql
+LEFT JOIN (
+  products AS ip_0
+  LEFT JOIN stock AS s_0 ON s_0.product_id = ip_0.id
+) ON (ip_0.id = base.product_id) AND (s_0.product_id IS NOT NULL)
+```
+
+The unit matches or doesn't as a whole. Where it doesn't, its own joins are
+unmatched too, whatever their `on`; an `inner` join inside narrows the unit,
+never the rows of the sources above; and its `on` and `where:` can read the
+joins inside. The parentheses have no alias, so the rest of the query reads
+`ip_0` and `s_0` as it would any join. An array of the join goes inside only
+when the join's `on` or `where:` reads it (below), so a join with no joins of
+its own, or only such arrays, is written inline, its `where:` in its `ON`.
+
+A `right` or `full` join can't keep a `where:` in its `ON`, and inside a
+parenthesized join it would lose its own rows; both are compile errors
+(`generateSQLJoinBlock`). MySQL needs a `where:` written differently there, and
+can't run an `on` which reads a join inside (`supportsJoinOnItsOwnJoins` in
+`mysql.ts`).
+
+### Arrays beneath a parenthesized join
+
+An array beneath a parenthesized join is unnested after it, so unnesting it
+cannot decide whether the join matched, unless the join reads the array in
+its `on` or `where:`, or a join inside it does; then the array, and any array
+inside it, is unnested inside (`placeArraysInParenthesizedJoins`, decided once
+per query). An array counts as read only where its elements are; an array
+named whole is a column of the join above it, read in place. Read from
+outside, an array unnested inside has only the elements the `where:` keeps.
+Databricks can't unnest inside a join (`supportsUnnestInParenthesizedJoin`).
 
 `this.firstSegment` is set in the `QueryQuery` constructor, so
 `this.firstSegment.expandedFieldUsage` is in hand in any method of the class,
@@ -362,7 +373,7 @@ writes its SQL. Where the key comes from depends on the struct:
   unmatched.
 - **an array** — its parent's key joined to the element's row number
   (`Dialect.sqlMakeUnnestKey`). It is never a column, so nothing can read an
-  array's key from a table or a packed struct.
+  array's key from a table.
 - **a record** — none of its own. A record is a column of its parent row, so it
   has that row's grain and that row's key.
 

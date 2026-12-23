@@ -173,7 +173,6 @@ export class TrinoDialect extends PostgresBase {
   orderByClause: OrderByClauseType = 'output_name';
   nullMatchesFunctionSignature = false;
   supportsSelectReplace = false;
-  supportsComplexFilteredSources = true;
   supportsTempTables = false;
   supportsCountApprox = true;
   supportsHyperLogLog = true;
@@ -302,29 +301,6 @@ export class TrinoDialect extends PostgresBase {
     }
   }
 
-  // A scalar element is the column `value` of the unnest named `alias`, read
-  // as `alias.value`, so it goes out as a ROW named `alias`; a record is
-  // already the column `alias`. The row number is its own column.
-  sqlSelectUnnestedArray(
-    alias: string,
-    fieldList: DialectFieldList,
-    needDistinctKey: boolean,
-    isArray: boolean
-  ): Map<string, string> {
-    const columns = new Map([
-      [alias, isArray ? this.sqlSelectAliasAsStruct(alias, fieldList) : alias],
-    ]);
-    if (needDistinctKey) {
-      const rowId = this.sqlFieldReference(
-        alias,
-        'table',
-        '__row_id',
-        'string'
-      );
-      columns.set(rowId, rowId);
-    }
-    return columns;
-  }
   private readonly lambdaArrays: LambdaArrayDialect = {
     size: a => `COALESCE(cardinality(${a}), 0)`,
     reduce: (a, init, acc, v, step, finish) =>
@@ -421,14 +397,6 @@ ${indent(sql)}
     const fields = fieldList.map(f => f.sqlExpression).join(', ');
     const definitions = this.buildTypeExpression(fieldList);
     return `SELECT CAST(ROW(${fields}) as ROW(${definitions})) FROM ${lastStageName}\n`;
-  }
-
-  sqlSelectAliasAsStruct(alias: string, fieldList: DialectFieldList): string {
-    const fields = fieldList
-      .map(f => `${alias}.${this.sqlQuoteIdentifier(f.rawName)}`)
-      .join(', ');
-    const definitions = this.buildTypeExpression(fieldList);
-    return `CAST(ROW(${fields}) as ROW(${definitions}))`;
   }
 
   // TODO(figutierrez): update.

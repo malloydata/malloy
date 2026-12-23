@@ -167,3 +167,116 @@ describe('joins a where: requires are inner', () => {
     });
   });
 });
+
+/**
+ * The joins the query's first segment marks as unmatched wherever the join
+ * above them is. `joins` are declared in `p`, which the query joins.
+ */
+function unmatchedWithParent(joins: string, select = 'p.c.astr'): string[] {
+  const m = model`
+    ##! experimental {join_types composite_sources parameters}
+    source: p_src is a extend {
+      dimension:
+        plus is ai + 1
+        never_null is ai ?? 0
+        constant is 1
+        picked is pick ai when abool else 1
+        rec is {n is ai}
+      ${joins}
+    }
+    run: a extend { join_one: p is p_src on p.ai = ai } -> { select: ${select} }
+  `;
+  expect(m).toTranslate();
+  const segment = m.translator.getQuery(0)?.pipeline[0];
+  if (segment === undefined || !isQuerySegment(segment)) {
+    throw new Error('expected a query segment');
+  }
+  return (segment.activeJoins ?? [])
+    .filter(j => j.unmatchedWithParent)
+    .map(j => j.path.join('.'));
+}
+
+describe('joins which are unmatched wherever the join above them is', () => {
+  test.each([
+    ['a key', 'join_one: c is a on c.ai = ai'],
+    ['with', 'join_one: c is a extend {primary_key: ai} with ai'],
+    ['a key and more', 'join_one: c is a on c.ai = ai and c.af > 0'],
+    ['a key and a function', 'join_one: c is a on c.ai = ai and abs(af) = 1'],
+    [
+      'or, each side reading the parent',
+      'join_one: c is a on c.ai = ai or c.af = af',
+    ],
+    ['a dimension NULL passes through', 'join_one: c is a on c.ai = plus'],
+    ['a join_cross with a key', 'join_cross: c is a on c.ai = ai'],
+    [
+      'a filtered child',
+      'join_one: c is a extend {where: af > 0} on c.ai = ai',
+    ],
+  ])('proved: %s', (_name, joins) => {
+    expect(unmatchedWithParent(joins)).toEqual(['p.c']);
+  });
+  test.each([
+    ['on true', 'join_one: c is a on true'],
+    ['a join_cross', 'join_cross: c is a'],
+    ['the parent not read', 'join_one: c is a on c.ai = 1'],
+    ['!=', 'join_one: c is a on c.ai != ai'],
+    ['??', 'join_one: c is a on c.ai = (ai ?? 0)'],
+    [
+      'a dimension which is never NULL',
+      'join_one: c is a on c.ai = never_null',
+    ],
+    ['a constant dimension', 'join_one: c is a on c.ai = constant'],
+    ['a pick in a dimension', 'join_one: c is a on c.ai = picked'],
+    ['a computed record', 'join_one: c is a on c.ai = rec.n'],
+    ['or is null', 'join_one: c is a on c.ai = ai or ai is null'],
+    ['a function call', 'join_one: c is a on c.ai = abs(ai)'],
+    ['a declared inner', 'join_one: c is a inner on c.ai = ai'],
+    ['a declared right', 'join_one: c is a right on c.ai = ai'],
+  ])('not proved: %s', (_name, joins) => {
+    expect(unmatchedWithParent(joins)).toEqual([]);
+  });
+  test('each level is decided on its own', () => {
+    const c = (on: string, dOn: string) =>
+      unmatchedWithParent(
+        `join_one: c is a extend { join_one: d is a on ${dOn} } on ${on}`,
+        'p.c.d.astr'
+      );
+    expect(c('c.ai = ai', 'd.ai = ai')).toEqual(['p.c', 'p.c.d']);
+    expect(c('c.ai = ai', 'true')).toEqual(['p.c']);
+    expect(c('true', 'd.ai = ai')).toEqual(['p.c.d']);
+  });
+  test('through a sibling', () => {
+    const c = (siblingOn: string, on: string) =>
+      unmatchedWithParent(
+        `join_one: s is a on ${siblingOn} join_one: c is a on ${on}`
+      );
+    expect(c('s.ai = ai', 'c.ai = s.ai')).toEqual(['p.s', 'p.c']);
+    expect(c('true', 'c.ai = s.ai')).toEqual([]);
+    expect(c('s.ai = ai', 'c.ai = s.ai or s.ai is null')).toEqual(['p.s']);
+  });
+  test("a composite source's key, as the query resolves it", () => {
+    const select = (field: string) => {
+      const m = model`
+        ##! experimental.composite_sources
+        source: stored is a extend { dimension: x is 1 }
+        source: computed is a extend { except: ai } extend {
+          dimension: ai is af ?? 0, y is 1
+        }
+        source: p_src is compose(stored, computed) extend {
+          join_one: c is a on c.ai = ai
+        }
+        run: a extend { join_one: p is p_src on p.af = af } -> {
+          select: p.c.astr, p.${field}
+        }
+      `;
+      expect(m).toTranslate();
+      const segment = m.translator.getQuery(0)?.pipeline[0];
+      return segment && isQuerySegment(segment) ? segment.activeJoins : [];
+    };
+    expect(select('x')).toEqual([
+      {path: ['p']},
+      {path: ['p', 'c'], unmatchedWithParent: true},
+    ]);
+    expect(select('y')).toEqual([{path: ['p']}, {path: ['p', 'c']}]);
+  });
+});

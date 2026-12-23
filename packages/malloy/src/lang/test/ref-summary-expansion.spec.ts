@@ -408,7 +408,11 @@ describe('reference summary expansion', () => {
             }
             run: s -> { select: t.astr, e is astruct.column }
           `)
-        ).toEqual([{path: ['astruct']}, {path: ['t']}, {path: ['t', 'c']}]);
+        ).toEqual([
+          {path: ['astruct']},
+          {path: ['t']},
+          {path: ['t', 'c'], unmatchedWithParent: true},
+        ]);
       });
       it('its own record, and another join through a dimension', () => {
         expect(

@@ -62,6 +62,55 @@ export function markInnerJoins(
   );
 }
 
+/**
+ * Marks each active join which is unmatched wherever the join above it is.
+ *
+ * That holds when its `on` can't be true with the join above unmatched. The
+ * proof can go through a sibling: an `on` which can't be true with that
+ * sibling unmatched, where the sibling is itself unmatched with the join
+ * above them both. Siblings an `on` reads come earlier in `activeJoins`, so
+ * one pass finds them all.
+ *
+ * Only a left join is marked. A join declared inner drops the row it doesn't
+ * match, and a right or full join writes rows of its own.
+ */
+export function markUnmatchedWithParent(
+  activeJoins: ActiveJoin[],
+  lookup: (path: string[]) => FieldDef | undefined
+): ActiveJoin[] {
+  const walker = new NullWalker(lookup);
+  const marked = new Set<string>();
+  return activeJoins.map((j): ActiveJoin => {
+    const parent = j.path.slice(0, -1);
+    const above = parent.length > 0 ? lookup(parent) : undefined;
+    const def = lookup(j.path);
+    if (
+      above === undefined ||
+      !isSourceDef(above) ||
+      def === undefined ||
+      !isLeftJoinedSource(def) ||
+      !isJoined(def) ||
+      def.onExpression === undefined
+    ) {
+      return j;
+    }
+    // What is beneath an unmatched join is unmatched too, however it is
+    // written, so a path beneath a marked sibling proves as much as the
+    // sibling does.
+    const parentKey = joinKey(parent);
+    const proved = [...walker.rejects(def.onExpression, parent).values()].some(
+      path =>
+        joinKey(path) === parentKey ||
+        (path.length > parent.length &&
+          joinKey(path.slice(0, parent.length)) === parentKey &&
+          marked.has(joinKey(path.slice(0, parent.length + 1))))
+    );
+    if (!proved) return j;
+    marked.add(joinKey(j.path));
+    return {...j, unmatchedWithParent: true};
+  });
+}
+
 function findRequiredJoins(
   filters: FilterCondition[],
   lookup: (path: string[]) => FieldDef | undefined
