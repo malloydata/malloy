@@ -597,6 +597,14 @@ function equality(
           from: [lhs, rhs],
         });
       }
+      const dialect = fs.dialectObj();
+      if (dialect && !dialect.supportsRegexpMatch) {
+        const pattern = rhs.type === 'regular expression' ? right : left;
+        return pattern.loggedErrorExpr('regexp-match-unsupported', {
+          dialect: dialect.name,
+          op,
+        });
+      }
       value = op === '!~' ? {node: 'not', e: regexCmp} : regexCmp;
     } else {
       const noCompare = booleanAgainstString(left, lhs, rhs);

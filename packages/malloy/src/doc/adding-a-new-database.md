@@ -53,6 +53,8 @@ Create `packages/malloy/src/dialect/{name}/` with four files:
 
 **Booleans** (`booleanType`): If your database has conditions but no boolean value, set `booleanType = 'none'`; [boolean-none.md](boolean-none.md) says what Malloy then accepts and refuses. `sqlTypeToMalloyType` maps no type to boolean. A standard library function with a boolean result is written as a condition in `function_overrides.ts`: `starts_with(carrier, 'A')` is `LEFT(carrier, LEN('A')) = 'A'`. The base `Dialect` writes `true` and `false` as `(1=1)` and `(1=0)`.
 
+**Regular expressions** (`supportsRegexpMatch`): If your database can't match a string against a regular expression, set `supportsRegexpMatch = false`. The translator then refuses `x ~ r'...'` where it is written, and `sqlRegexpMatch` is never reached.
+
 ## Step 2: Implement the Connection
 
 Create `packages/malloy-db-{name}/`. See [connection CONTEXT.md](../connection/CONTEXT.md) for the interface hierarchy and implementation patterns.

@@ -133,6 +133,7 @@ type MessageParameterTypes = {
   'array-query-not-in-place': string;
   'experimental-dialect-not-enabled': {dialect: string};
   'nesting-unsupported': {dialect: string};
+  'regexp-match-unsupported': {dialect: string; op: string};
   'boolean-value-unsupported': {dialect: string; where: string; hint: string};
   'wildcard-omits-boolean': {
     dialect: string;
@@ -523,7 +524,10 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
   }),
   'experimental-dialect-not-enabled': e =>
     `Requires compiler flag '##! experimental.dialect.${e.dialect}'`,
-  'nesting-unsupported': e => `'${e.dialect}' does not support nested queries`,
+  'nesting-unsupported': e =>
+    `'${e.dialect}' does not support nested queries; write a flat query, with the fields of both levels in one 'group_by:'`,
+  'regexp-match-unsupported': e =>
+    `'${e.dialect}' does not support matching a regular expression; match a string with % wildcards, as in ${e.op} '%text%'`,
   'boolean-value-unsupported': e =>
     `'${e.dialect}' does not support a boolean ${e.where}; ${e.hint}`,
   'wildcard-omits-boolean': e =>
