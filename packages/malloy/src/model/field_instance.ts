@@ -596,7 +596,9 @@ export class FieldInstanceResultRoot extends FieldInstanceResult {
     array: QueryStruct,
     arraySQL: string,
     pipeline: PipeSegment[],
-    at: DocumentLocation | undefined
+    at: DocumentLocation | undefined,
+    // The timezone of the query the array query is in, for its stages.
+    queryTimezone: string | undefined
   ) => string;
 
   constructor(turtleDef: TurtleDef) {
