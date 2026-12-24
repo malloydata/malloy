@@ -384,6 +384,7 @@ export class ExprDuration extends ExpressionDef {
 
   protected computeExpression(fs: FieldSpace): ExprValue {
     const num = this.n.getExpression(fs);
+    this.logError('duration-as-value', 'Duration is not a value');
     return computedErrorExprValue({
       dataType: {type: 'duration'},
       error: 'Duration is not a value',
