@@ -490,6 +490,10 @@ describe('custom error messages', () => {
     test('a block ending in a backslash is closed', () => {
       expect('source: s is _db_.sql("""SELECT 1 -- \\""")').toParse();
     });
+
+    test('a block ending in a percent is closed', () => {
+      expect('source: s is _db_.sql("""SELECT 1 -- 100%""")').toParse();
+    });
   });
 
   describe('a bare \\r is an ordinary character in line rules', () => {

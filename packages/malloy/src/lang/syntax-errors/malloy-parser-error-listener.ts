@@ -357,7 +357,7 @@ export class MalloyLexerErrorListener implements ANTLRErrorListener<number> {
     _e: unknown
   ): void {
     const errAt = {line: line - 1, character: charPositionInLine};
-    const message = 'Unrecognized text';
+    const message = 'Unrecognized text. This is likely a compiler bug.';
     this.messages.log(
       makeLogMessage(
         'syntax-error',

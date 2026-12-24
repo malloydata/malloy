@@ -235,8 +235,9 @@ function stripTrailingNewline(s: string): string {
 /**
  * Annotation note text is normalized to LF line endings, so a block's stored
  * text and content are identical regardless of the source's CRLF/LF style.
- * The lexer keeps the source `\r` in token text (it sits at line ends, after a
- * line's content); this is where it is dropped.
+ * The lexer keeps the source `\r` in token text; this is where the `\r` of a
+ * CRLF line ending is dropped. A bare `\r` elsewhere in a line is content and
+ * stays.
  */
 function normalizeEol(s: string): string {
   return s.replace(/\r\n/g, '\n');
