@@ -296,8 +296,12 @@ class GranularLiteral extends TimeLiteral {
       reading = asTimestamp;
     }
 
-    if (reading.range && isTemporalType(testValue.type)) {
-      const rangeType = testValue.type;
+    const rangeType = reading.moment.type;
+    if (
+      reading.range &&
+      isTemporalType(testValue.type) &&
+      isTemporalType(rangeType)
+    ) {
       const range = new Range(
         new ExprTime(rangeType, reading.moment.value),
         new ExprTime(rangeType, reading.range.end.value)
