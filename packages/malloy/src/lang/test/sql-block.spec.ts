@@ -119,6 +119,31 @@ describe('connection sql()', () => {
   });
 
   describe('interpolations in sql blocks', () => {
+    function selectStr(sql: string): string | undefined {
+      const m = new TestTranslator(
+        `run: _db_.sql("""${sql}""") -> { select: * }`
+      );
+      expect(m).toParse();
+      return m.translate().compileSQL?.selectStr;
+    }
+    test.each(['"', '""', '%', '%%', '"%', '%"', '""%""'])(
+      'interpolation directly after %s',
+      before => {
+        const sql = selectStr(
+          `SELECT '${before}%{ a -> { select: astr } }' as s`
+        );
+        expect(sql).toMatch(/^SELECT '["%]+\(?SELECT .*' as s$/s);
+        expect(sql).toContain(`SELECT '${before}`);
+        expect(sql).not.toContain('%{');
+      }
+    );
+    test.each(['%', '%%', '"%', '""%'])('sql block can end in %s', end => {
+      expect(selectStr(`${selStmt} --${end}`)).toBe(`${selStmt} --${end}`);
+    });
+    test.each(['', '"', '""', '%'])('escaped %%{ after %j is text', before => {
+      const sql = `SELECT '${before}\\%{ a }' as s`;
+      expect(selectStr(sql)).toBe(sql);
+    });
     test('non-persistable source in interpolation fails', () => {
       expect('source: wrapper is _db_.sql("""SELECT * FROM %{ a }""")').toLog(
         errorMessage('Source is not persistable, cannot be used in SQL')
