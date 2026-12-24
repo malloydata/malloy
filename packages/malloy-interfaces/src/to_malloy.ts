@@ -675,11 +675,9 @@ function annotationToFragments(annotation: Malloy.Annotation): Fragment[] {
     ? 'it does not start with #'
     : text.startsWith('##')
       ? '## marks a model annotation'
-      : text.includes('\r')
-        ? 'it contains a carriage return that is not part of a line ending'
-        : !isBlock && text.includes('\n')
-          ? 'a multi-line annotation must start with #|'
-          : undefined;
+      : !isBlock && text.includes('\n')
+        ? 'a multi-line annotation must start with #|'
+        : undefined;
   if (problem !== undefined) {
     throw new Error(
       `Annotation ${JSON.stringify(annotation.value)} cannot be written as an object annotation: ${problem}`

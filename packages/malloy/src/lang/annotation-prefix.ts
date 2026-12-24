@@ -81,11 +81,12 @@ export function parsePrefix(text: string): ParsedPrefix {
   // 1. Split prefix from content at the first whitespace. The single separator
   //    character is excluded from the content.
   //    `\r` is in the class because Windows line endings put a `\r` right before
-  //    the `\n` at every line end (the lexer keeps `\r` out of line *content*),
-  //    so on a content-less prefix like `#(docs)\r\n` the `\r` must not be pulled
-  //    into the routing. We split on it rather than mutating the text, so source
-  //    offsets stay intact for error mapping; any line-ending bytes remain in the
-  //    content, which is faithful to source and harmless to payload parsers.
+  //    the `\n` at every line end, so on a content-less prefix like
+  //    `#(docs)\r\n` the `\r` must not be pulled into the routing. A bare `\r`
+  //    can also sit anywhere in a line; it ends the prefix the same way. We
+  //    split on it rather than mutating the text, so source offsets stay
+  //    intact for error mapping; any line-ending bytes remain in the content,
+  //    which is faithful to source and harmless to payload parsers.
   const boundary = text.search(/[ \t\r\n]/);
   const prefix = boundary === -1 ? text : text.slice(0, boundary);
   const contentIndex = boundary === -1 ? text.length : boundary + 1;
