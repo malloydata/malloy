@@ -53,6 +53,7 @@ export abstract class FieldReference
 {
   readonly isNoteableObj = true;
   ownAnnotation?: AnnotationsDef;
+  exprSrc?: string;
 
   constructor(names: FieldName[]) {
     super(names);
@@ -128,7 +129,11 @@ export abstract class FieldReference
     const renamedRef = new ExpressionFieldReference(
       this.list.map(n => new FieldName(n.refString))
     );
-    const decl = new declCtor(new ExprIdReference(renamedRef), autoName);
+    const decl = new declCtor(
+      new ExprIdReference(renamedRef),
+      autoName,
+      this.exprSrc
+    );
     if (this.ownAnnotation) {
       decl.ownAnnotation = this.ownAnnotation;
     }
