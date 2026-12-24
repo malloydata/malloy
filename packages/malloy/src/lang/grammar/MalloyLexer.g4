@@ -284,16 +284,19 @@ UNEXPECTED_CHAR: .;
 
 mode SQL_MODE;
 
+// A SQL_CHAR never takes the first characters of a %{ or a """, so both are
+// found when they directly follow a quote or a percent sign.
+fragment SQL_QUOTES: '"' '"'?;
+fragment SQL_PERCENT: SQL_QUOTES? '%';
 fragment SQL_CHAR
   : '\\' .
   | ~[%"]
-  | '"' ~'"'
-  | '""' ~'"'
-  | '%' ~'{'
+  | SQL_PERCENT* SQL_QUOTES ('\\' . | ~[%"])
+  | SQL_PERCENT+ ('\\' . | ~[%"{])
   ;
 
-OPEN_CODE: SQL_CHAR*? '%{' -> pushMode(DEFAULT_MODE);
-SQL_END: SQL_CHAR*? '"""' -> popMode;
+OPEN_CODE: SQL_CHAR*? SQL_PERCENT+ '{' -> pushMode(DEFAULT_MODE);
+SQL_END: SQL_CHAR*? SQL_PERCENT* '"""' -> popMode;
 
 mode BLOCK_ANNOTATION_MODE;
 
