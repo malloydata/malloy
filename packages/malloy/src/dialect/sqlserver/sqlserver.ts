@@ -283,6 +283,11 @@ export class SQLServerDialect extends Dialect {
     return `CROSS JOIN (VALUES ${rows.join(',')}) AS group_set(group_set)`;
   }
 
+  // AVG answers in its operand's type: the average of an INT column is an INT
+  sqlAvg(value: string): string {
+    return `AVG(CAST(${value} AS ${this.defaultNumberType}))`;
+  }
+
   sqlAnyValue(_groupSet: number, fieldName: string): string {
     return `MAX(${fieldName})`;
   }
