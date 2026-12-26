@@ -283,6 +283,16 @@ export class SQLServerDialect extends Dialect {
     return `CROSS JOIN (VALUES ${rows.join(',')}) AS group_set(group_set)`;
   }
 
+  // AVG answers in its operand's type: the average of an INT column is an INT.
+  // Only numeric operands are cast, so a string or temporal operand is still
+  // refused by AVG as it is today.
+  sqlAvg(value: string, valueType?: AtomicTypeDef): string {
+    if (valueType === undefined || valueType.type === 'number') {
+      return `AVG(CAST(${value} AS ${this.defaultNumberType}))`;
+    }
+    return `AVG(${value})`;
+  }
+
   sqlAnyValue(_groupSet: number, fieldName: string): string {
     return `MAX(${fieldName})`;
   }

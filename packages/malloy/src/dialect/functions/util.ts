@@ -41,6 +41,11 @@ export function arg(name: string): Expr {
   return {node: 'function_parameter', name};
 }
 
+/** AVG of a value, which the dialect writes. */
+export function sqlAvg(e: Expr): Expr {
+  return {node: 'sqlAvg', e};
+}
+
 export function spread(
   e: Expr,
   prefix: string | undefined = undefined,

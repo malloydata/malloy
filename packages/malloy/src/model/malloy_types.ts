@@ -103,6 +103,7 @@ export type Expr =
   | ArrayLiteralNode
   | FunctionOrderBy
   | GenericSQLExpr
+  | SqlAvgExpr
   | NullNode
   | CaseExpr
   | InCompareExpr
@@ -440,6 +441,14 @@ export interface GenericSQLExpr extends ExprWithKids {
   node: 'genericSQLExpr';
   kids: {args: Expr[]};
   src: string[];
+}
+
+/**
+ * AVG of `e`, written by the dialect's `sqlAvg`, which receives the value's
+ * Malloy type as this node's `typeDef`.
+ */
+export interface SqlAvgExpr extends ExprE {
+  node: 'sqlAvg';
 }
 
 export interface NullNode extends ExprLeaf {

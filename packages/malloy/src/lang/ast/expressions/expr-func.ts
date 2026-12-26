@@ -67,7 +67,7 @@ import {
 } from '../types/forms';
 import {FieldName, aggregateOperandSpace} from '../types/field-space';
 import type {SQLExprElement} from '../../../model/utils';
-import {composeSQLExpr} from '../../../model/utils';
+import {composeSQLExpr, exprWalk} from '../../../model/utils';
 import * as TDU from '../typedesc-utils';
 import {mergeRefSummaries} from '../../composite-source-utils';
 import type {AnyMessageCodeAndParameters} from '../../parse-log';
@@ -590,7 +590,14 @@ export class ExprFunc extends ExpressionDef {
           selectedGranularity(overload, args)
         ),
         expressionType,
-        value,
+        value:
+          value.node === 'function_call' &&
+          isAtomic(type) &&
+          Object.values(value.overload.dialect).some(d =>
+            Array.from(exprWalk(d.e)).some(n => n.node === 'sqlAvg')
+          )
+            ? {...value, typeDef: TD.atomicDef(type)}
+            : value,
         evalSpace,
         refSummary,
         ungroupings,
