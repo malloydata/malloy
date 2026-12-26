@@ -224,6 +224,21 @@ describe('string filter expressions', () => {
       select: nm; order_by: nm asc
     }`).toEqualResult(abcTestModel, got('abc'));
   });
+  test.each([
+    ['null | d%; %f', 'def'],
+    ['null | (d%; %f)', 'def,z-null'],
+    ['a%, def; %f', 'def'],
+    ['a%, d%; %f', 'def'],
+    ['%f; a%, abc', 'abc'],
+    ['a% | d%, -abc', 'def'],
+    ['a% | (d%, -abc)', 'abc,def'],
+  ])('left to right: %s', async (filter, expected) => {
+    await expect(`
+    run: abc -> {
+      where: s ~ f'${filter}'
+      select: nm; order_by: nm asc
+    }`).toEqualResult(abcTestModel, got(expected));
+  });
 });
 
 describe('numeric filter expressions', () => {
@@ -408,6 +423,23 @@ describe('numeric filter expressions', () => {
           where: n ~ f'not null and not 0,1,2'
           select: n; order_by: n asc
         }`).toEqualResult(numsTestModel, [{n: 3}, {n: 4}]);
+  });
+  test.each([
+    ['null or > 2 and < 4', ['3']],
+    ['null or (> 2 and < 4)', ['3', 'null']],
+    ['> 2 and < 4 or null', ['3', 'null']],
+    ['1 or 3 and > 2', ['3']],
+    ['not [1 to 3] and > 2', ['4']],
+    ['< 3 and not [1 to 3]', ['0']],
+  ])('left to right: %s', async (filter, expected) => {
+    await expect(`
+        run: nums -> {
+          where: n ~ f'${filter}'
+          select: t; order_by: t asc
+        }`).toEqualResult(
+      numsTestModel,
+      expected.map(t => ({t}))
+    );
   });
 });
 
@@ -750,6 +782,27 @@ describe('temporal filters', () => {
       '2001-01-01 00:00:00'
     );
     await expect('run: rangeQuery').toMatchRows(rangeQuery, inRange);
+  });
+  describe.each([
+    ['null or after 2000 and before 2002', inRange],
+    ['null or (after 2000 and before 2002)', [...inRange, {n: 'z-null'}]],
+    ['not 2001 and after 2001', [{n: 'post-range'}]],
+    ['before 2002 and not 2001', [{n: 'before'}]],
+  ])('left to right: %s', (filter, expected) => {
+    test('date', async () => {
+      const range = mkDateRange('2001-01-01', '2002-01-01');
+      await expect(`
+        run: range + { where: t ~ f'${filter}' }
+      `).toMatchRows(range, expected);
+    });
+    test('timestamp', async () => {
+      const rangeQuery = mkRangeQuery(
+        `f'${filter}'`,
+        '2001-01-01 00:00:00',
+        '2002-01-01 00:00:00'
+      );
+      await expect('run: rangeQuery').toMatchRows(rangeQuery, expected);
+    });
   });
   test('2 days', async () => {
     nowIs('2001-01-15 12:00:00');

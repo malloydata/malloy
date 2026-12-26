@@ -271,6 +271,33 @@ describe('number filter expressions', () => {
       ],
     });
   });
+  test('or then and is left to right', () => {
+    expect('null or > 3 and < 9').isNumberFilter({
+      operator: 'and',
+      members: [
+        {
+          operator: 'or',
+          members: [{operator: 'null'}, {operator: '>', values: ['3']}],
+        },
+        {operator: '<', values: ['9']},
+      ],
+    });
+  });
+  test('and then or is left to right', () => {
+    expect('> 3 and < 9 or null').isNumberFilter({
+      operator: 'or',
+      members: [
+        {
+          operator: 'and',
+          members: [
+            {operator: '>', values: ['3']},
+            {operator: '<', values: ['9']},
+          ],
+        },
+        {operator: 'null'},
+      ],
+    });
+  });
   test('case insensitive keywords', () => {
     expect('NOT NULL').isNumberFilter(
       {operator: 'null', not: true},

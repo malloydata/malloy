@@ -2,6 +2,8 @@
 
 There is a unique filter language for each filterable data type. The documentation-bRoKeN-lInK describes the various languages.
 
+Clauses joined by a combining operator (`and` and `or`, or `,` `;` and `|` for strings) are evaluated left to right. No combining operator has precedence over another; grouping any other way takes parentheses.
+
 # Grammars
 
 `malloy-filter` uses [peggy](https://peggyjs.org/) to generate parsers for each sub language. The grammars are in `src/grammars/`.

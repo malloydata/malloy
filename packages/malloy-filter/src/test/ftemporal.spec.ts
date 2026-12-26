@@ -513,6 +513,21 @@ describe('temporal filter expressions', () => {
         'starting tomorrow and after yesterday'
       );
     });
+    test('or then and is left to right', () => {
+      expect('null or after yesterday and before tomorrow').isTemporalFilter({
+        operator: 'and',
+        members: [
+          {
+            operator: 'or',
+            members: [
+              {operator: 'null'},
+              {operator: 'after', after: {moment: 'yesterday'}},
+            ],
+          },
+          {operator: 'before', before: {moment: 'tomorrow'}},
+        ],
+      });
+    });
     test('three-way or', () => {
       expect('today or tomorrow or yesterday').isTemporalFilter({
         operator: 'or',
