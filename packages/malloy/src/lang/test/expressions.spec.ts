@@ -92,6 +92,22 @@ describe('expressions', () => {
     expect(expr`[${'2 days'}]`).toLog(noValue);
   });
 
+  test('an error left of a duration is not blamed on the duration', () => {
+    const noField = errorMessage("'missing' is not defined");
+    expect(expr`${'missing'} + 2 days`).toLog(noField);
+    expect(expr`${'missing'} - 2 days`).toLog(noField);
+    expect(expr`astr + ${'2 days'}`).toLog(
+      errorMessage("'duration' Can't use type string")
+    );
+    expect(expr`${'missing'} + ${'badref'} days`).toLog(
+      noField,
+      errorMessage("'badref' is not defined")
+    );
+    expect(
+      markSource`source: j is a extend { join_one: b on ${'missing'} = 2 days }`
+    ).toLog(noField);
+  });
+
   test('field name', () => {
     expect(expr`astr`).compilesTo('astr');
   });
