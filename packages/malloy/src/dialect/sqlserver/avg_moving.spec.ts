@@ -45,13 +45,17 @@ describe('sqlserver avg_moving', () => {
   });
 
   test.each(['astr', 'ad', 'ats'])(
-    'leaves the non-numeric %s value uncast, so the server refuses it as before',
+    'leaves the non-numeric %s value uncast in AVG',
     value => {
-      expect(averageSQL('_mssql_', nonNumeric(value))).not.toContain('CAST(');
+      const sql = averageSQL('_mssql_', nonNumeric(value));
+      expect(sql).toContain('AVG(');
+      expect(sql).not.toContain('CAST(');
     }
   );
 
   test('duckdb keeps its plain AVG', () => {
-    expect(averageSQL('_db_', numeric)).toMatch(/AVG\(.*\) OVER\(/);
+    const sql = averageSQL('_db_', numeric);
+    expect(sql).toMatch(/AVG\(.*\) OVER\(/);
+    expect(sql).not.toContain('CAST(');
   });
 });
