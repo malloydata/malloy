@@ -77,29 +77,33 @@ describe('a filter which is not a boolean', () => {
     errorMessage(`Filter expression must have boolean value, ${what}`);
   test('a number field gets a comparison', () => {
     expect(model`run: a -> { where: ${'ai'}; select: astr }`).toLog(
-      notBoolean("'ai' is type number; compare it, as in ai = 1")
+      notBoolean('not number; compare the field to a value, as in ai = 1')
     );
   });
   test('a string field gets a comparison', () => {
     expect(model`run: a -> { where: ${'astr'}; select: ai }`).toLog(
-      notBoolean("'astr' is type string; compare it, as in astr = 'value'")
+      notBoolean(
+        "not string; compare the field to a value, as in astr = 'value'"
+      )
     );
   });
   test('any other field gets its type', () => {
     expect(model`run: a -> { where: ${'ad'}; select: ai }`).toLog(
-      notBoolean("'ad' is type date")
+      notBoolean('not date')
     );
   });
   test('an expression gets its type', () => {
     expect(model`run: a -> { where: ${'ai + 1'}; select: ai }`).toLog(
-      notBoolean('not type number')
+      notBoolean('not number')
     );
   });
   test('in a filtered aggregate, by the path of a joined field', () => {
     expect(model`
       source: j is a extend { join_one: b on b.astr = astr; measure: n is count() }
       run: j -> { aggregate: x is n { where: ${'b.ai'} } }
-    `).toLog(notBoolean("'b.ai' is type number; compare it, as in b.ai = 1"));
+    `).toLog(
+      notBoolean('not number; compare the field to a value, as in b.ai = 1')
+    );
   });
   test('the comparison is accepted', () => {
     expect(

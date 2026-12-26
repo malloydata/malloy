@@ -279,7 +279,7 @@ type MessageParameterTypes = {
   'group-by-view': string;
   'group-by-analytic': string;
   'group-by-aggregate': string;
-  'non-boolean-filter': string;
+  'non-boolean-filter': {filterType: string; field?: string};
   'analytic-in-having': string;
   'source-field-in-having': string;
   'output-field-in-aggregate': string;
@@ -577,6 +577,13 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
     `Case then type ${e.thenType} does not match return type ${e.returnType}`,
   'case-else-type-does-not-match': e =>
     `Case else type ${e.elseType} does not match return type ${e.returnType}`,
+  'non-boolean-filter': e => {
+    const message = `Filter expression must have boolean value, not ${e.filterType}`;
+    const example = {number: '1', string: "'value'"}[e.filterType];
+    return e.field && example
+      ? `${message}; compare the field to a value, as in ${e.field} = ${example}`
+      : message;
+  },
   'case-when-must-be-boolean': e =>
     `Case when expression must be boolean, not ${e.whenType}`,
   'case-when-type-does-not-match': e =>
