@@ -51,7 +51,7 @@ export class QueryModelImpl implements QueryModel, ModelRootInterface {
   loadModelFromDef(modelDef: ModelDef): void {
     if (modelDef.irVersion !== IR_VERSION) {
       throw new MalloyCompileError(
-        `This model was translated by a version of Malloy whose IR is version ${modelDef.irVersion ?? 'none'}, and this one reads version ${IR_VERSION}; translate it again`,
+        `The model's IR version is ${modelDef.irVersion ?? '(missing)'} and this version of Malloy reads IR version ${IR_VERSION}; translate the model again from its source`,
         'compiler-ir-version',
         undefined
       );

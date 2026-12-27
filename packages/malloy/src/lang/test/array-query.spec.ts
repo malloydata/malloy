@@ -34,7 +34,7 @@ describe('array queries', () => {
       },
     });
     // The array is read as a column of the row, not unnested.
-    expect(segment.activeJoins).toEqual([]);
+    expect(segment.joinTree).toEqual([]);
   });
 
   test('what the query reads is a weak reference through the array', () => {
@@ -66,7 +66,7 @@ describe('array queries', () => {
     for (const usage of segment.expandedFieldUsage ?? []) {
       expect(usage.uniqueKeyRequirement).toBeUndefined();
     }
-    expect(segment.activeJoins).toEqual([]);
+    expect(segment.joinTree).toEqual([]);
   });
 
   test('an array an array query made is joined without the array it read', () => {
@@ -84,7 +84,7 @@ describe('array queries', () => {
     }
     // `doubled` is unnested, to sum its elements; `astruct`, which it was
     // made from in place, is not.
-    expect(segment.activeJoins).toEqual([{path: ['doubled']}]);
+    expect(segment.joinTree).toEqual([{path: ['doubled']}]);
   });
 
   test('a path read both in place and through a join is a join', () => {
@@ -105,7 +105,7 @@ describe('array queries', () => {
       u => u.path.join('.') === 'astruct.column'
     );
     expect(column?.inPlaceDepth).toBeUndefined();
-    expect(segment.activeJoins).toEqual([{path: ['astruct']}]);
+    expect(segment.joinTree).toEqual([{path: ['astruct']}]);
   });
 
   test('where the dialect returns no arrays, only one value', () => {

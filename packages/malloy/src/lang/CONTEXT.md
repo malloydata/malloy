@@ -209,7 +209,7 @@ references. The translator builds it in three steps:
    reference to what it depends on, a computed field's own references and an
    activated join's `on` and `where:`, until the tree closes.
 3. **Derivation.** From the closed tree it writes the segment's four expanded
-   fields for the compiler: `expandedFieldUsage`, `activeJoins` (the join
+   fields for the compiler: `expandedFieldUsage`, `joinTree` (the join
    tree: which joins are active, in the order the SQL writes them, and how
    each is written), `expandedGivenUsage` and
    `expandedUngroupings`. A distinct-key requirement or window-function use
@@ -223,7 +223,7 @@ references. The translator builds it in three steps:
    these marks, and from what each join's `on` and `where:` read, which joins
    are written as parenthesized units and where each array is unnested.
 
-**Join order.** The SQL writes the joins in `activeJoins` order, so the order
+**Join order.** The SQL writes the joins in `joinTree` order, so the order
 is decided here (`findActiveJoins`). The one exception: an array beneath a
 unit which no join reads is written after the outermost unit
 (`ActiveJoin.afterUnit`). Each path is listed with its children right after it.

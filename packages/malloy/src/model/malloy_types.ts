@@ -1459,7 +1459,7 @@ export interface ActiveJoin {
 
 export interface SegmentUsageSummary {
   /** The top of the segment's join tree, in the order the SQL writes it. */
-  activeJoins?: ActiveJoin[];
+  joinTree?: ActiveJoin[];
   expandedFieldUsage?: FieldUsage;
   expandedGivenUsage?: GivenUsage;
   expandedUngroupings?: AggregateUngrouping[];
@@ -2144,7 +2144,6 @@ export interface DependencyTree {
   [url: string]: DependencyTree;
 }
 
-/** Result of parsing a model file */
 /**
  * The shape of the IR the compiler reads. A change that would let a `ModelDef`
  * written by an older translator be read wrongly increments it. The compiler
@@ -2153,6 +2152,7 @@ export interface DependencyTree {
  */
 export const IR_VERSION = 2;
 
+/** Result of parsing a model file */
 export interface ModelDef {
   /** {@link IR_VERSION} of the translator that wrote this model. */
   irVersion: number;

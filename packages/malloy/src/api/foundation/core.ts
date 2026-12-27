@@ -276,6 +276,9 @@ export type Field = AtomicField | QueryField | ExploreField;
 
 export type SerializedExplore = {
   _structDef: StructDef;
+  /** The owner model's `irVersion`, so the compiler refuses one of another
+   *  IR version as it would the model. */
+  irVersion: number;
   /** Owner model id + annotation closure, so a deserialized Explore folds
    *  model annotations as the live one did. */
   modelID: ModelID;
@@ -601,6 +604,7 @@ export class Explore extends Entity implements Taggable {
   public toJSON(): SerializedExplore {
     return {
       _structDef: this._structDef,
+      irVersion: this._ownerModelDef.irVersion,
       modelID: this._ownerModelDef.modelID,
       modelAnnotations: this._ownerModelDef.modelAnnotations,
       compilerFlagSrc: this._ownerModelDef.compilerFlagSrc,
@@ -619,12 +623,15 @@ export class Explore extends Entity implements Taggable {
         ? Explore.fromJSON(main_explore.sourceExplore)
         : undefined;
     return new Explore(
-      pseudoModelFor(
-        main_explore._structDef,
-        main_explore.modelID,
-        main_explore.modelAnnotations,
-        main_explore.compilerFlagSrc
-      ),
+      {
+        ...pseudoModelFor(
+          main_explore._structDef,
+          main_explore.modelID,
+          main_explore.modelAnnotations,
+          main_explore.compilerFlagSrc
+        ),
+        irVersion: main_explore.irVersion,
+      },
       main_explore._structDef,
       parentExplore,
       sourceExplore

@@ -310,9 +310,15 @@ function currentTranslation(
   translation: Malloy.Translation
 ): ModelDef | undefined {
   if (!translation.compiled_model_json) return undefined;
-  const modelDef: ModelDef = JSON.parse(translation.compiled_model_json);
+  let modelDef = parsedTranslations.get(translation);
+  if (modelDef === undefined) {
+    const parsed: ModelDef = JSON.parse(translation.compiled_model_json);
+    parsedTranslations.set(translation, parsed);
+    modelDef = parsed;
+  }
   return modelDef.irVersion === IR_VERSION ? modelDef : undefined;
 }
+const parsedTranslations = new WeakMap<Malloy.Translation, ModelDef>();
 
 export function updateCompileModelState(
   state: CompileModelState,

@@ -3,18 +3,18 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {checkForFieldUsage, flatActiveJoins, model} from './test-translator';
+import {checkForFieldUsage, flatJoinTree, model} from './test-translator';
 import './parse-expects';
 import {isIndexSegment, isQuerySegment} from '../../model';
 
-function activeJoinsOf(src: string) {
+function joinTreeOf(src: string) {
   const m = model`${src}`;
   expect(m).toTranslate();
   const segment = m.translator.getQuery(0)?.pipeline[0];
   if (segment === undefined || !isQuerySegment(segment)) {
     throw new Error('expected a query segment');
   }
-  return flatActiveJoins(segment.activeJoins);
+  return flatJoinTree(segment.joinTree);
 }
 
 describe('reference summary expansion', () => {
@@ -229,7 +229,7 @@ describe('reference summary expansion', () => {
   });
   it('transitive joins activated, in order', () => {
     expect(
-      activeJoinsOf(`
+      joinTreeOf(`
         source: root is a extend { dimension: id is 1 }
         source: branch is a extend { dimension: id is 1, root_id is 1}
         source: leaf is a extend { dimension: id is 1, branch_id is 1, color is astr}
@@ -245,7 +245,7 @@ describe('reference summary expansion', () => {
   describe('join order follows what computed fields read', () => {
     it('a join whose on reads a dimension of another join comes after that join', () => {
       expect(
-        activeJoinsOf(`
+        joinTreeOf(`
           source: s is a extend {
             join_one: j1 is a on j1.astr = astr
             dimension: j1_str is j1.astr
@@ -257,7 +257,7 @@ describe('reference summary expansion', () => {
     });
     it('a join whose on reads another join through two dimensions comes after it', () => {
       expect(
-        activeJoinsOf(`
+        joinTreeOf(`
           source: s is a extend {
             join_one: j1 is a on j1.astr = astr
             dimension: j1_str is j1.astr
@@ -270,7 +270,7 @@ describe('reference summary expansion', () => {
     });
     it('an array a dimension computes from a join is unnested after that join', () => {
       expect(
-        activeJoinsOf(`
+        joinTreeOf(`
           source: s is a extend {
             join_one: j1 is a on j1.astr = astr
             dimension: j1_array is j1.astruct
@@ -281,7 +281,7 @@ describe('reference summary expansion', () => {
     });
     it('an array computed through two dimensions from a join is unnested after that join', () => {
       expect(
-        activeJoinsOf(`
+        joinTreeOf(`
           source: s is a extend {
             join_one: j1 is a on j1.astr = astr
             dimension: j1_array is j1.astruct
@@ -293,7 +293,7 @@ describe('reference summary expansion', () => {
     });
     it('a join inside another join comes after what its parent reads', () => {
       expect(
-        activeJoinsOf(`
+        joinTreeOf(`
           source: with_detail is a extend { join_one: detail is a on true }
           source: s is a extend {
             join_one: prior is a on prior.astr = astr
@@ -312,7 +312,7 @@ describe('reference summary expansion', () => {
     });
     it('arrays of the base row are unnested before a right join', () => {
       expect(
-        activeJoinsOf(`
+        joinTreeOf(`
           ##! experimental.join_types
           source: s is a extend {
             dimension: computed is [1, 2]
@@ -332,7 +332,7 @@ describe('reference summary expansion', () => {
     });
     it('arrays of the base row are unnested before a join holding a right join', () => {
       expect(
-        activeJoinsOf(`
+        joinTreeOf(`
           ##! experimental.join_types
           source: s is a extend {
             dimension: computed is [1, 2]
@@ -346,7 +346,7 @@ describe('reference summary expansion', () => {
     });
     it("a join reading another join's record column", () => {
       expect(
-        activeJoinsOf(`
+        joinTreeOf(`
           source: s is a extend {
             join_one: j1 is a on j1.ai = ai
             join_one: j2 is a on j2.ai = j1.aninline.column
@@ -357,7 +357,7 @@ describe('reference summary expansion', () => {
     });
     it("a join reading a record in an array's elements", () => {
       expect(
-        activeJoinsOf(`
+        joinTreeOf(`
           source: s is a extend {
             dimension: recs is [{r is {k is ai}}]
             join_one: j is a on j.ai = recs.r.k
@@ -369,7 +369,7 @@ describe('reference summary expansion', () => {
     describe('a join reading beneath itself', () => {
       it('its own record, and an array', () => {
         expect(
-          activeJoinsOf(`
+          joinTreeOf(`
             source: s is a extend {
               join_one: t is a on t.aninline.column = astruct.column
             }
@@ -383,7 +383,7 @@ describe('reference summary expansion', () => {
       });
       it('its own record, and an array through a dimension', () => {
         expect(
-          activeJoinsOf(`
+          joinTreeOf(`
             source: s is a extend {
               dimension: e is astruct.column
               join_one: t is a on t.aninline.column = e
@@ -398,7 +398,7 @@ describe('reference summary expansion', () => {
       });
       it('a filtered source reading its own join, and an array', () => {
         expect(
-          activeJoinsOf(`
+          joinTreeOf(`
             source: filtered is a extend {
               join_one: c is a on c.ai = ai
               where: c.astr != 'x'
@@ -416,7 +416,7 @@ describe('reference summary expansion', () => {
       });
       it('its own record, and another join through a dimension', () => {
         expect(
-          activeJoinsOf(`
+          joinTreeOf(`
             source: s is a extend {
               join_one: u is a on u.ai = ai
               dimension: k is u.ai + 10
@@ -428,7 +428,7 @@ describe('reference summary expansion', () => {
       });
       it('a right join reading its own record, beside a computed array', () => {
         expect(
-          activeJoinsOf(`
+          joinTreeOf(`
             ##! experimental.join_types
             source: s is a extend {
               dimension: computed is [100, 200]
@@ -444,7 +444,7 @@ describe('reference summary expansion', () => {
       });
       it('a full join reading its own record, beside a computed array', () => {
         expect(
-          activeJoinsOf(`
+          joinTreeOf(`
             ##! experimental.join_types
             source: s is a extend {
               dimension: computed is [100, 200]
@@ -461,7 +461,7 @@ describe('reference summary expansion', () => {
     });
     it('a composite source joined on another join', () => {
       expect(
-        activeJoinsOf(`
+        joinTreeOf(`
           ##! experimental.composite_sources
           source: comp is compose(a, a extend { dimension: extra is 1 })
           source: s is a extend {
@@ -475,7 +475,7 @@ describe('reference summary expansion', () => {
   });
   it('drill on a view grouped by a joined field activates the join', () => {
     expect(
-      activeJoinsOf(`
+      joinTreeOf(`
         source: root is a extend { dimension: id is 1 }
         source: branch is a extend { dimension: id is 1, root_id is 1}
         source: leaf is a extend { dimension: id is 1, branch_id is 1, color is astr}
@@ -512,7 +512,7 @@ describe('reference summary expansion', () => {
     if (segment === undefined || !isQuerySegment(segment)) {
       throw new Error('expected a query segment');
     }
-    expect(segment.activeJoins).toEqual([{path: ['root']}, {path: ['branch']}]);
+    expect(segment.joinTree).toEqual([{path: ['root']}, {path: ['branch']}]);
     const [found, message] = checkForFieldUsage(
       mq,
       {path: ['branch', 'root_id']},
@@ -522,7 +522,7 @@ describe('reference summary expansion', () => {
   });
   it('generateds activation for nested join', () => {
     expect(
-      activeJoinsOf(`
+      joinTreeOf(`
         source: person0 is a extend {
           dimension: brother_id is 1, parent_id is 1, id is 1, name is astr
         }
@@ -619,10 +619,10 @@ describe('reference summary expansion', () => {
 
     const segment = query!.pipeline[0];
     if (isIndexSegment(segment)) {
-      const hasHitsInActiveJoins = segment.activeJoins?.some(
+      const hasHitsInJoinTree = flatJoinTree(segment.joinTree).some(
         usage => usage.path.length === 1 && usage.path[0] === 'hits'
       );
-      expect(hasHitsInActiveJoins).toBeTruthy();
+      expect(hasHitsInJoinTree).toBeTruthy();
     }
   });
 
@@ -665,11 +665,11 @@ describe('reference summary expansion', () => {
         if (secondStage.type !== 'raw') {
           expect(secondStage.expandedFieldUsage).toBeDefined();
 
-          const hasDataInActiveJoins = secondStage.activeJoins?.some(
+          const hasDataInJoinTree = flatJoinTree(secondStage.joinTree).some(
             usage => usage.path.length === 1 && usage.path[0] === 'data'
           );
 
-          expect(hasDataInActiveJoins).toBeTruthy();
+          expect(hasDataInJoinTree).toBeTruthy();
         }
       }
     }

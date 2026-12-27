@@ -71,6 +71,7 @@ import {
   exprWalk,
   filterKind,
   havingReadsUngrouped,
+  pathToKey,
 } from './utils';
 import type {FilterKind} from './utils';
 import type {JoinInstance} from './join_instance';
@@ -488,7 +489,7 @@ export class QueryQuery extends QueryField {
     const addJoins = (joins: ActiveJoin[]) => {
       for (const joinUsage of joins) {
         const join = this.addDependantPath(joinUsage.path, false);
-        byPath.set(joinUsage.path.join('.'), join);
+        byPath.set(pathToKey('join', joinUsage.path), join);
         if (joinUsage.inner) join.inner = true;
         if (joinUsage.unit) join.unit = true;
         if (joinUsage.afterUnit) join.afterUnit = true;
@@ -497,9 +498,9 @@ export class QueryQuery extends QueryField {
         addJoins(joinUsage.joins ?? []);
       }
     };
-    addJoins(this.firstSegment.activeJoins ?? []);
+    addJoins(this.firstSegment.joinTree ?? []);
     for (const [array, reader] of readBy) {
-      array.readBy = byPath.get(reader.join('.'));
+      array.readBy = byPath.get(pathToKey('join', reader));
     }
     for (const usage of this.firstSegment.expandedFieldUsage || []) {
       if (usage.analyticFunctionUse) {
@@ -3268,7 +3269,7 @@ export class QueryQuery extends QueryField {
       ],
       outputStruct: {...rows, fields: [...keys, {...tailType, as: tailName}]},
       ...readingKeys(stage, keys),
-      activeJoins: stage.activeJoins,
+      joinTree: stage.joinTree,
       expandedUngroupings: (stage.expandedUngroupings ?? []).map(u => ({
         ...u,
         path: [tailName, ...u.path],

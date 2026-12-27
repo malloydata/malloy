@@ -10,6 +10,6 @@ import {mkModelDef} from '../utils';
 test('the compiler refuses a model of another IR version', () => {
   const old = {...mkModelDef('old'), irVersion: IR_VERSION - 1};
   expect(() => new QueryModel(old)).toThrow(
-    `whose IR is version ${IR_VERSION - 1}, and this one reads version ${IR_VERSION}; translate it again`
+    `The model's IR version is ${IR_VERSION - 1} and this version of Malloy reads IR version ${IR_VERSION}; translate the model again from its source`
   );
 });

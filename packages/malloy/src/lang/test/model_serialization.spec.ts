@@ -10,6 +10,7 @@ import type {
   StructDef,
   TableSourceDef,
 } from '../../model/malloy_types';
+import {IR_VERSION} from '../../model/malloy_types';
 import {Explore, pseudoModelFor} from '../../api/foundation/core';
 
 export const CHILD_EXPLORE: TableSourceDef = {
@@ -95,7 +96,7 @@ describe('serializeModel', () => {
       PARENT_EXPLORE
     );
     expect(JSON.stringify(parent_explore)).toStrictEqual(
-      '{"_structDef":{"type":"table","name":"some_ns.parent","as":"parent","dialect":"standardsql","tablePath":"some_ns.parent","connection":"bigquery","primaryKey":"id2","fields":[{"type":"string","name":"name"},{"type":"number","name":"some_parent_count","expressionType":"aggregate","e":{"node":"aggregate","function":"count","e":{"node":""}}}]},"modelID":"internal://generated-model","modelAnnotations":{}}'
+      `{"_structDef":{"type":"table","name":"some_ns.parent","as":"parent","dialect":"standardsql","tablePath":"some_ns.parent","connection":"bigquery","primaryKey":"id2","fields":[{"type":"string","name":"name"},{"type":"number","name":"some_parent_count","expressionType":"aggregate","e":{"node":"aggregate","function":"count","e":{"node":""}}}]},"irVersion":${IR_VERSION},"modelID":"internal://generated-model","modelAnnotations":{}}`
     );
   });
 

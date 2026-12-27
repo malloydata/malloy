@@ -53,7 +53,7 @@ import {
 } from '../model/malloy_types';
 import {isNotUndefined} from './utils';
 import {markInnerJoins, markUnmatchedWithParent} from './inner-joins';
-import {buildJoinTree, computedUsage} from './join-tree';
+import {buildJoinTree} from './join-tree';
 import {pathToKey} from '../model/utils';
 import {Annotations} from '../api/foundation/annotation';
 
@@ -439,14 +439,18 @@ export function getExpandedSegment(
     ...updatedSegment,
     expandedFieldUsage: expanded.fieldUsage,
     expandedGivenUsage: expanded.givenUsage,
-    activeJoins: expanded.activeJoins,
+    joinTree: expanded.joinTree,
     expandedUngroupings: allUngroupings,
   };
 }
 
 interface JoinDependency {
   path: string[];
+  /** What the join's `on` and `where:` read outside the join itself. */
   dependsOn: Set<string>;
+  /** Everything the join's `on` reads, and its `where:` reads. */
+  onReads: Set<string>;
+  whereReads: Set<string>;
   checked?: boolean;
 }
 
@@ -456,14 +460,53 @@ function getJoin(
   joinPath: string[]
 ): JoinDependency {
   if (!jdMap[joinKey]) {
-    jdMap[joinKey] = {path: joinPath, dependsOn: new Set()};
+    jdMap[joinKey] = {
+      path: joinPath,
+      dependsOn: new Set(),
+      onReads: new Set(),
+      whereReads: new Set(),
+    };
   }
   return jdMap[joinKey];
 }
 
 /**
- * The order the SQL writes the active joins in: each path with its children
- * right after it. The compiler writes a join or an array with its parent, so
+ * The written joins and arrays `reads` reaches, directly or through computed
+ * fields. A record is a column of what holds it, so reading one reads that
+ * too, and whatever a computed record reads.
+ */
+function writtenJoinsRead(
+  dependencies: Record<string, JoinDependency>,
+  fieldReads: Record<string, Set<string>>,
+  lookup: (path: string[]) => FieldDef | undefined,
+  reads: Iterable<string>
+): string[][] {
+  const isRecord = (path: string[]) => lookup(path)?.type === 'record';
+  const found: string[][] = [];
+  const seen = new Set<string>();
+  const step = (k: string) => {
+    if (seen.has(k)) return;
+    seen.add(k);
+    const join = dependencies[k];
+    if (join === undefined) {
+      fieldReads[k]?.forEach(step);
+    } else if (isRecord(join.path)) {
+      join.dependsOn.forEach(step);
+      if (join.path.length > 1) {
+        step(pathToKey('join', join.path.slice(0, -1)));
+      }
+    } else {
+      found.push(join.path);
+    }
+  };
+  for (const k of reads) step(k);
+  return found;
+}
+
+/**
+ * The segment's join tree, in the order the SQL writes it: each join holds
+ * its own joins and arrays (`ActiveJoin.joins`), and those of a record it
+ * holds. The compiler writes a join or an array with its parent, so
  * order is decided among the children of each parent: a child comes after
  * each sibling which it, or anything beneath it, reads. A record is not
  * written; it is a column of what holds it, so reading a record reads what
@@ -492,28 +535,13 @@ function findActiveJoins(
     }
     return records;
   };
-  // The written joins `key` reads, directly or through computed fields. A
-  // record is a column of what holds it, so reading one reads that too, and
-  // whatever a computed record reads.
-  const joinsRead = (key: string): string[][] => {
-    const found: string[][] = [];
-    const seen = new Set<string>();
-    const step = (k: string) => {
-      if (seen.has(k)) return;
-      seen.add(k);
-      const join = dependencies[k];
-      if (join === undefined) {
-        fieldReads[k]?.forEach(step);
-      } else if (isRecord(join.path)) {
-        join.dependsOn.forEach(step);
-        if (join.path.length > 1) step(joinKey(join.path.slice(0, -1)));
-      } else {
-        found.push(join.path);
-      }
-    };
-    dependencies[key]?.dependsOn.forEach(step);
-    return found;
-  };
+  const joinsRead = (key: string) =>
+    writtenJoinsRead(
+      dependencies,
+      fieldReads,
+      lookup,
+      dependencies[key]?.dependsOn ?? []
+    );
 
   const after = new Map<string, Map<string, string[]>>();
   const addAfter = (path: string[], before: string[]) => {
@@ -607,13 +635,11 @@ function findActiveJoins(
       children.set(parentKey, [...(children.get(parentKey) ?? []), join]);
     }
   }
-  const ordered: ActiveJoin[] = [];
-  const emit = (join: ActiveJoin) => {
-    ordered.push(join);
-    children.get(joinKey(join.path))?.forEach(emit);
+  const withJoins = (join: ActiveJoin): ActiveJoin => {
+    const joins = children.get(joinKey(join.path));
+    return joins ? {...join, joins: joins.map(withJoins)} : join;
   };
-  tops.forEach(emit);
-  return ordered;
+  return tops.map(withJoins);
 }
 
 /**
@@ -629,7 +655,7 @@ function findActiveJoins(
  * - `fieldUsage`: The expanded field usage, including usages from necessary joins
  * - `givenUsage`: The expanded given usage, seed plus every traversed def/join
  * - `missingFields`: References to fields which could not be resolved
- * - `activeJoins`: The join tree needed to resolve these uses, in the order
+ * - `joinTree`: The join tree needed to resolve these uses, in the order
  *   the SQL writes it, each join marked `inner` when `filters` require it,
  *   and with how it is written (`buildJoinTree`)
  */
@@ -642,7 +668,7 @@ function expandRefUsage(
   fieldUsage: FieldUsage;
   givenUsage: GivenUsage;
   missingFields: FieldUsage;
-  activeJoins: ActiveJoin[];
+  joinTree: ActiveJoin[];
   ungroupings: AggregateUngrouping[];
 } {
   const seen: Record<string, FieldUsageEntry> = {};
@@ -727,6 +753,12 @@ function expandRefUsage(
     thisDep.checked = true;
     const joinFieldUsage = getJoinFieldUsage(joinDef, joinPath);
     addGivens(getJoinGivenUsage(joinDef));
+    for (const usage of joinOnUsage(joinDef, joinPath)) {
+      addRead(thisDep.onReads, usage);
+    }
+    for (const usage of joinWhereUsage(joinDef, joinPath)) {
+      addRead(thisDep.whereReads, usage);
+    }
 
     for (const usage of joinFieldUsage) {
       if (mergeIntoSeen(usage)) {
@@ -813,7 +845,14 @@ function expandRefUsage(
   }
 
   const lookup = (path: string[]) => inNamespace(path, fieldNameSpace);
-  const activeJoins = buildJoinTree(
+  const readsOf = (path: string[], which: 'onReads' | 'whereReads') =>
+    writtenJoinsRead(
+      activeJoinGraph,
+      fieldReads,
+      lookup,
+      activeJoinGraph[pathToKey('join', path)]?.[which] ?? []
+    );
+  const joinTree = buildJoinTree(
     markUnmatchedWithParent(
       markInnerJoins(
         findActiveJoins(activeJoinGraph, fieldReads, lookup),
@@ -824,17 +863,11 @@ function expandRefUsage(
     ),
     lookup,
     {
-      on: path => {
-        const def = lookup(path);
-        return def
-          ? joinedFieldUsage(path.slice(0, -1), fieldUsageFrom(def.refSummary))
-          : [];
-      },
-      onAndWhere: path => {
-        const def = lookup(path);
-        return def ? getJoinFieldUsage(def, path) : [];
-      },
-      computed: path => computedUsage(lookup(path), path, joinedFieldUsage),
+      on: path => readsOf(path, 'onReads'),
+      onAndWhere: path => [
+        ...readsOf(path, 'onReads'),
+        ...readsOf(path, 'whereReads'),
+      ],
     }
   );
 
@@ -842,7 +875,7 @@ function expandRefUsage(
     fieldUsage: Object.values(seen),
     givenUsage,
     missingFields,
-    activeJoins,
+    joinTree,
     ungroupings,
   };
 }
@@ -1718,17 +1751,26 @@ function expandRefs(
   };
 }
 
+/** A join's `on` field usage, rooted where the join's parent is. */
+function joinOnUsage(join: FieldDef, joinPath: string[]): FieldUsage {
+  return joinedFieldUsage(
+    joinPath.slice(0, -1),
+    fieldUsageFrom(join.refSummary)
+  );
+}
+
+/** A joined source's `where:` field usage, rooted at the join. */
+function joinWhereUsage(join: FieldDef, joinPath: string[]): FieldUsage {
+  return isSourceDef(join)
+    ? joinedFieldUsage(joinPath, getFieldUsageFromFilterList(join))
+    : [];
+}
+
 function getJoinFieldUsage(join: FieldDef, joinPath: string[]): FieldUsage {
   return (
     mergeFieldUsage(
-      // For `fieldUsage` from join `where`s, we need the path including the join name
-      joinedFieldUsage(
-        joinPath,
-        isSourceDef(join) ? getFieldUsageFromFilterList(join) : []
-      ),
-      // For `fieldUsage` from join `on`, we need the path excluding the join name, since it's
-      // already rooted at the parent
-      joinedFieldUsage(joinPath.slice(0, -1), fieldUsageFrom(join.refSummary))
+      joinWhereUsage(join, joinPath),
+      joinOnUsage(join, joinPath)
     ) ?? []
   );
 }

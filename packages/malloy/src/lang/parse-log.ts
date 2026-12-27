@@ -569,7 +569,7 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
     `'${e.url}' did not parse to malloy document`,
   'parse-exception': e => `Malloy internal parser exception [${e.message}]`,
   'extended-model-ir-version': e =>
-    `The model this extends was translated by a version of Malloy whose IR is version ${e.irVersion ?? 'none'}, and this one reads version ${IR_VERSION}; translate it again`,
+    `The IR version of the model this extends is ${e.irVersion ?? '(missing)'} and this version of Malloy reads IR version ${IR_VERSION}; translate that model again from its source`,
   'syntax-error': e => e.message,
   'internal-translator-error': e => `Internal Translator Error: ${e.message}`,
   'invalid-timezone': e => `Invalid timezone: ${e.timezone}`,

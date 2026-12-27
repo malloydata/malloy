@@ -287,3 +287,42 @@ describe("a join reading a record in an array's elements", () => {
     await sameAs(rightJoined('with_rec', 'a.rec.k'), rightJoined('lk', 'a.id'));
   });
 });
+
+// A computed array of an unmatched join keeps its elements, as every computed
+// field of an unmatched join keeps its value, whatever join reads it.
+describe('a computed array of an unmatched join', () => {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """)
+    source: one_rows is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')} """)
+    source: c is db.sql("""SELECT 1 AS ${q('k')}, 9 AS ${q('v')} """)
+    `
+  );
+  // `one` matches zero's k = 1 and not k = 2
+  const query = (inOne: string) => `
+    source: one is one_rows extend { ${inOne} }
+    run: zero extend { join_one: one on one.k = k } -> {
+      select: k, one_k is one.k, v is one.c.v
+      order_by: k, v
+    }`;
+  const twoEach = [
+    {k: 1, one_k: 1, v: 9},
+    {k: 1, one_k: 1, v: 9},
+    {k: 2, one_k: null, v: null},
+    {k: 2, one_k: null, v: null},
+  ];
+  it('read by a join of the join holding it', async () => {
+    await expect(
+      query(`dimension: list is [1, 1]
+        join_one: c on c.k = ck and c.k = list.each`)
+    ).toEqualResult(model, twoEach);
+  });
+  it('read by a join beside the join holding it', async () => {
+    await expect(
+      query(`join_one: s is c extend { dimension: list is [1, 1] } on s.k = ck
+        join_one: c on c.k = ck and c.k = s.list.each`)
+    ).toEqualResult(model, twoEach);
+  });
+});

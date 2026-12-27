@@ -30,6 +30,7 @@ import {
   isSourceDef,
 } from '../model/malloy_types';
 import {pathToKey} from '../model/utils';
+import {mapJoinTree} from './join-tree';
 
 type JoinSet = Map<string, string[]>;
 
@@ -50,12 +51,12 @@ type JoinSet = Map<string, string[]>;
  * left join, so a gap here costs only the optimization.
  */
 export function markInnerJoins(
-  activeJoins: ActiveJoin[],
+  joinTree: ActiveJoin[],
   filters: FilterCondition[],
   lookup: (path: string[]) => FieldDef | undefined
 ): ActiveJoin[] {
   const required = findRequiredJoins(filters, lookup);
-  return activeJoins.map((j): ActiveJoin =>
+  return mapJoinTree(joinTree, (j): ActiveJoin =>
     required.has(joinKey(j.path)) && isLeftJoinedSource(lookup(j.path))
       ? {...j, inner: true}
       : j
@@ -68,19 +69,19 @@ export function markInnerJoins(
  * That holds when its `on` can't be true with the join above unmatched. The
  * proof can go through a sibling: an `on` which can't be true with that
  * sibling unmatched, where the sibling is itself unmatched with the join
- * above them both. Siblings an `on` reads come earlier in `activeJoins`, so
+ * above them both. Siblings an `on` reads come earlier in the join tree, so
  * one pass finds them all.
  *
  * Only a left join is marked. A join declared inner drops the row it doesn't
  * match, and a right or full join writes rows of its own.
  */
 export function markUnmatchedWithParent(
-  activeJoins: ActiveJoin[],
+  joinTree: ActiveJoin[],
   lookup: (path: string[]) => FieldDef | undefined
 ): ActiveJoin[] {
   const walker = new NullWalker(lookup);
   const marked = new Set<string>();
-  return activeJoins.map((j): ActiveJoin => {
+  return mapJoinTree(joinTree, (j): ActiveJoin => {
     const parent = j.path.slice(0, -1);
     const above = parent.length > 0 ? lookup(parent) : undefined;
     const def = lookup(j.path);

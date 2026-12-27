@@ -537,7 +537,8 @@ describe('joins below a filtered join', () => {
     test.when(!testDatabase.dialect.supportsUnnestInParenthesizedJoin)(
       'is an error where the dialect cannot unnest inside a join',
       async () => {
-        // `c` reads `one`'s array, so the error names `c`, not `one`
+        // `one` is a unit for its `on true` join, and `c` inside it reads
+        // `one`'s array, so the array is unnested inside; the error names `c`
         await expect(
           runQuery(
             testModel.model,
@@ -545,11 +546,12 @@ describe('joins below a filtered join', () => {
             source: c_rows is db.sql("""SELECT 1 AS ${q('k')}, 10 AS ${q('x')} """)
             source: one is db.sql("""SELECT 1 AS ${q('k')} """) extend {
               dimension: l is [10, 11]
+              join_one: any_c is c_rows on true
               join_many: c is c_rows on c.k = k and c.x = l.each
             }
             run: db.sql("""SELECT 1 AS ${q('k')} """) extend {
               join_one: one on one.k = k
-            } -> { select: k, cx is one.c.x }`
+            } -> { select: k, cx is one.c.x, ax is one.any_c.x }`
           )
         ).rejects.toThrow(
           "cannot read array 'l' in the on or where: of 'c'; remove that condition, or read the array in the query instead"
@@ -1616,29 +1618,6 @@ describe('a join with joins of its own is one unit', () => {
     );
   });
 
-  // A keyed join which also reads a computed array of the join above: the
-  // array has elements where `one` doesn't match, so the unmatched row
-  // would repeat.
-  test.when(testDatabase.dialect.supportsUnnestInParenthesizedJoin)(
-    'a keyed join which reads an array of the join above',
-    async () => {
-      await expect(`
-        source: c_rows is db.sql("""SELECT 1 AS ${q('k')}, 10 AS ${q('x')} UNION ALL SELECT 1, 11 """)
-        source: one is db.sql("""SELECT 1 AS ${q('k')} """) extend {
-          dimension: l is [10, 11]
-          join_many: c is c_rows on c.k = k and c.x = l.each
-        }
-        run: zero extend { join_one: one on one.k = k } -> {
-          select: k, one_k is one.k, cx is one.c.x
-          order_by: k, cx
-        }`).toEqualResult(model, [
-        {k: 1, one_k: 1, cx: 10},
-        {k: 1, one_k: 1, cx: 11},
-        {k: 2, one_k: null, cx: null},
-      ]);
-    }
-  );
-
   test('a right join inside is an error', async () => {
     await expect(
       runQuery(model.model, query('join_one: c is c2 right on c.v = ck + 8'))
@@ -1749,37 +1728,6 @@ describe('a join of a join is written in a unit only when it has to be', () => {
     expect(await units(two)).toBe(1);
     await expect(two).toEqualResult(model, matched);
   });
-
-  // The array has elements even where `one` doesn't match, and unnested
-  // beside it they would repeat the unmatched row.
-  test.when(testDatabase.dialect.supportsUnnestInParenthesizedJoin)(
-    'in a unit: a computed array the join reads',
-    async () => {
-      const inOne = `dimension: list is [1, 1]
-        join_one: c on c.k = ck and c.k = list.each`;
-      expect(await units(query(inOne))).toBe(1);
-      await expect(query(inOne)).toEqualResult(model, [
-        {k: 1, one_k: 1, v: 9},
-        {k: 1, one_k: 1, v: 9},
-        {k: 2, one_k: null, v: null},
-      ]);
-    }
-  );
-
-  // A sibling's array: `s` holds it, so `s` is the unit it is unnested in.
-  test.when(testDatabase.dialect.supportsUnnestInParenthesizedJoin)(
-    'in a unit: a computed array of a sibling the join reads',
-    async () => {
-      const inOne = `join_one: s is c extend { dimension: list is [1, 1] } on s.k = ck
-        join_one: c on c.k = ck and c.k = s.list.each`;
-      expect(await units(query(inOne))).toBe(1);
-      await expect(query(inOne)).toEqualResult(model, [
-        {k: 1, one_k: 1, v: 9},
-        {k: 1, one_k: 1, v: 9},
-        {k: 2, one_k: null, v: null},
-      ]);
-    }
-  );
 });
 
 // Why these are errors is at the check, in generateSQLJoinBlock.

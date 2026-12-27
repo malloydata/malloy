@@ -62,7 +62,7 @@ import {mkModelDef} from '../../model/utils';
  * with only its path and what the proofs mark (`inner`,
  * `unmatchedWithParent`).
  */
-export function flatActiveJoins(
+export function flatJoinTree(
   joins: ActiveJoin[] | undefined
 ): Pick<ActiveJoin, 'path' | 'inner' | 'unmatchedWithParent'>[] {
   return (joins ?? []).flatMap(j => [
@@ -73,7 +73,7 @@ export function flatActiveJoins(
         unmatchedWithParent: j.unmatchedWithParent,
       }),
     },
-    ...flatActiveJoins(j.joins),
+    ...flatJoinTree(j.joins),
   ]);
 }
 

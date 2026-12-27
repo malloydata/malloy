@@ -16,8 +16,10 @@ The compiler consumes **Intermediate Representation (IR)** produced by the trans
 
 **IR is versioned.** `ModelDef.irVersion` is the `IR_VERSION` of the
 translator that wrote it. The compiler (`QueryModelImpl`) refuses any other
-version; the model cache treats one as a miss, and the translator ignores a
-pretranslated import of one and asks for its text. Increment `IR_VERSION` in
+version; the model cache treats one as a miss; the translator ignores a
+pretranslated import or root of one and asks for its text; and extending a
+model of another version is an error (`extended-model-ir-version`). Increment
+`IR_VERSION` in
 the change that would let this compiler read an older `ModelDef` wrongly, such
 as a new field the compiler relies on or a field whose meaning changes.
 
@@ -237,7 +239,7 @@ read by the compiler:
 | Field | What it holds |
 |---|---|
 | `expandedFieldUsage` | every field the segment reaches, transitively, source-rooted |
-| `activeJoins` | the join tree: the joins needed, each with its own joins, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked with how it is written (`ActiveJoin`, "Parenthesized joins" below) |
+| `joinTree` | the join tree: the joins needed, each with its own joins, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked with how it is written (`ActiveJoin`, "Parenthesized joins" below) |
 | `expandedGivenUsage` | every `GivenID` reachable from the segment |
 | `expandedUngroupings` | `all:`/`exclude:` ungroupings, path-adjusted through nests |
 
@@ -288,10 +290,10 @@ Three kinds of entry share one list:
 `QueryQuery.dependenciesFromFieldUsage` (`query_query.ts`), called from
 `prepare()`, builds the join tree and decides what each join needs:
 
-1. it walks `activeJoins` in order, calling `addDependantPath` →
+1. it walks `joinTree` in order, calling `addDependantPath` →
    `addStructToJoin`, and copies onto each `JoinInstance` how the translator
    decided it is written. A join marked `inner` is written `INNER JOIN`.
-   Such a join is written `INNER JOIN`. Without a declared key it is not
+   Without a declared key it is not
    `canBeUnmatched` either, which spares it a manufactured key; with one it
    is, so that a row whose key is NULL is skipped however the join is
    written;
@@ -334,11 +336,14 @@ LEFT JOIN (
 ```
 
 The parentheses have no alias, so the rest of the query reads `ip_0` and
-`s_0` as it would any join. An array beneath a unit is unnested inside the
-unit of the join that holds it when a join reads it (`ActiveJoin.readBy`), and
-otherwise after the outermost unit (`ActiveJoin.afterUnit`), so that
-unnesting it cannot decide whether the unit matched. Databricks can't unnest
-inside a join (`supportsUnnestInParenthesizedJoin`).
+`s_0` as it would any join. An array beneath a unit is unnested inside it
+when the unit's `on` or `where:`, or a join inside it, reads the array
+(`ActiveJoin.readBy`), since the SQL needs it there; otherwise it is unnested
+after the outermost unit (`ActiveJoin.afterUnit`), so a computed array of an
+unmatched join keeps its elements, as any computed field of an unmatched join
+keeps its value. Databricks can't unnest inside a join
+(`supportsUnnestInParenthesizedJoin`), so there a query whose unit reads an
+array is refused.
 
 A `right` or `full` join can't keep a `where:` in its `ON`, and inside a
 parenthesized join it would lose its own rows; both are compile errors
