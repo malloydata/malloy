@@ -47,10 +47,20 @@ function invertCompare(no: NumberRangeOperator): NumberRangeOperator {
   return '>';
 }
 
+/**
+ * ORs the conditions, in parentheses because SQL would group a neighboring AND
+ * first.
+ */
+function anyOf(...conditions: string[]): string {
+  return conditions.length === 1
+    ? conditions[0]
+    : `(${conditions.join(' OR ')})`;
+}
+
 function unlike(disLiked: string[], x: string) {
   const unlikeSQL =
     disLiked.length === 1 ? disLiked[0] : `(${disLiked.join(' AND ')})`;
-  return `(${unlikeSQL} OR ${x} IS NULL)`;
+  return anyOf(unlikeSQL, `${x} IS NULL`);
 }
 
 /*
@@ -106,10 +116,12 @@ export const FilterCompilers = {
           (nc.operator === '=' && nc.not) || (nc.operator === '!=' && !nc.not);
         const optList = nc.values.join(', ');
         if (nc.values.length === 1) {
-          if (notEqual) return `(${x} != ${optList} OR ${x} IS NULL)`;
+          if (notEqual) return anyOf(`${x} != ${optList}`, `${x} IS NULL`);
           return `${x} = ${optList}`;
         }
-        if (notEqual) return `(${x} NOT IN (${optList}) OR ${x} IS NULL)`;
+        if (notEqual) {
+          return anyOf(`${x} NOT IN (${optList})`, `${x} IS NULL`);
+        }
         return `${x} IN (${optList})`;
       }
       case '>':
@@ -117,20 +129,17 @@ export const FilterCompilers = {
       case '>=':
       case '<=': {
         const op = nc.not ? invertCompare(nc.operator) : nc.operator;
-        return nc.values
-          .map(v => `${x} ${op} ${v}`)
-          .join(nc.not ? ' AND ' : ' OR ');
+        const compares = nc.values.map(v => `${x} ${op} ${v}`);
+        return nc.not ? compares.join(' AND ') : anyOf(...compares);
       }
       case 'range': {
-        let startOp = nc.startOperator;
-        let endOp = nc.endOperator;
-        let plus = ' AND ';
         if (nc.not) {
-          startOp = invertCompare(startOp);
-          endOp = invertCompare(endOp);
-          plus = ' OR ';
+          return anyOf(
+            `${x} ${invertCompare(nc.startOperator)} ${nc.startValue}`,
+            `${x} ${invertCompare(nc.endOperator)} ${nc.endValue}`
+          );
         }
-        return `${x} ${startOp} ${nc.startValue} ${plus} ${x} ${endOp} ${nc.endValue}`;
+        return `${x} ${nc.startOperator} ${nc.startValue} AND ${x} ${nc.endOperator} ${nc.endValue}`;
       }
       case 'null':
         return nc.not ? `${x} IS NOT NULL` : `${x} IS NULL`;
@@ -142,10 +151,13 @@ export const FilterCompilers = {
         return nc.not ? `NOT ${wrapped}` : wrapped;
       }
       case 'and':
-      case 'or':
         return nc.members
           .map(m => FilterCompilers.numberCompile(m, x, d))
-          .join(` ${nc.operator.toUpperCase()} `);
+          .join(' AND ');
+      case 'or':
+        return anyOf(
+          ...nc.members.map(m => FilterCompilers.numberCompile(m, x, d))
+        );
     }
   },
   booleanCompile(bc: BooleanFilter, x: string, d: Dialect): string {
@@ -213,12 +225,12 @@ export const FilterCompilers = {
         if (sc.values.length === 1) {
           const eq = sc.not ? '!=' : '=';
           const compare = `${x} ${eq} ${d.sqlLiteralString(sc.values[0])}`;
-          return sc.not ? `(${compare} OR ${x} IS NULL)` : compare;
+          return sc.not ? anyOf(compare, `${x} IS NULL`) : compare;
         }
         const eqList =
           '(' + sc.values.map(v => d.sqlLiteralString(v)).join(', ') + ')';
         return sc.not
-          ? `(${x} NOT IN ${eqList} OR ${x} IS NULL)`
+          ? anyOf(`${x} NOT IN ${eqList}`, `${x} IS NULL`)
           : `${x} IN ${eqList}`;
       }
       case '()': {
@@ -234,7 +246,7 @@ export const FilterCompilers = {
             x
           );
         }
-        return matches.map(m => d.sqlLike('LIKE', x, m)).join(' OR ');
+        return anyOf(...matches.map(m => d.sqlLike('LIKE', x, m)));
       }
       case 'starts': {
         const matches = sc.values.map(v => escapeForLike(v) + '%');
@@ -244,7 +256,7 @@ export const FilterCompilers = {
             x
           );
         }
-        return matches.map(m => d.sqlLike('LIKE', x, m)).join(' OR ');
+        return anyOf(...matches.map(m => d.sqlLike('LIKE', x, m)));
       }
       case 'ends': {
         const matches = sc.values.map(v => '%' + escapeForLike(v));
@@ -254,7 +266,7 @@ export const FilterCompilers = {
             x
           );
         }
-        return matches.map(m => d.sqlLike('LIKE', x, m)).join(' OR ');
+        return anyOf(...matches.map(m => d.sqlLike('LIKE', x, m)));
       }
       case '~':
         if (sc.not) {
@@ -263,7 +275,7 @@ export const FilterCompilers = {
             x
           );
         }
-        return sc.escaped_values.map(m => d.sqlLike('LIKE', x, m)).join(' OR ');
+        return anyOf(...sc.escaped_values.map(m => d.sqlLike('LIKE', x, m)));
       case 'and': {
         const clauses = sc.members.map(c =>
           FilterCompilers.stringCompile(c, x, d)
@@ -274,85 +286,25 @@ export const FilterCompilers = {
         const clauses = sc.members.map(c =>
           FilterCompilers.stringCompile(c, x, d)
         );
-        return clauses.join(' OR ');
+        return anyOf(...clauses);
       }
       case ',': {
-        /*
-         * Basic formula over all members
-         *    (ALL INCLUDED THINGS OR TOGETHER)
-         * AND
-         *    (ALL EXCLUDED THINGS ANDED TOGETHER)
-         */
-        const includes: StringFilter[] = [];
-        const excludes: StringFilter[] = [];
-        let includeNull = false;
-        let excludeNull = false;
-        let includeEmpty = false;
-        let excludeEmpty = false;
+        // Any of the plain members, or everything if there are none, and none
+        // of the negated ones.
+        const includes: string[] = [];
+        const excludes: string[] = [];
         for (const c of sc.members) {
-          switch (c.operator) {
-            case 'or':
-            case 'and':
-            case ',':
-              includes.push(c);
-              break;
-            case 'null':
-              if (c.not) {
-                excludeNull = true;
-              } else {
-                includeNull = true;
-              }
-              break;
-            case 'empty':
-              if (c.not) {
-                excludeEmpty = true;
-                excludeNull = true;
-              } else {
-                includeEmpty = true;
-                includeNull = true;
-              }
-              break;
-            default:
-              (c.not ? excludes : includes).push(c);
-          }
-        }
-        if ((includeEmpty && excludeEmpty) || (includeNull && excludeNull)) {
-          return d.sqlBoolean(false);
-        }
-        let includeSQL = '';
-        if (includes.length > 0 || includeNull || includeEmpty) {
-          excludeEmpty = false;
-          excludeNull = false;
-          const includeExprs = includes.map(inc =>
-            FilterCompilers.stringCompile(inc, x, d)
+          const negated = 'not' in c && c.not;
+          (negated ? excludes : includes).push(
+            FilterCompilers.stringCompile(c, x, d)
           );
-          if (includeEmpty) {
-            includeExprs.push(`${x} = ''`);
-          }
-          if (includeNull) {
-            includeExprs.push(`${x} IS NULL`);
-          }
-          includeSQL = includeExprs.join(' OR ');
         }
-        let excludeSQL = '';
-        if (excludes.length > 0 || excludeEmpty || excludeNull) {
-          const excludeExprs = excludes.map(inc =>
-            FilterCompilers.stringCompile(inc, x, d)
-          );
-          if (excludeEmpty) {
-            excludeExprs.push(`${x} != ''`);
-          }
-          if (excludeNull) {
-            excludeExprs.push(`${x} IS NOT NULL`);
-          }
-          excludeSQL = excludeExprs.join(' AND ');
+        if (includes.length > 0) {
+          return [anyOf(...includes), ...excludes].join(' AND ');
         }
-        if (includeSQL) {
-          return excludeSQL !== ''
-            ? `(${includeSQL}) AND (${excludeSQL})`
-            : includeSQL;
-        }
-        return excludeSQL !== '' ? excludeSQL : d.sqlBoolean(true);
+        return excludes.length > 0
+          ? excludes.join(' AND ')
+          : d.sqlBoolean(true);
       }
     }
   },
@@ -450,7 +402,7 @@ export class TemporalFilterCompiler {
         const m = this.moment(tc.in);
         if (m.begin.sql === m.end) {
           return tc.not
-            ? `(${x} != ${this.time(m.end)} OR ${x} IS NULL)`
+            ? anyOf(`${x} != ${this.time(m.end)}`, `${x} IS NULL`)
             : `${x} = ${this.time(m.end)}`;
         }
         return this.isIn(tc.not, m.begin.sql, m.end);
@@ -528,10 +480,9 @@ export class TemporalFilterCompiler {
         return tc.not ? `NOT ${wrapped}` : wrapped;
       }
       case 'and':
+        return tc.members.map(m => this.compile(m)).join(' AND ');
       case 'or':
-        return tc.members
-          .map(m => this.compile(m))
-          .join(` ${tc.operator.toUpperCase()} `);
+        return anyOf(...tc.members.map(m => this.compile(m)));
     }
   }
 
@@ -767,17 +718,11 @@ export class TemporalFilterCompiler {
   }
 
   private isIn(notIn: boolean | undefined, begin: string, end: string) {
-    let begOp = '>=';
-    let endOp = '<';
-    let joinOp = 'AND';
-    if (notIn) {
-      joinOp = 'OR';
-      begOp = '<';
-      endOp = '>=';
-    }
     begin = this.time(begin);
     end = this.time(end);
-    return `${this.expr} ${begOp} ${begin} ${joinOp} ${this.expr} ${endOp} ${end}`;
+    return notIn
+      ? anyOf(`${this.expr} < ${begin}`, `${this.expr} >= ${end}`)
+      : `${this.expr} >= ${begin} AND ${this.expr} < ${end}`;
   }
 
   private weekdayMoment(

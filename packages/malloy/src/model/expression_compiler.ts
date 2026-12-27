@@ -438,7 +438,7 @@ function generateAppliedFilter(
   }
   if (fParse.log.length > 0) {
     throw new MalloyCompileError(
-      `Filter expression parse error: ${fParse.log[0]}.`,
+      `Filter syntax error: ${fParse.log[0].message}`,
       'compiler-filter-parse-error',
       undefined
     );

@@ -133,7 +133,7 @@ Each database has its own package with connection handling and dialect-specific 
 - `malloy-interfaces/` - TypeScript interfaces and Thrift-generated types
 - `malloy-render/` - Data visualization and rendering (see [packages/malloy-render/CONTEXT.md](packages/malloy-render/CONTEXT.md))
 - `malloy-syntax-highlight/` - Language syntax highlighting (see [packages/malloy-syntax-highlight/CONTEXT.md](packages/malloy-syntax-highlight/CONTEXT.md))
-- `malloy-filter/` - Query filtering utilities
+- `malloy-filter/` - Parsers for filter expressions (see [packages/malloy-filter/CONTEXT.md](packages/malloy-filter/CONTEXT.md))
 - `malloy-tag/` - Tagged template literal support (see [packages/malloy-tag/CONTEXT.md](packages/malloy-tag/CONTEXT.md))
 - `malloy-query-builder/` - Programmatic query building
 - `malloy-malloy-sql/` - SQL integration utilities
@@ -348,6 +348,7 @@ For deeper context on specific subsystems, see:
 - [packages/malloy/src/api/foundation/CONTEXT.md](packages/malloy/src/api/foundation/CONTEXT.md) - Config pipeline internals (three states, section compilers, overlay resolution, failure modes)
 - [packages/malloy/src/doc/configuration.md](packages/malloy/src/doc/configuration.md) - User-facing configuration guide (`malloy-config.json`, overlays, discovery, embedding)
 - [packages/malloy/src/connection/CONTEXT.md](packages/malloy/src/connection/CONTEXT.md) - Connection registry, config format, backend properties
+- [packages/malloy-filter/CONTEXT.md](packages/malloy-filter/CONTEXT.md) - Filter expressions (`f'...'`): one language per type, and the path from text to SQL
 - [packages/malloy-tag/CONTEXT.md](packages/malloy-tag/CONTEXT.md) - Tag language for annotation parsing
 - [packages/malloy-render/CONTEXT.md](packages/malloy-render/CONTEXT.md) - Data visualization and rendering
 - [test/CONTEXT.md](test/CONTEXT.md) - Test organization and infrastructure

@@ -386,6 +386,33 @@ describe('string filter expressions', () => {
       ],
     });
   });
+  test('| then ; is left to right', () => {
+    expect('null | a%; %b').isStringFilter({
+      operator: 'and',
+      members: [
+        {
+          operator: 'or',
+          members: [{operator: 'null'}, {operator: 'starts', values: ['a']}],
+        },
+        {operator: 'ends', values: ['b']},
+      ],
+    });
+  });
+  test('; then , is left to right', () => {
+    expect('a%; %b, c').isStringFilter({
+      operator: ',',
+      members: [
+        {
+          operator: 'and',
+          members: [
+            {operator: 'starts', values: ['a']},
+            {operator: 'ends', values: ['b']},
+          ],
+        },
+        {operator: '=', values: ['c']},
+      ],
+    });
+  });
   test('= backslash', () => {
     // the string that the filter compiler needs to get is \\
     // That is writen \\\\ inside a javsscript string

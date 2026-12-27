@@ -411,6 +411,20 @@ describe('givens — runtime supply path (Stage 4)', () => {
     const states = r.data.toObject().map(row => row['state']);
     expect(states.sort()).toEqual(['CA', 'NV']);
   });
+
+  test('filter<T> given with a syntax error says what is wrong', async () => {
+    const model = testDatabase.runtime.loadModel(`
+      ##! experimental.givens
+      given: AIRPORTS_F :: filter<number>
+      query: q is db.table('malloytest.state_facts') -> {
+        where: airport_count ~ $AIRPORTS_F
+        group_by: state
+      }
+    `);
+    await expect(
+      model.loadQueryByName('q').getSQL({givens: {AIRPORTS_F: '1 bogus'}})
+    ).rejects.toThrow(/Filter syntax error: Expected .* but "b" found/);
+  });
 });
 
 describe('givens — per-runtime supply via givensPath (Stage 4b)', () => {
