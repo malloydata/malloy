@@ -1233,6 +1233,12 @@ export class MalloyTranslator extends MalloyTranslation {
 
   translate(extendingModel?: ModelDef): TranslateResponse {
     this.lockZonesIfRestricted();
+    if (extendingModel && extendingModel.irVersion !== IR_VERSION) {
+      this.logError('extended-model-ir-version', {
+        irVersion: extendingModel.irVersion,
+      });
+      return this.fatalResponse();
+    }
     return super.translate(extendingModel);
   }
 

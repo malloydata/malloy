@@ -6,6 +6,7 @@
 import {compileModel, compileQuery, compileSource} from './sessioned';
 import type * as Malloy from '@malloydata/malloy-interfaces';
 import {IR_VERSION} from '../model/malloy_types';
+import {mkModelDef} from '../model/utils';
 
 // Everything the driver can hand back to the compiler, indexed by request.
 interface SessionFixtures {
@@ -456,6 +457,26 @@ ORDER BY 1 asc NULLS LAST
         },
       };
       expect(result).toMatchObject(expected);
+    });
+
+    test('a translation of another IR version asks for the text', () => {
+      const result = compileModel({
+        model_url: 'file://old.malloy',
+        compiler_needs: {
+          translations: [
+            {
+              url: 'file://old.malloy',
+              compiled_model_json: JSON.stringify({
+                ...mkModelDef('old', 'file://old.malloy'),
+                irVersion: IR_VERSION - 1,
+              }),
+            },
+          ],
+        },
+      });
+      expect(result).toMatchObject({
+        compiler_needs: {files: [{url: 'file://old.malloy'}]},
+      });
     });
 
     test('sessions that translation after first call in compiler needs compiles model correctly', () => {

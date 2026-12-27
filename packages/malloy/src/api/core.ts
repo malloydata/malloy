@@ -18,6 +18,7 @@ import type {
   TableSourceDef,
 } from '../model';
 import {
+  IR_VERSION,
   isSourceDef,
   mkFieldDef,
   getModelAnnotations,
@@ -185,8 +186,8 @@ function compilerNeedsToUpdate(
       }
     }
     for (const translation of compilerNeeds.translations ?? []) {
-      if (translation.compiled_model_json) {
-        const modelDef = JSON.parse(translation.compiled_model_json);
+      const modelDef = currentTranslation(translation);
+      if (modelDef) {
         update.translations![translation.url] = modelDef;
       }
     }
@@ -301,6 +302,18 @@ export interface CompileModelState {
   excludeReferences: boolean;
 }
 
+/**
+ * The model a translation holds, if it was written at this IR version; one
+ * written at another is translated again from its text.
+ */
+function currentTranslation(
+  translation: Malloy.Translation
+): ModelDef | undefined {
+  if (!translation.compiled_model_json) return undefined;
+  const modelDef: ModelDef = JSON.parse(translation.compiled_model_json);
+  return modelDef.irVersion === IR_VERSION ? modelDef : undefined;
+}
+
 export function updateCompileModelState(
   state: CompileModelState,
   needs: Malloy.CompilerNeeds | undefined
@@ -314,7 +327,11 @@ export function updateCompileModelState(
       state.hasSource =
         (needs?.files?.some(f => f.url === state.translator.sourceURL) ??
           false) ||
-        (needs?.translations?.some(f => f.url === state.translator.sourceURL) ??
+        (needs?.translations?.some(
+          f =>
+            f.url === state.translator.sourceURL &&
+            currentTranslation(f) !== undefined
+        ) ??
           false);
     }
   }
@@ -333,7 +350,10 @@ function _newCompileModelState(
   const translator = new MalloyTranslator(modelURL, null, parseUpdate);
   const hasSource =
     (compilerNeeds?.files?.some(f => f.url === modelURL) ?? false) ||
-    (compilerNeeds?.translations?.some(t => t.url === modelURL) ?? false);
+    (compilerNeeds?.translations?.some(
+      t => t.url === modelURL && currentTranslation(t) !== undefined
+    ) ??
+      false);
   if (extendURL) {
     return {
       extending: _newCompileModelState(

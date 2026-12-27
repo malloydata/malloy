@@ -21,6 +21,14 @@ describe('pretranslated models', () => {
     expect(docParse.unresolved()).toMatchObject({urls: [child]});
   });
 
+  test('extending a model of another IR version is an error', () => {
+    const doc = new TestTranslator('source: x is a', {
+      internalModel: {...mkModelDef('base'), irVersion: IR_VERSION - 1},
+    });
+    const translated = doc.translate();
+    expect(translated.problems?.[0]?.code).toBe('extended-model-ir-version');
+  });
+
   test('import of pretranslated', () => {
     const docParse = new TestTranslator('import "child"');
     const xr = docParse.unresolved();
