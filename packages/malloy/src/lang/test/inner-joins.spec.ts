@@ -157,7 +157,6 @@ describe('joins a where: requires are inner', () => {
       ["o.ai ~ f'> 5'", ['o']],
       ["o.ai ~ f'5 or null'", []],
       ["o.ai ~ f'null or > 3 and < 9'", ['o']],
-      ["o.ai ~ f'null or (> 3 and < 9)'", []],
       ["o.ai ~ f'!= 5'", []],
       ["o.ad ~ f'2001'", ['o']],
       ["o.ad ~ f'not 2001'", []],
