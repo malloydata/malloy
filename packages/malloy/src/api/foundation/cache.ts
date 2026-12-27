@@ -6,6 +6,7 @@
 import type {DependencyTree, ModelDef} from '../../model';
 import type {InvalidationKey, URLReader} from '../../runtime_types';
 import {dependencyURLs} from '../../model/utils';
+import {IR_VERSION} from '../../model/malloy_types';
 import {getInvalidationKey} from './readers';
 
 interface CacheGetModelDefResponse {
@@ -56,7 +57,7 @@ export class CacheManager {
       }
     }
     const cached = await this.modelCache.getModel(new URL(url));
-    if (cached === undefined) {
+    if (cached === undefined || cached.modelDef.irVersion !== IR_VERSION) {
       return undefined;
     }
     for (const dependency of dependencies) {

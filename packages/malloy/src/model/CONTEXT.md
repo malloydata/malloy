@@ -13,7 +13,13 @@ The compiler consumes **Intermediate Representation (IR)** produced by the trans
 - Transmitted over network
 - Persisted to disk
 - Reused without re-parsing
-- Processed by different compiler versions
+
+**IR is versioned.** `ModelDef.irVersion` is the `IR_VERSION` of the
+translator that wrote it. The compiler (`QueryModelImpl`) refuses any other
+version; the model cache treats one as a miss, and the translator ignores a
+pretranslated import of one and asks for its text. Increment `IR_VERSION` in
+the change that would let this compiler read an older `ModelDef` wrongly, such
+as a new field the compiler relies on or a field whose meaning changes.
 
 ### Key IR Types
 

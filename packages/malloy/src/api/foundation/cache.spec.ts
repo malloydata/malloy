@@ -5,6 +5,7 @@
 
 import {CacheManager, InMemoryModelCache} from './cache';
 import {mkModelDef} from '../../model/utils';
+import {IR_VERSION} from '../../model/malloy_types';
 
 describe('CacheManager', () => {
   test('checks each dependency once, however many import chains reach it', async () => {
@@ -41,5 +42,21 @@ describe('CacheManager', () => {
     );
     expect(cached).toBeDefined();
     expect(checked.sort()).toEqual(Object.keys(invalidationKeys).sort());
+  });
+
+  test('a model of another IR version is a miss', async () => {
+    const url = 'file:///old.malloy';
+    const cacheManager = new CacheManager(new InMemoryModelCache());
+    await cacheManager.setCachedModelDef(url, {
+      modelDef: {...mkModelDef('old', url), irVersion: IR_VERSION - 1},
+      invalidationKeys: {[url]: 'v1'},
+    });
+    const urlReader = {
+      readURL: async () => '',
+      getInvalidationKey: async () => 'v1',
+    };
+    expect(
+      await cacheManager.getCachedModelDef(urlReader, url)
+    ).toBeUndefined();
   });
 });

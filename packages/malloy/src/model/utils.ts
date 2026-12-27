@@ -21,6 +21,7 @@ import type {
   StructDef,
 } from './malloy_types';
 import {
+  IR_VERSION,
   exprHasE,
   exprHasKids,
   expressionIsCalculation,
@@ -390,6 +391,7 @@ export function mkModelDef(
   modelID: ModelID = mkModelID()
 ): ModelDef {
   return {
+    irVersion: IR_VERSION,
     name,
     modelID,
     exports: [],

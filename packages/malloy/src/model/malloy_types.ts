@@ -2118,7 +2118,17 @@ export interface DependencyTree {
 }
 
 /** Result of parsing a model file */
+/**
+ * The shape of the IR the compiler reads. A change that would let a `ModelDef`
+ * written by an older translator be read wrongly increments it. The compiler
+ * refuses a `ModelDef` of any other version, and a cached or pretranslated one
+ * is translated again.
+ */
+export const IR_VERSION = 1;
+
 export interface ModelDef {
+  /** {@link IR_VERSION} of the translator that wrote this model. */
+  irVersion: number;
   name: string;
   modelID: ModelID;
   exports: string[];

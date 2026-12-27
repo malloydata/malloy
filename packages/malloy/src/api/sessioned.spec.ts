@@ -5,6 +5,7 @@
 
 import {compileModel, compileQuery, compileSource} from './sessioned';
 import type * as Malloy from '@malloydata/malloy-interfaces';
+import {IR_VERSION} from '../model/malloy_types';
 
 // Everything the driver can hand back to the compiler, indexed by request.
 interface SessionFixtures {
@@ -429,8 +430,7 @@ ORDER BY 1 asc NULLS LAST
           translations: [
             {
               url: 'file://test.malloy',
-              compiled_model_json:
-                '{"name":"","exports":["flights"],"contents":{"flights":{"type":"table","tablePath":"flights","connection":"connection","dialect":"duckdb","fields":[{"type":"string","name":"carrier","location":{"url":"file://test.malloy","range":{"start":{"line":0,"character":19},"end":{"line":0,"character":46}}}}],"name":"connection:flights","location":{"url":"file://test.malloy","range":{"start":{"line":0,"character":8},"end":{"line":0,"character":46}}},"parameters":{},"as":"flights"}},"queryList":[],"dependencies":{},"references":[],"imports":[]}',
+              compiled_model_json: `{"irVersion":${IR_VERSION},"name":"","exports":["flights"],"contents":{"flights":{"type":"table","tablePath":"flights","connection":"connection","dialect":"duckdb","fields":[{"type":"string","name":"carrier","location":{"url":"file://test.malloy","range":{"start":{"line":0,"character":19},"end":{"line":0,"character":46}}}}],"name":"connection:flights","location":{"url":"file://test.malloy","range":{"start":{"line":0,"character":8},"end":{"line":0,"character":46}}},"parameters":{},"as":"flights"}},"queryList":[],"dependencies":{},"references":[],"imports":[]}`,
             },
           ],
         },
@@ -483,8 +483,7 @@ ORDER BY 1 asc NULLS LAST
             translations: [
               {
                 url: 'file://test.malloy',
-                compiled_model_json:
-                  '{"name":"","exports":["flights"],"contents":{"flights":{"type":"table","tablePath":"flights","connection":"connection","dialect":"duckdb","fields":[{"type":"string","name":"carrier","location":{"url":"file://test.malloy","range":{"start":{"line":0,"character":19},"end":{"line":0,"character":46}}}}],"name":"connection:flights","location":{"url":"file://test.malloy","range":{"start":{"line":0,"character":8},"end":{"line":0,"character":46}}},"parameters":{},"as":"flights"}},"queryList":[],"dependencies":{}}',
+                compiled_model_json: `{"irVersion":${IR_VERSION},"name":"","exports":["flights"],"contents":{"flights":{"type":"table","tablePath":"flights","connection":"connection","dialect":"duckdb","fields":[{"type":"string","name":"carrier","location":{"url":"file://test.malloy","range":{"start":{"line":0,"character":19},"end":{"line":0,"character":46}}}}],"name":"connection:flights","location":{"url":"file://test.malloy","range":{"start":{"line":0,"character":8},"end":{"line":0,"character":46}}},"parameters":{},"as":"flights"}},"queryList":[],"dependencies":{}}`,
               },
             ],
           },

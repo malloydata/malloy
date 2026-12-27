@@ -6,8 +6,21 @@
 import './parse-expects';
 import {TestTranslator} from './test-translator';
 import {mkModelDef} from '../../model/utils';
+import {IR_VERSION} from '../../model/malloy_types';
 
 describe('pretranslated models', () => {
+  test('one of another IR version is translated again', () => {
+    const child = 'internal://test/langtests/child';
+    const docParse = new TestTranslator('import "child"');
+    expect(docParse.unresolved()).toMatchObject({urls: [child]});
+    docParse.update({
+      translations: {
+        [child]: {...mkModelDef('child', child), irVersion: IR_VERSION - 1},
+      },
+    });
+    expect(docParse.unresolved()).toMatchObject({urls: [child]});
+  });
+
   test('import of pretranslated', () => {
     const docParse = new TestTranslator('import "child"');
     const xr = docParse.unresolved();

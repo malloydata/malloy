@@ -16,7 +16,7 @@ import type {
   DocumentRange,
   VirtualMap,
 } from '../model/malloy_types';
-import {mkSafeRecord} from '../model/malloy_types';
+import {IR_VERSION, mkSafeRecord} from '../model/malloy_types';
 import {dependencyURLs, mkModelDef, mkModelID} from '../model/utils';
 import * as ast from './ast';
 import {MalloyToAST} from './malloy-to-ast';
@@ -1101,7 +1101,10 @@ export class MalloyTranslator extends MalloyTranslation {
       imported[url] = {kind: 'text', text};
     }
     for (const [url, modelDef] of Object.entries(dd.translations ?? {})) {
-      imported[url] = {kind: 'model', modelDef};
+      // One of another IR version is translated again, from its text.
+      if (modelDef.irVersion === IR_VERSION) {
+        imported[url] = {kind: 'model', modelDef};
+      }
     }
     this.importZone.updateFrom(imported, dd.errors?.urls);
     this.sqlQueryZone.updateFrom(dd.compileSQL, dd.errors?.compileSQL);

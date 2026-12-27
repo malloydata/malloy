@@ -18,7 +18,7 @@ import type {
   TurtleDefPlusFilters,
   TurtleDef,
 } from './malloy_types';
-import {activeName, isSourceDef, isAtomic} from './malloy_types';
+import {IR_VERSION, activeName, isSourceDef, isAtomic} from './malloy_types';
 import {StageWriter} from './stage_writer';
 import {StandardSQLDialect, type Dialect} from '../dialect';
 import type {Connection} from '../connection/types';
@@ -49,6 +49,13 @@ export class QueryModelImpl implements QueryModel, ModelRootInterface {
   }
 
   loadModelFromDef(modelDef: ModelDef): void {
+    if (modelDef.irVersion !== IR_VERSION) {
+      throw new MalloyCompileError(
+        `This model was translated by a version of Malloy whose IR is version ${modelDef.irVersion ?? 'none'}, and this one reads version ${IR_VERSION}; translate it again`,
+        'compiler-ir-version',
+        undefined
+      );
+    }
     this.modelDef = modelDef;
     for (const s of Object.values(this.modelDef.contents)) {
       // Only sources become QueryStructs. query/userType/given are namespace
