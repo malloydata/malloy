@@ -600,9 +600,14 @@ function equality(
       const dialect = fs.dialectObj();
       if (dialect && !dialect.supportsRegexpMatch) {
         const pattern = rhs.type === 'regular expression' ? right : left;
-        return pattern.loggedErrorExpr('regexp-match-unsupported', {
+        pattern.logError('regexp-match-unsupported', {
           dialect: dialect.name,
           op,
+        });
+        return computedErrorExprValue({
+          dataType: {type: 'boolean'},
+          error: 'regular expression match unsupported',
+          from: [lhs, rhs],
         });
       }
       value = op === '!~' ? {node: 'not', e: regexCmp} : regexCmp;

@@ -46,6 +46,17 @@ describe('a regular expression match, where the dialect has none', () => {
       m`source: s is m extend { dimension: d is pick 1 when astr ~ ${"r'a'"} else 0 }`
     ).toLog(refused('~'));
   });
+  // The refused match is still a boolean, and an aggregate if its string is
+  test('in a join on:, with no second error', () => {
+    expect(
+      m`source: s is m extend { join_one: o is m on o.astr ~ ${"r'a'"} }`
+    ).toLog(refused('~'));
+  });
+  test('in a measure, with no second error', () => {
+    expect(
+      m`source: s is m extend { measure: x is pick 1 when max(astr) ~ ${"r'a'"} else 0 }`
+    ).toLog(refused('~'));
+  });
   test('the string match the message suggests is accepted', () => {
     expect(
       m`run: m -> { where: astr ~ '%text%' and astr !~ '%text%'; aggregate: n }`
@@ -90,16 +101,16 @@ describe('a regular expression match, where the dialect has none', () => {
 });
 
 describe('nest:, where the dialect has none', () => {
-  test('the message says to write a flat query', () => {
+  test('the message says to run each nest as its own query', () => {
     expect(
       m`run: m -> { group_by: astr; nest: ${'x is { group_by: ai; aggregate: n }'} }`
     ).toLog(
       errorMessage(
-        "'sqlserver' does not support nested queries; write a flat query, with the fields of both levels in one 'group_by:'"
+        "'sqlserver' does not support nested queries; run each nest as its own query, with the outer 'group_by:' fields added to it"
       )
     );
   });
-  test('the flat query is accepted', () => {
+  test('the query it suggests is accepted', () => {
     expect(m`run: m -> { group_by: astr, ai; aggregate: n }`).toTranslate();
   });
 });
@@ -133,6 +144,13 @@ describe('a filter which is not a boolean', () => {
     expect(model`run: a -> { where: ${'ad'}; select: ai }`).toLog(
       notBoolean('not date')
     );
+  });
+  test('a view or a join is called that', () => {
+    expect(model`
+      source: q is a extend { view: v is { select: ai }; join_one: b on b.astr = astr }
+      run: q -> { where: ${'v'}; select: ai }
+      run: q -> { where: ${'b'}; select: ai }
+    `).toLog(notBoolean('not view'), notBoolean('not join'));
   });
   test('an expression gets its type', () => {
     expect(model`run: a -> { where: ${'ai + 1'}; select: ai }`).toLog(

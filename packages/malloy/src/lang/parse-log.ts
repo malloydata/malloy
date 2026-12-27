@@ -526,7 +526,7 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
   'experimental-dialect-not-enabled': e =>
     `Requires compiler flag '##! experimental.dialect.${e.dialect}'`,
   'nesting-unsupported': e =>
-    `'${e.dialect}' does not support nested queries; write a flat query, with the fields of both levels in one 'group_by:'`,
+    `'${e.dialect}' does not support nested queries; run each nest as its own query, with the outer 'group_by:' fields added to it`,
   'regexp-match-unsupported': e =>
     regexpMatchUnsupportedMessage(e.dialect, e.op),
   'boolean-value-unsupported': e =>
@@ -579,7 +579,10 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
   'case-else-type-does-not-match': e =>
     `Case else type ${e.elseType} does not match return type ${e.returnType}`,
   'non-boolean-filter': e => {
-    const message = `Filter expression must have boolean value, not ${e.filterType}`;
+    // The internal names of a view and a join
+    const typeName =
+      {turtle: 'view', table: 'join'}[e.filterType] ?? e.filterType;
+    const message = `Filter expression must have boolean value, not ${typeName}`;
     const example = {number: '1', string: "'value'"}[e.filterType];
     return e.field && example
       ? `${message}; compare the field to a value, as in ${e.field} = ${example}`
