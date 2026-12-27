@@ -7,6 +7,7 @@ import type {
   DocumentLocation,
   ExpressionValueType,
 } from '../model/malloy_types';
+import {regexpMatchUnsupportedMessage} from '../model/regexp-capability';
 import type {EventStream} from '../runtime_types';
 import type {Tag} from '@malloydata/malloy-tag';
 
@@ -527,7 +528,7 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
   'nesting-unsupported': e =>
     `'${e.dialect}' does not support nested queries; write a flat query, with the fields of both levels in one 'group_by:'`,
   'regexp-match-unsupported': e =>
-    `'${e.dialect}' does not support matching a regular expression; match a string with % wildcards, as in ${e.op} '%text%'`,
+    regexpMatchUnsupportedMessage(e.dialect, e.op),
   'boolean-value-unsupported': e =>
     `'${e.dialect}' does not support a boolean ${e.where}; ${e.hint}`,
   'wildcard-omits-boolean': e =>

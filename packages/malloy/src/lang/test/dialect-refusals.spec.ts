@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import {QueryModel} from '../../model';
 import './parse-expects';
 import {errorMessage, makeModelFunc, model} from './test-translator';
 
@@ -50,6 +51,37 @@ describe('a regular expression match, where the dialect has none', () => {
       m`run: m -> { where: astr ~ '%text%' and astr !~ '%text%'; aggregate: n }`
     ).toTranslate();
   });
+  // The value of a parameter or a given has no dialect until it is used
+  describe('in a value, when the SQL is generated', () => {
+    const inValue = makeModelFunc({
+      prefix: '##! experimental { dialect.sqlserver parameters givens }\n',
+    });
+    const compile = ({translator}: ReturnType<typeof inValue>) => {
+      const {modelDef} = translator.translate();
+      return new QueryModel(modelDef!).compileQuery(modelDef!.queryList[0]);
+    };
+    const inParameter = (connection: string) => inValue`
+      source: s(p::boolean is 'x' ~ r'y') is ${connection}.table('aTable') extend { where: p }
+      run: s -> { select: astr }`;
+    const inGiven = (connection: string) => inValue`
+      given: g::boolean is 'x' ~ r'y'
+      run: ${connection}.table('aTable') -> { where: $g; select: astr }`;
+
+    test.each([
+      ['a parameter', inParameter],
+      ['a given', inGiven],
+    ])('%s', (_name, query) => {
+      const refusedQuery = query('_mssql_');
+      expect(refusedQuery).toTranslate();
+      expect(() => compile(refusedQuery)).toThrow(
+        expect.objectContaining({
+          message: refused('~').message,
+          code: 'compiler-regexp-match-unsupported',
+        })
+      );
+      expect(() => compile(query('_db_'))).not.toThrow();
+    });
+  });
   test('a dialect with regular expressions is not affected', () => {
     expect(
       model`run: _db_.table('aTable') -> { where: astr ~ r'a.*'; select: ai }`
@@ -84,6 +116,16 @@ describe('a filter which is not a boolean', () => {
     expect(model`run: a -> { where: ${'astr'}; select: ai }`).toLog(
       notBoolean(
         "not string; compare the field to a value, as in astr = 'value'"
+      )
+    );
+  });
+  test('a quoted name stays quoted', () => {
+    expect(model`
+      source: q is a extend { dimension: \`active flag\` is ai }
+      run: q -> { where: ${'`active flag`'}; select: astr }
+    `).toLog(
+      notBoolean(
+        'not number; compare the field to a value, as in `active flag` = 1'
       )
     );
   });

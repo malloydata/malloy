@@ -77,10 +77,9 @@ export class FilterElement extends MalloyElement {
       if (exprVal.type !== 'error') {
         this.expr.logError('non-boolean-filter', {
           filterType: exprVal.type,
+          // As written, so a quoted name stays quoted
           field:
-            this.expr instanceof ExprIdReference
-              ? this.expr.refString
-              : undefined,
+            this.expr instanceof ExprIdReference ? this.exprSrc : undefined,
         });
       }
       return {
