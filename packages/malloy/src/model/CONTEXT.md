@@ -206,11 +206,9 @@ IR and, as the last pass over a finished query, expands each segment's into the
 four expanded fields below; how it does both is in `lang/CONTEXT.md`,
 "Reference summaries: collection and expansion". This section is the contract
 the compiler reads: what an entry means, what a path is rooted at, and what the
-two readers do with it. The expanded summary is the single source of truth for
-"what does this query touch"; the compiler doesn't walk expressions to find
-that out. How a join is written is another question: it depends on what the
-join's own `on` and `where:` read, which no segment's summary records per
-join, so the compiler reads those expressions (see "Parenthesized joins").
+compiler does with it. The expanded summary is the single source of truth for
+"what does this query touch", and for how each join is written; the compiler
+doesn't walk expressions to find either out.
 
 ### Field usage entries
 
@@ -239,7 +237,7 @@ read by the compiler:
 | Field | What it holds |
 |---|---|
 | `expandedFieldUsage` | every field the segment reaches, transitively, source-rooted |
-| `activeJoins` | the joins needed, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked `inner` when the segment's filters require a match, and `unmatchedWithParent` when it can't match where the join above it doesn't |
+| `activeJoins` | the join tree: the joins needed, each with its own joins, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked with how it is written (`ActiveJoin`, "Parenthesized joins" below) |
 | `expandedGivenUsage` | every `GivenID` reachable from the segment |
 | `expandedUngroupings` | `all:`/`exclude:` ungroupings, path-adjusted through nests |
 
@@ -287,11 +285,12 @@ Three kinds of entry share one list:
 
 ### What the compiler does with it
 
-Two readers. `QueryQuery.dependenciesFromFieldUsage` (`query_query.ts`), called
-from `prepare()`, builds the join tree and decides what each join needs:
+`QueryQuery.dependenciesFromFieldUsage` (`query_query.ts`), called from
+`prepare()`, builds the join tree and decides what each join needs:
 
 1. it walks `activeJoins` in order, calling `addDependantPath` →
-   `addStructToJoin`, and sets `JoinInstance.inner` on a join marked `inner`.
+   `addStructToJoin`, and copies onto each `JoinInstance` how the translator
+   decided it is written. A join marked `inner` is written `INNER JOIN`.
    Such a join is written `INNER JOIN`. Without a declared key it is not
    `canBeUnmatched` either, which spares it a manufactured key; with one it
    is, so that a row whose key is NULL is skipped however the join is
@@ -321,13 +320,11 @@ cross between the two. `addDependantPath` crosses with
 ### Parenthesized joins
 
 A join with joins of its own matches or doesn't as one unit: where it doesn't,
-its own joins are unmatched too. When each of them is proved to be
-(`ActiveJoin.unmatchedWithParent`), the join's `on` and `where:` read none
-of them, and none of them reads one of the join's arrays (a computed array has
-elements even where the join is unmatched), they are written after it, which
-gives the same rows. Otherwise they
-go inside parentheses with it (`parenthesizes` in `query_query.ts`). Each
-level is decided on its own.
+its own joins are unmatched too. The translator decides whether that needs
+parentheses (`buildJoinTree` in `lang/join-tree.ts`, which states the rule);
+where it doesn't, the joins are written one after another, as a flat `FROM`
+gives the same rows. A unit (`ActiveJoin.unit`) is written with its own joins
+inside parentheses:
 
 ```sql
 LEFT JOIN (
@@ -336,34 +333,18 @@ LEFT JOIN (
 ) ON (ip_0.id = base.product_id) AND (s_0.product_id IS NOT NULL)
 ```
 
-The unit matches or doesn't as a whole. Where it doesn't, its own joins are
-unmatched too, whatever their `on`; an `inner` join inside narrows the unit,
-never the rows of the sources above; and its `on` and `where:` can read the
-joins inside. The parentheses have no alias, so the rest of the query reads
-`ip_0` and `s_0` as it would any join. An array of the join goes inside only
-when the join's `on` or `where:` reads it (below), so a join with no joins of
-its own, or only such arrays, is written inline, its `where:` in its `ON`.
+The parentheses have no alias, so the rest of the query reads `ip_0` and
+`s_0` as it would any join. An array beneath a unit is unnested inside the
+unit of the join that holds it when a join reads it (`ActiveJoin.readBy`), and
+otherwise after the outermost unit (`ActiveJoin.afterUnit`), so that
+unnesting it cannot decide whether the unit matched. Databricks can't unnest
+inside a join (`supportsUnnestInParenthesizedJoin`).
 
 A `right` or `full` join can't keep a `where:` in its `ON`, and inside a
 parenthesized join it would lose its own rows; both are compile errors
-(`generateSQLJoinBlock`). MySQL needs a `where:` written differently there, and
-can't run an `on` which reads a join inside (`supportsJoinOnItsOwnJoins` in
-`mysql.ts`).
-
-### Arrays beneath a parenthesized join
-
-An array beneath a parenthesized join is unnested after it, so unnesting it
-cannot decide whether the join matched, unless the join reads the array in
-its `on` or `where:`, or a join inside it does; then the array, and any array
-inside it, is unnested inside (`placeArraysInParenthesizedJoins`, decided once
-per query). An array counts as read only where its elements are; an array
-named whole is a column of the join above it, read in place. Read from
-outside, an array unnested inside has only the elements the `where:` keeps.
-Databricks can't unnest inside a join (`supportsUnnestInParenthesizedJoin`).
-
-`this.firstSegment` is set in the `QueryQuery` constructor, so
-`this.firstSegment.expandedFieldUsage` is in hand in any method of the class,
-including SQL generation.
+(`generateSQLJoinBlock`). MySQL needs a `where:` written differently in a
+unit, and can't run an `on` which reads one of its own joins
+(`ActiveJoin.onReadsItsJoins`; `supportsJoinOnItsOwnJoins` in `mysql.ts`).
 
 ## Distinct keys
 

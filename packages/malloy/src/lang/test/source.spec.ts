@@ -4,6 +4,7 @@
  */
 
 import {
+  flatActiveJoins,
   model,
   TestTranslator,
   markSource,
@@ -1046,7 +1047,7 @@ describe('source:', () => {
     if (query) {
       expect(query.type).toBe('project');
       if (query.type === 'project') {
-        expect(query.activeJoins).toEqual([
+        expect(flatActiveJoins(query.activeJoins)).toEqual([
           {path: ['carrier_flights']},
           {
             path: ['carrier_flights', 'origin_airport'],

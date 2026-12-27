@@ -6,7 +6,6 @@
 import {testDatabase} from '../test_database';
 import '@malloydata/malloy/test/matchers';
 import {wrapTestModel} from '@malloydata/malloy/test';
-import '../util/db-jest-matchers';
 
 afterAll(() => testDatabase.shutdown());
 
@@ -119,7 +118,8 @@ describe('a join on a field nested in the joined source', () => {
     `).toMatchResult(tm, {nested_fac_type: 'AIRPORT', airport_count: 13902});
   });
 
-  test.when(supported)('filtered join with a nested field', async () => {
+  // Joins on a plain column, so it needs neither capability.
+  test('filtered join with a nested field', async () => {
     // 1486 airports in the states in state_facts whose names start with A
     await expect(`
       run: db.table('malloytest.state_facts') extend {
@@ -163,25 +163,22 @@ describe('a join on a field nested in the joined source', () => {
     ]);
   });
 
-  test.when(supported)(
-    'a join on a plain column is not parenthesized',
-    async () => {
-      // The joined source has nested data, but the ON does not reach into it.
-      const query = `
+  test('a join on a plain column is not parenthesized', async () => {
+    // The joined source has nested data, but the ON does not reach into it.
+    const query = `
       run: db.table('malloytest.state_facts') extend {
         join_many: a on state = a.state
       } -> {
         aggregate: airport_count is a.by_fac_type.airport_count.sum()
       }
     `;
-      // A parenthesized join opens with a parenthesis before the joined
-      // source.
-      const sql = await testDatabase.runtime
-        .loadModel(model)
-        .loadQuery(query)
-        .getSQL();
-      expect(sql).not.toMatch(/JOIN \(\s*\w+ AS a_0/);
-      await expect(query).toMatchResult(tm, {airport_count: 19701});
-    }
-  );
+    // A parenthesized join opens with a parenthesis before the joined
+    // source.
+    const sql = await testDatabase.runtime
+      .loadModel(model)
+      .loadQuery(query)
+      .getSQL();
+    expect(sql).not.toMatch(/JOIN \(\s*\w+ AS a_0/);
+    await expect(query).toMatchResult(tm, {airport_count: 19701});
+  });
 });

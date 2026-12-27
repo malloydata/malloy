@@ -813,7 +813,9 @@ export abstract class Dialect {
   }
   /**
    * A join's `where:` condition, as written in the ON of a parenthesized
-   * join, where it can read the joins inside the parentheses.
+   * join, where it can read the joins inside the parentheses. An override
+   * must be true exactly where `condition` is, and stay one term beside
+   * AND.
    */
   sqlParenthesizedJoinFilter(condition: string): string {
     return condition;

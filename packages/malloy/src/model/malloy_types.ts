@@ -1414,6 +1414,11 @@ export type SegmentFieldDef = IndexFieldDef | QueryFieldDef;
  *   4) Each join path ending in an analytic funtion
  */
 
+/**
+ * A join, array or record the segment reads, with how the SQL writes it. The
+ * translator decides all of it (`lang/join-tree.ts`); the compiler writes
+ * what it is told.
+ */
 export interface ActiveJoin {
   path: string[];
   /**
@@ -1424,14 +1429,36 @@ export interface ActiveJoin {
   inner?: true;
   /**
    * Wherever the join above this one is unmatched, this one is proved to be
-   * unmatched too, so the two can be written one after the other. Absent when
-   * unproved: the join may match on its own, and has to be written in
-   * parentheses with the join above it.
+   * unmatched too. Absent when that is not proved, and for a join of the
+   * query's source, which has no join above it.
    */
   unmatchedWithParent?: true;
+  /**
+   * Written as one unit with its own joins, inside parentheses:
+   * `LEFT JOIN (x AS x_0 LEFT JOIN y AS y_0 ON ...) ON ...`.
+   */
+  unit?: true;
+  /**
+   * An array beneath a unit which no join reads, unnested after the
+   * outermost unit it is beneath rather than inside it.
+   */
+  afterUnit?: true;
+  /**
+   * An array which a join's `on` or `where:` reads, unnested inside the unit
+   * of the join that holds it: the path of the first join that reads it.
+   */
+  readBy?: string[];
+  /** Its `on` reads one of its own joins or arrays. */
+  onReadsItsJoins?: true;
+  /**
+   * Its own joins and arrays, and those of a record it holds, in the order
+   * the SQL writes them.
+   */
+  joins?: ActiveJoin[];
 }
 
 export interface SegmentUsageSummary {
+  /** The top of the segment's join tree, in the order the SQL writes it. */
   activeJoins?: ActiveJoin[];
   expandedFieldUsage?: FieldUsage;
   expandedGivenUsage?: GivenUsage;
@@ -2124,7 +2151,7 @@ export interface DependencyTree {
  * refuses a `ModelDef` of any other version, and a cached or pretranslated one
  * is translated again.
  */
-export const IR_VERSION = 1;
+export const IR_VERSION = 2;
 
 export interface ModelDef {
   /** {@link IR_VERSION} of the translator that wrote this model. */

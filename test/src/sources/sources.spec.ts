@@ -23,9 +23,7 @@ describe('misc tests for regressions that have no better home', () => {
   });
 
   test('rename a field in a join below a filtered join', async () => {
-    // A filtered join becomes a subquery, and the joins below it are packed
-    // into a struct under their column names, which a rename leaves different
-    // from the name the query uses.
+    // The renamed field is read by its new name through the filtered join.
     await expect(`
       source: two is db.sql("""SELECT 1 as k, 'acme' as name""") extend {
         rename: two_k is k

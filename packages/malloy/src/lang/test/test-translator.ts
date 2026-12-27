@@ -6,6 +6,7 @@
 
 import {inspect} from 'util';
 import type {
+  ActiveJoin,
   FieldUsage,
   SQLSchemaRequest,
   DocumentLocation,
@@ -55,6 +56,26 @@ import type {
 import type {EventStream} from '../../runtime_types';
 import {sqlKey} from '../../model/sql_block';
 import {mkModelDef} from '../../model/utils';
+
+/**
+ * A segment's join tree as a list in the order the SQL writes it, each join
+ * with only its path and what the proofs mark (`inner`,
+ * `unmatchedWithParent`).
+ */
+export function flatActiveJoins(
+  joins: ActiveJoin[] | undefined
+): Pick<ActiveJoin, 'path' | 'inner' | 'unmatchedWithParent'>[] {
+  return (joins ?? []).flatMap(j => [
+    {
+      path: j.path,
+      ...(j.inner && {inner: j.inner}),
+      ...(j.unmatchedWithParent && {
+        unmatchedWithParent: j.unmatchedWithParent,
+      }),
+    },
+    ...flatActiveJoins(j.joins),
+  ]);
+}
 
 export function pretty(thing: unknown): string {
   return inspect(thing, {breakLength: 100, depth: Infinity});

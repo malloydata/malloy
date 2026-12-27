@@ -53,6 +53,7 @@ import {
 } from '../model/malloy_types';
 import {isNotUndefined} from './utils';
 import {markInnerJoins, markUnmatchedWithParent} from './inner-joins';
+import {buildJoinTree, computedUsage} from './join-tree';
 import {pathToKey} from '../model/utils';
 import {Annotations} from '../api/foundation/annotation';
 
@@ -628,9 +629,9 @@ function findActiveJoins(
  * - `fieldUsage`: The expanded field usage, including usages from necessary joins
  * - `givenUsage`: The expanded given usage, seed plus every traversed def/join
  * - `missingFields`: References to fields which could not be resolved
- * - `activeJoins`: Topologically sorted list of joins needed to resolve these
- *   uses, each marked `inner` when `filters` require it, and
- *   `unmatchedWithParent` when its `on` proves that
+ * - `activeJoins`: The join tree needed to resolve these uses, in the order
+ *   the SQL writes it, each join marked `inner` when `filters` require it,
+ *   and with how it is written (`buildJoinTree`)
  */
 function expandRefUsage(
   seed: RefSummary | undefined,
@@ -812,13 +813,29 @@ function expandRefUsage(
   }
 
   const lookup = (path: string[]) => inNamespace(path, fieldNameSpace);
-  const activeJoins = markUnmatchedWithParent(
-    markInnerJoins(
-      findActiveJoins(activeJoinGraph, fieldReads, lookup),
-      filters,
+  const activeJoins = buildJoinTree(
+    markUnmatchedWithParent(
+      markInnerJoins(
+        findActiveJoins(activeJoinGraph, fieldReads, lookup),
+        filters,
+        lookup
+      ),
       lookup
     ),
-    lookup
+    lookup,
+    {
+      on: path => {
+        const def = lookup(path);
+        return def
+          ? joinedFieldUsage(path.slice(0, -1), fieldUsageFrom(def.refSummary))
+          : [];
+      },
+      onAndWhere: path => {
+        const def = lookup(path);
+        return def ? getJoinFieldUsage(def, path) : [];
+      },
+      computed: path => computedUsage(lookup(path), path, joinedFieldUsage),
+    }
   );
 
   return {

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {checkForFieldUsage, model} from './test-translator';
+import {checkForFieldUsage, flatActiveJoins, model} from './test-translator';
 import './parse-expects';
 import {isIndexSegment, isQuerySegment} from '../../model';
 
@@ -14,7 +14,7 @@ function activeJoinsOf(src: string) {
   if (segment === undefined || !isQuerySegment(segment)) {
     throw new Error('expected a query segment');
   }
-  return segment.activeJoins;
+  return flatActiveJoins(segment.activeJoins);
 }
 
 describe('reference summary expansion', () => {

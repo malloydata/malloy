@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {model} from './test-translator';
+import {flatActiveJoins, model} from './test-translator';
 import './parse-expects';
 import {isIndexSegment, isQuerySegment} from '../../model';
 
@@ -38,7 +38,7 @@ function innerJoins(query: string): string[] {
   ) {
     throw new Error('expected a query segment');
   }
-  return (segment.activeJoins ?? [])
+  return flatActiveJoins(segment.activeJoins)
     .filter(j => j.inner)
     .map(j => j.path.join('.'));
 }
@@ -191,7 +191,7 @@ function unmatchedWithParent(joins: string, select = 'p.c.astr'): string[] {
   if (segment === undefined || !isQuerySegment(segment)) {
     throw new Error('expected a query segment');
   }
-  return (segment.activeJoins ?? [])
+  return flatActiveJoins(segment.activeJoins)
     .filter(j => j.unmatchedWithParent)
     .map(j => j.path.join('.'));
 }
@@ -271,7 +271,9 @@ describe('joins which are unmatched wherever the join above them is', () => {
       `;
       expect(m).toTranslate();
       const segment = m.translator.getQuery(0)?.pipeline[0];
-      return segment && isQuerySegment(segment) ? segment.activeJoins : [];
+      return segment && isQuerySegment(segment)
+        ? flatActiveJoins(segment.activeJoins)
+        : [];
     };
     expect(select('x')).toEqual([
       {path: ['p']},
