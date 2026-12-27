@@ -4,18 +4,6 @@ _Breaking changes indicated with \*_
 
 We will use this space to highlight major and/or breaking changes to Malloy.
 
-### \* Combined filter expressions evaluate left to right
-
-The clauses of a filter expression are combined left to right, and no combining
-operator has precedence over another. The generated SQL did not always follow
-this.
-
-**Breaking:** a filter which has an `or` before an `and` (`|` or `,` before `;`
-in a string filter), or which has a negated range beside an `and`, may match
-different rows. `f'null or > 3 and < 9'` means `f'(null or > 3) and < 9'`, and
-no longer matches `NULL`. Use parentheses for any other grouping:
-`f'null or (> 3 and < 9)'`.
-
 ### \* The `none` filter literal (matches nothing)
 
 Filter expressions gain a `none` keyword — the "always false" companion to the
