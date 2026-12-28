@@ -5,13 +5,22 @@
 
 import type {
   AnnotationsDef,
+  Expr,
+  FilterCondition,
   JoinFieldDef,
   JoinType,
   MatrixOperation,
   SourceDef,
   AccessModifierLabel,
 } from '../../../model/malloy_types';
-import {activeName, isSourceDef, isJoinable} from '../../../model/malloy_types';
+import {
+  activeName,
+  hasExpression,
+  isAtomic,
+  isSourceDef,
+  isJoinable,
+  mkRefSummary,
+} from '../../../model/malloy_types';
 import type {DynamicSpace} from '../field-space/dynamic-space';
 import {JoinSpaceField} from '../field-space/join-space-field';
 import {DefinitionList} from '../types/definition-list';
@@ -39,6 +48,9 @@ export abstract class Join
   readonly isNoteableObj = true;
   abstract sourceExpr: SourceQueryElement;
   ownAnnotation?: AnnotationsDef;
+  // Declared with `join_one_where_exists:`: the source keeps only the rows where
+  // this join matched.
+  filtersSource = false;
 
   makeEntry(fs: DynamicSpace) {
     fs.newEntry(
@@ -232,6 +244,12 @@ export class JoinStatement
 
   queryExecute(executeFor: QueryBuilder) {
     for (const qel of this.list) {
+      if (qel.filtersSource) {
+        qel.logError(
+          'join-one-where-exists-in-query',
+          'join_one_where_exists: is only legal in a source'
+        );
+      }
       executeFor.inputFS.extendSource(qel);
       executeFor.alwaysJoins.push(qel.name.refString);
     }
@@ -240,4 +258,70 @@ export class JoinStatement
   get delarationNames(): string[] {
     return this.list.map(el => el.name.refString);
   }
+}
+
+/**
+ * The `where:` a `join_one_where_exists:` gives its source: the join matched.
+ * That is tested on a column of the joined side of one of the `on`
+ * equalities (for a `with` join, the joined source's primary key), since
+ * that column equals something, and so is not NULL, wherever the join
+ * matched. It has to be a stored column: a computed one, such as
+ * `x ?? 0`, need not be NULL where the join did not match. Returns undefined
+ * if the `on` has no such equality.
+ */
+export function joinMatchedFilter(
+  join: JoinFieldDef
+): FilterCondition | undefined {
+  const matched = matchedColumn(join.onExpression, join);
+  if (matched === undefined) {
+    return undefined;
+  }
+  return {
+    node: 'filterCondition',
+    code: `${matched.join('.')} is not null`,
+    e: {node: 'is-not-null', e: {node: 'field', path: matched}},
+    expressionType: 'scalar',
+    refSummary: mkRefSummary({fieldUsage: [{path: matched}]}),
+    isSourceFilter: true,
+  };
+}
+
+function matchedColumn(
+  e: Expr | undefined,
+  join: JoinFieldDef
+): string[] | undefined {
+  if (e === undefined) return undefined;
+  switch (e.node) {
+    case '()':
+      return matchedColumn(e.e, join);
+    // Only a conjunct of the `on` must be true where the join matched.
+    case 'and':
+      return (
+        matchedColumn(e.kids.left, join) ?? matchedColumn(e.kids.right, join)
+      );
+    case '=':
+      return (
+        storedColumn(e.kids.left, join) ?? storedColumn(e.kids.right, join)
+      );
+    default:
+      return undefined;
+  }
+}
+
+function storedColumn(e: Expr, join: JoinFieldDef): string[] | undefined {
+  if (
+    e.node !== 'field' ||
+    e.path.length !== 2 ||
+    e.path[0] !== activeName(join) ||
+    !isSourceDef(join)
+  ) {
+    return undefined;
+  }
+  const column = join.fields.find(f => activeName(f) === e.path[1]);
+  return column !== undefined &&
+    isAtomic(column) &&
+    !hasExpression(column) &&
+    column.type !== 'array'
+    ? e.path
+    : undefined;
 }

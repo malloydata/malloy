@@ -132,6 +132,12 @@ export const SECTION_STATEMENT_RULES: SectionRule[] = [
     'fieldExpr'
   ),
   rule(parser.DefJoinOneContext, [L.JOIN_ONE], c => c.joinList(), 'joinDef'),
+  rule(
+    parser.DefJoinOneWhereExistsContext,
+    [L.JOIN_ONE_WHERE_EXISTS],
+    c => c.joinList(),
+    'joinDef'
+  ),
   rule(parser.DefJoinManyContext, [L.JOIN_MANY], c => c.joinList(), 'joinDef'),
   rule(
     parser.DefJoinCrossContext,
