@@ -7,12 +7,15 @@ import {DateTime} from 'luxon';
 import {closestMatch} from '../util/closest_match';
 import {inlineExpr} from './inline_expr';
 import {isRepeatedRecord, mkSafeRecord, TD} from './malloy_types';
+import {exprWalk} from './utils';
 import type {
   AtomicTypeDef,
   Expr,
   Given,
   GivenID,
   GivenTypeDef,
+  GivenUsage,
+  GivenUsageEntry,
   GivenValue,
   ModelDef,
   SafeRecord,
@@ -33,6 +36,36 @@ export function lookupGivenValue(
   id: GivenID
 ): Expr | undefined {
   return bound?.get(id) ?? givens?.[id]?.default;
+}
+
+/**
+ * The givens that `reads` evaluates with no supplied value, each with its first
+ * read. The default of each is used, so the givens that default reads are
+ * included, and so on.
+ *
+ * `Given.givenUsage` can't answer this: it is already transitive, so it still
+ * lists what is behind a given whose supplied value means its default is
+ * never used.
+ */
+export function unsuppliedGivens(
+  reads: GivenUsage,
+  givens: Record<GivenID, Given> | undefined,
+  supplied: Map<GivenID, Expr>
+): Map<GivenID, GivenUsageEntry> {
+  const unsupplied = new Map<GivenID, GivenUsageEntry>();
+  const visit = (read: GivenUsageEntry) => {
+    if (supplied.has(read.id) || unsupplied.has(read.id)) return;
+    unsupplied.set(read.id, read);
+    const defaultExpr = givens?.[read.id]?.default;
+    if (defaultExpr === undefined) return;
+    for (const e of exprWalk(defaultExpr)) {
+      if (e.node === 'given') visit(e);
+      // exprWalk visits kids, and the array of an `in $ARRAY` isn't one
+      if (e.node === 'inGiven') visit(e.givenRef);
+    }
+  };
+  reads.forEach(visit);
+  return unsupplied;
 }
 
 export function resolveSuppliedGivens(

@@ -17,7 +17,11 @@ import type {
   VirtualMap,
 } from '../../model';
 import {isSourceDef, mkSafeRecord, MalloyCompileError} from '../../model';
-import {bindGivens} from '../../model/given_binding';
+import {
+  bindGivens,
+  resolveSuppliedGivens,
+  unsuppliedGivens,
+} from '../../model/given_binding';
 import type {LogMessage} from '../../lang';
 import {getDialect} from '../../dialect';
 import {requireCanonicalTablePathAnyDialect} from '../../connection/validate_table_path';
@@ -1460,26 +1464,29 @@ export class QueryMaterializer extends FluentState<PreparedQuery> {
       const mergedGivens = await this.runtime._givensFor(mergedOptions.givens);
       const finalizedSet = this.runtime._finalizedGivens;
 
-      // Query-scoped validation: of the givens THIS query references,
-      // any that are finalized must have a value somewhere (file or
-      // constructor). One config covers a project; individual files
-      // declare overlapping but distinct given sets; an unrelated query
-      // shouldn't fail because some other file's given is in the
-      // finalize list without a value. The per-query rejection above is
+      // Query-scoped validation: a finalized given whose default THIS query
+      // would use, directly or through another given's default, must have a
+      // value somewhere (file or constructor). One config covers a project;
+      // individual files declare overlapping but distinct given sets; an
+      // unrelated query shouldn't fail because some other file's given is in
+      // the finalize list without a value. The per-query rejection above is
       // the actual security primitive; this check is the sanity net for
       // "you locked it but forgot to supply it."
       const queryGivenUsage = preparedQuery._query.givenUsage ?? [];
       if (finalizedSet.size > 0 && queryGivenUsage.length > 0) {
-        const referencedIds = new Set(queryGivenUsage.map(g => g.id));
+        const unsupplied = unsuppliedGivens(
+          queryGivenUsage,
+          preparedQuery._modelDef.givens,
+          resolveSuppliedGivens(mergedGivens, preparedQuery._modelDef)
+        );
         const missingProblems: LogMessage[] = [];
         for (const [surfaceName, entry] of Object.entries(
           preparedQuery._modelDef.contents
         )) {
           if (entry.type !== 'given') continue;
-          if (!referencedIds.has(entry.id)) continue;
           if (!finalizedSet.has(surfaceName)) continue;
-          if (mergedGivens && surfaceName in mergedGivens) continue;
-          const firstUse = queryGivenUsage.find(u => u.id === entry.id);
+          const firstUse = unsupplied.get(entry.id);
+          if (firstUse === undefined) continue;
           missingProblems.push({
             message:
               `Finalized given '${surfaceName}' has no resolved value. ` +
@@ -1487,7 +1494,7 @@ export class QueryMaterializer extends FluentState<PreparedQuery> {
               "constructor's `givens`.",
             severity: 'error',
             code: 'runtime-given-finalized-missing',
-            at: firstUse?.at,
+            at: firstUse.at,
           });
         }
         if (missingProblems.length > 0) {
