@@ -207,12 +207,8 @@ export class SnowflakeDialect extends Dialect {
     return `(ARRAY_AGG(CASE WHEN group_set=${groupSet} THEN OBJECT_CONSTRUCT_KEEP_NULL(${fields}) END) WITHIN GROUP (ORDER BY 1 ASC NULLS LAST))[0]`;
   }
 
-  sqlAnyValueLastTurtle(
-    name: string,
-    groupSet: number,
-    sqlName: string
-  ): string {
-    return `(ARRAY_AGG(CASE WHEN group_set=${groupSet} THEN ${name} END) WITHIN GROUP (ORDER BY ${name} ASC NULLS LAST))[0] AS ${sqlName}`;
+  sqlAnyValueLastTurtle(name: string, groupSet: number): string {
+    return `(ARRAY_AGG(CASE WHEN group_set=${groupSet} THEN ${name} END) WITHIN GROUP (ORDER BY ${name} ASC NULLS LAST))[0]`;
   }
 
   sqlCoaleseMeasuresInline(

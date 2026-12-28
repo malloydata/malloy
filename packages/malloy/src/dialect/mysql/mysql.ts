@@ -291,12 +291,8 @@ export class MySQLDialect extends Dialect {
     return `MAX(CASE WHEN group_set=${groupSet} THEN JSON_OBJECT(${fields}) END)`;
   }
 
-  sqlAnyValueLastTurtle(
-    name: string,
-    groupSet: number,
-    sqlName: string
-  ): string {
-    return `MAX(CASE WHEN group_set=${groupSet} AND ${name} IS NOT NULL THEN ${name} END) as ${sqlName}`;
+  sqlAnyValueLastTurtle(name: string, groupSet: number): string {
+    return `MAX(CASE WHEN group_set=${groupSet} AND ${name} IS NOT NULL THEN ${name} END)`;
   }
 
   sqlCoaleseMeasuresInline(

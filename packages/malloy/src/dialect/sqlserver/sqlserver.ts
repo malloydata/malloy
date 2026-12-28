@@ -298,12 +298,8 @@ export class SQLServerDialect extends Dialect {
     return this.unsupported('nesting');
   }
 
-  sqlAnyValueLastTurtle(
-    name: string,
-    groupSet: number,
-    sqlName: string
-  ): string {
-    return `MAX(CASE WHEN group_set=${groupSet} THEN ${name} END) as ${sqlName}`;
+  sqlAnyValueLastTurtle(name: string, groupSet: number): string {
+    return `MAX(CASE WHEN group_set=${groupSet} THEN ${name} END)`;
   }
 
   sqlCoaleseMeasuresInline(): string {
@@ -417,6 +413,14 @@ export class SQLServerDialect extends Dialect {
         : 'ORDER BY (SELECT NULL)';
     const fetch = limit === undefined ? '' : ` FETCH NEXT ${limit} ROWS ONLY`;
     return `${orderBy} OFFSET 0 ROWS${fetch}\n`;
+  }
+
+  // NULL is the lowest value to SQL Server, and T-SQL has no NULLS LAST.
+  // ORDER BY refuses a constant and a repeated expression; with a subquery in
+  // it the term is neither, whatever `expr` is. `expr` itself stays outside the
+  // subquery, where a COUNT(1) would count one row.
+  sqlNullsLastTerm(expr: string): string {
+    return `(SELECT 0) + CASE WHEN ${expr} IS NULL THEN 1 ELSE 0 END`;
   }
 
   // TABLESAMPLE reads whole pages of a base table and nothing else, so a

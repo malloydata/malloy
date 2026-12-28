@@ -27,10 +27,12 @@ describe('limits', () => {
     expect(data.length).toBe(3);
   });
 
-  test('limit select - in pipeline', async () => {
-    const {data} = await runQuery(
-      testModel,
-      `
+  test.when(testDatabase.dialect.supportsNesting)(
+    'limit select - in pipeline',
+    async () => {
+      const {data} = await runQuery(
+        testModel,
+        `
         run: db.table('malloytest.state_facts') -> {
           group_by: popular_name
           aggregate: c is count()
@@ -45,9 +47,10 @@ describe('limits', () => {
           limit: 2
         }
         `
-    );
-    expect(data.length).toBe(2);
-  });
+      );
+      expect(data.length).toBe(2);
+    }
+  );
 });
 
 it('limit - provided', async () => {

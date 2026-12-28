@@ -63,7 +63,7 @@ import {
 import {QueryFieldStruct, isBasicScalar} from './query_node';
 import type {QueryStruct, QueryField} from './query_node';
 import type {JoinInstance} from './join_instance';
-import type {QueryInfo} from '../dialect';
+import type {Dialect, QueryInfo} from '../dialect';
 import {MalloyCompileError} from './malloy_compile_error';
 import {lookupGivenValue} from './given_binding';
 
@@ -563,6 +563,23 @@ function generateAsymmetricStringAggExpression(
   );
 }
 
+/**
+ * Before an ascending term on `expr` is added to `orderTerms`, add the term
+ * which puts its NULLs last, for a dialect which needs one.
+ */
+export function pushNullsLastTerm(
+  dialect: Dialect,
+  orderTerms: string[],
+  expr: string,
+  dir: 'asc' | 'desc' | undefined
+) {
+  if (dir === 'desc') return;
+  const term = dialect.sqlNullsLastTerm(expr);
+  if (term !== undefined) {
+    orderTerms.push(term);
+  }
+}
+
 function generateAnalyticFragment(
   dialect: string,
   resultStruct: FieldInstanceResult,
@@ -617,6 +634,7 @@ function generateAnalyticFragment(
       if (resultStruct.firstSegment.type === 'reduce') {
         const orderSQL = orderingField.fif.getAnalyticalSQL(false);
         // const orderSQL = this.generateDimFragment(resultSet, context, arg, state)
+        pushNullsLastTerm(context.dialect, obSQL, orderSQL, ordering.dir);
         obSQL.push(` ${orderSQL} ${ordering.dir || 'ASC'}`);
       } else if (resultStruct.firstSegment.type === 'project') {
         // Verify that the field's parent result structure matches what we expect
@@ -627,6 +645,7 @@ function generateAnalyticFragment(
           );
         }
         const orderSQL = orderingField.fif.generateExpression();
+        pushNullsLastTerm(context.dialect, obSQL, orderSQL, ordering.dir);
         obSQL.push(` ${orderSQL} ${ordering.dir || 'ASC'}`);
       }
     }

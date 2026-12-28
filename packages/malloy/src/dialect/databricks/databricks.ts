@@ -285,12 +285,8 @@ export class DatabricksDialect extends Dialect {
     return `FIRST(CASE WHEN group_set=${groupSet} THEN ${namedStruct} END) IGNORE NULLS`;
   }
 
-  sqlAnyValueLastTurtle(
-    name: string,
-    groupSet: number,
-    sqlName: string
-  ): string {
-    return `FIRST(CASE WHEN group_set=${groupSet} THEN ${name} END) IGNORE NULLS as ${sqlName}`;
+  sqlAnyValueLastTurtle(name: string, groupSet: number): string {
+    return `FIRST(CASE WHEN group_set=${groupSet} THEN ${name} END) IGNORE NULLS`;
   }
 
   sqlCoaleseMeasuresInline(

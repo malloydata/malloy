@@ -102,4 +102,138 @@ describe('SQL Server', () => {
       ]);
     });
   });
+
+  // SQL Server sorts NULL first in ascending order, and has no NULLS LAST
+  describe('NULL sorts last', () => {
+    const letters = `db.sql("""
+      SELECT 'b' as l, 2 as n
+      UNION ALL SELECT NULL, 1
+      UNION ALL SELECT 'a', NULL
+    """)`;
+
+    test('a limit does not keep the NULL', async () => {
+      await expect(`
+        run: ${letters} -> { select: l; order_by: l; limit: 2 }
+      `).toEqualResult(tm, [{l: 'a'}, {l: 'b'}]);
+    });
+
+    test('in a grouped stage, by a dimension or a measure', async () => {
+      await expect(`
+        run: ${letters} -> { group_by: up is upper(l); order_by: up }
+      `).toEqualResult(tm, [{up: 'A'}, {up: 'B'}, {up: null}]);
+      await expect(`
+        run: ${letters} -> { group_by: l; aggregate: t is n.max(); order_by: t }
+      `).toEqualResult(tm, [
+        {l: null, t: 1},
+        {l: 'b', t: 2},
+        {l: 'a', t: null},
+      ]);
+    });
+
+    test('with an ungrouped aggregate', async () => {
+      await expect(`
+        run: ${letters} -> {
+          group_by: l
+          aggregate: t is n.max(), all_t is all(n.max())
+          order_by: l
+        }
+      `).toEqualResult(tm, [
+        {l: 'a', t: null, all_t: 2},
+        {l: 'b', t: 2, all_t: 2},
+        {l: null, t: 1, all_t: 2},
+      ]);
+      await expect(`
+        run: ${letters} -> {
+          group_by: l
+          aggregate: t is n.max(), all_t is all(n.max())
+          order_by: t
+        }
+      `).toEqualResult(tm, [
+        {l: null, t: 1, all_t: 2},
+        {l: 'b', t: 2, all_t: 2},
+        {l: 'a', t: null, all_t: 2},
+      ]);
+      await expect(`
+        run: ${letters} -> {
+          group_by: l
+          aggregate: all_t is all(n.max())
+          order_by: l
+          limit: 2
+        }
+      `).toEqualResult(tm, [
+        {l: 'a', all_t: 2},
+        {l: 'b', all_t: 2},
+      ]);
+    });
+
+    test('by a count', async () => {
+      await expect(`
+        run: db.sql("""
+          SELECT 'a' as l UNION ALL SELECT 'b' UNION ALL SELECT 'b'
+        """) -> {
+          group_by: l
+          aggregate: c is nullif(count(), 1)
+          order_by: c
+        }
+      `).toEqualResult(tm, [
+        {l: 'b', c: 2},
+        {l: 'a', c: null},
+      ]);
+    });
+
+    test('by the same column twice', async () => {
+      await expect(`
+        run: ${letters} -> { select: a is l, b is l; order_by: a, b }
+      `).toEqualResult(tm, [
+        {a: 'a', b: 'a'},
+        {a: 'b', b: 'b'},
+        {a: null, b: null},
+      ]);
+      // the term for l contains the expression of z
+      await expect(`
+        run: ${letters} -> {
+          select: z is pick 1 when l is null else 0, l
+          order_by: z, l
+        }
+      `).toEqualResult(tm, [
+        {z: 0, l: 'a'},
+        {z: 0, l: 'b'},
+        {z: 1, l: null},
+      ]);
+    });
+
+    test('next to a constant', async () => {
+      await expect(`
+        run: ${letters} -> { group_by: k is 'x', l; order_by: k, l }
+      `).toEqualResult(tm, [
+        {k: 'x', l: 'a'},
+        {k: 'x', l: 'b'},
+        {k: 'x', l: null},
+      ]);
+      await expect(`
+        run: ${letters} extend { dimension: k is 'x', j is k } -> {
+          select: j, l
+          order_by: j, l
+        }
+      `).toEqualResult(tm, [
+        {j: 'x', l: 'a'},
+        {j: 'x', l: 'b'},
+        {j: 'x', l: null},
+      ]);
+    });
+
+    test('in a window which follows the order of the query', async () => {
+      await expect(`
+        run: ${letters} -> {
+          group_by: l
+          calculate: r is row_number()
+          order_by: l
+        }
+      `).toEqualResult(tm, [
+        {l: 'a', r: 1},
+        {l: 'b', r: 2},
+        {l: null, r: 3},
+      ]);
+    });
+  });
 });

@@ -690,11 +690,7 @@ export abstract class Dialect {
 
   // In the group-set fan-out's final stage, reads a value back from its group
   // set, for a nest and for an ungrouped aggregate (all(), exclude()) alike.
-  abstract sqlAnyValueLastTurtle(
-    name: string,
-    groupSet: number,
-    sqlName: string
-  ): string;
+  abstract sqlAnyValueLastTurtle(name: string, groupSet: number): string;
 
   abstract sqlCoaleseMeasuresInline(
     groupSet: number,
@@ -1383,12 +1379,21 @@ export abstract class Dialect {
   }
 
   /**
-   * MySQL is NULLs first, all other dialects have a way to make NULLs last.
+   * MySQL is NULLs first, all other dialects have a way to make NULLs last,
+   * SQL Server through `sqlNullsLastTerm`.
    * isBaseOrdering is a hack to allow the MySQL dialect to partially implement
    * NULLs last, but should go away once MySQL fully implements NULLs last.
    */
   sqlOrderBy(orderTerms: string[], _orderFor?: OrderByRequest): string {
     return `ORDER BY ${orderTerms.join(',')}`;
+  }
+
+  /**
+   * An ordering term to write ahead of an ascending term on `expr`, so that
+   * NULL sorts last on an engine which sorts it first and has no NULLS LAST.
+   */
+  sqlNullsLastTerm(_expr: string): string | undefined {
+    return undefined;
   }
 
   sqlMakeUnnestKey(key: string, rowKey: string) {
