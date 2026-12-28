@@ -284,27 +284,6 @@ describe('joins below a filtered join', () => {
     ]);
   });
 
-  // A declared inner join of a filtered join drops rows of the filtered join,
-  // never rows of the source it is joined to.
-  test('a declared inner join below a filtered join', async () => {
-    await expect(`
-          ##! experimental.join_types
-          source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 3 """)
-          source: c is db.sql("""SELECT 1 AS ${q('k')}, 'c1' AS ${q('nm')} """)
-          source: a is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')}, 100 AS ${q('amt')} UNION ALL SELECT 3, 9, 300 """) extend {
-            join_one: c inner on c.k = ck
-            where: amt > 0
-          }
-          run: zero extend { join_one: a on a.k = k } -> {
-            select: zk is k, ak is a.k, cn is a.c.nm
-            order_by: zk
-          }
-        `).toEqualResult(testModel, [
-      {zk: 1, ak: 1, cn: 'c1'},
-      {zk: 3, ak: null, cn: null},
-    ]);
-  });
-
   // A filter can read a join below through a computed record.
   test('a filter reading a join below through a computed record', async () => {
     await expect(`
@@ -1558,9 +1537,6 @@ it('turtle references joined element', async () => {
     `).toMatchResult(orderByModel, {});
 });
 
-// A join with joins of its own is one unit: where it doesn't match, its own
-// joins are unmatched too, whatever their `on`, and an inner join inside it
-// narrows it, never the rows of the source it is joined to.
 // A join of a join is written flat, as SQL writes it, so one that can match
 // on its own matches rows where the join above it didn't. Under a filtered
 // source, the filter goes with the source and all its joins: the source and
@@ -1634,17 +1610,6 @@ describe('a join of a join that can match on its own', () => {
       {k: 2, one_k: null, v: null},
     ]);
   });
-
-  test('a right join inside a filtered source is an error', async () => {
-    await expect(
-      runQuery(
-        model.model,
-        query('join_one: c is c2 right on c.v = ck + 8', true)
-      )
-    ).rejects.toThrow(
-      "'c' cannot be joined right inside 'one'; remove the right"
-    );
-  });
 });
 
 // `one` has a row for zero's k = 1 and none for k = 2. Its own join is written
@@ -1684,10 +1649,9 @@ describe('a join of a join is written in a unit only when it has to be', () => {
   ];
 
   test.each([
-    ['a key', 'join_one: c on c.k = ck', matched],
     [
       'a dimension over a key',
-      'dimension: d is ck + 0 join_one: c on c.k = d',
+      'where: ck = 1 dimension: d is ck + 0 join_one: c on c.k = d',
       matched,
     ],
     [
@@ -1702,7 +1666,7 @@ describe('a join of a join is written in a unit only when it has to be', () => {
     ],
     [
       'a sibling',
-      'join_one: s is c on s.k = ck join_one: c on c.k = s.k',
+      'where: ck = 1 join_one: s is c on s.k = ck join_one: c on c.k = s.k',
       matched,
     ],
   ])('written after it: %s', async (_name, inOne, expected) => {

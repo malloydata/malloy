@@ -278,7 +278,7 @@ export type SerializedExplore = {
   _structDef: StructDef;
   /** The owner model's `irVersion`, so the compiler refuses one of another
    *  IR version as it would the model. */
-  irVersion: number;
+  irVersion?: number;
   /** Owner model id + annotation closure, so a deserialized Explore folds
    *  model annotations as the live one did. */
   modelID: ModelID;

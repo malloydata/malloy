@@ -53,7 +53,7 @@ import {
 } from '../model/malloy_types';
 import {isNotUndefined} from './utils';
 import {markInnerJoins, markUnmatchedWithParent} from './inner-joins';
-import {buildJoinTree} from './join-tree';
+import {markJoinUnits} from './join-tree';
 import {pathToKey} from '../model/utils';
 import {Annotations} from '../api/foundation/annotation';
 
@@ -517,7 +517,7 @@ function writtenJoinsRead(
  * before the top-level join holding a right or full join, unless it reads
  * that join.
  */
-function findActiveJoins(
+function buildJoinTree(
   dependencies: Record<string, JoinDependency>,
   fieldReads: Record<string, Set<string>>,
   lookup: (path: string[]) => FieldDef | undefined
@@ -657,7 +657,7 @@ function findActiveJoins(
  * - `missingFields`: References to fields which could not be resolved
  * - `joinTree`: The join tree needed to resolve these uses, in the order
  *   the SQL writes it, each join marked `inner` when `filters` require it,
- *   and with how it is written (`buildJoinTree`)
+ *   and with how it is written (`markJoinUnits`)
  */
 function expandRefUsage(
   seed: RefSummary | undefined,
@@ -852,10 +852,10 @@ function expandRefUsage(
       lookup,
       activeJoinGraph[pathToKey('join', path)]?.[which] ?? []
     );
-  const joinTree = buildJoinTree(
+  const joinTree = markJoinUnits(
     markUnmatchedWithParent(
       markInnerJoins(
-        findActiveJoins(activeJoinGraph, fieldReads, lookup),
+        buildJoinTree(activeJoinGraph, fieldReads, lookup),
         filters,
         lookup
       ),

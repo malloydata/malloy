@@ -219,16 +219,15 @@ references. The translator builds it in three steps:
    operations which pass a NULL through; anything else proves nothing, and
    the join stays a left join.
    The same proof, applied to a join's own `on`, marks it
-   `unmatchedWithParent`. `buildJoinTree` (`join-tree.ts`) then decides from
+   `unmatchedWithParent`. `markJoinUnits` (`join-tree.ts`) then decides from
    these marks, and from what each join's `on` and `where:` read, which joins
    are written as parenthesized units and where each array is unnested.
 
-**Join order.** The SQL writes the joins in `joinTree` order, so the order
-is decided here (`findActiveJoins`). The one exception: an array beneath a
-unit which neither the unit's `on` or `where:` nor a join inside it reads is
-written after the outermost unit
-(`ActiveJoin.afterUnit`). Each path is listed with its children right after it.
-Among the children of one parent, a join or array comes after each sibling
+**Join order.** The SQL writes the joins in `joinTree` order, each join's
+own joins and arrays (`ActiveJoin.joins`) right after it, so the order is
+decided here (`buildJoinTree`). The one exception: an array beneath a unit
+which neither the unit's `on` or `where:` nor a join inside it reads is
+written after the outermost unit (`ActiveJoin.afterUnit`). Among the children of one parent, a join or array comes after each sibling
 which it, or anything beneath it, reads, directly or through computed fields.
 A record is not written: it is a column of the join or array that holds it,
 so reading a record reads what holds it, and a computed record's own reads

@@ -47,7 +47,7 @@ export function mapJoinTree(
  * (`afterUnit`), so that a computed array of an unmatched join keeps its
  * elements, as every computed field of an unmatched join keeps its value.
  */
-export function buildJoinTree(
+export function markJoinUnits(
   tree: ActiveJoin[],
   lookup: (path: string[]) => FieldDef | undefined,
   reads: JoinReads

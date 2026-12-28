@@ -42,8 +42,10 @@ function written(inP: string, select: string, onP = 'p.ai = ai') {
 }
 
 describe('how the join tree is written', () => {
-  test('a join whose joins are proved unmatched with it is flat', () => {
-    expect(written('join_one: c is a on c.ai = ai', 'p.c.astr')).toMatchObject({
+  test('a filtered join whose joins are proved unmatched with it is flat', () => {
+    expect(
+      written('where: ai > 0; join_one: c is a on c.ai = ai', 'p.c.astr')
+    ).toMatchObject({
       'p': [],
       'p.c': [],
     });
@@ -110,7 +112,9 @@ describe('how the join tree is written', () => {
   });
 
   test('a record is not one of its joins', () => {
-    expect(written('dimension: r is {x is ai}', 'x is p.r.x')).toMatchObject({
+    expect(
+      written('where: ai > 0; dimension: r is {x is ai}', 'x is p.r.x')
+    ).toMatchObject({
       p: [],
     });
   });

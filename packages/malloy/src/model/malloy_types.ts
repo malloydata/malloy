@@ -2154,10 +2154,37 @@ export interface DependencyTree {
  */
 export const IR_VERSION = 2;
 
+/**
+ * The IR version `modelDef` was written at. A model written before the IR was
+ * versioned has none, and is version 1.
+ */
+export function irVersionOf(modelDef: ModelDef): number {
+  return modelDef.irVersion ?? 1;
+}
+
+/** Whether this compiler can read `modelDef`. */
+export function isCurrentIR(modelDef: ModelDef): boolean {
+  return irVersionOf(modelDef) === IR_VERSION;
+}
+
+/**
+ * The error for a model written at another IR version: `which` names the
+ * model, as the reader would.
+ */
+export function otherIRVersionMessage(
+  modelDef: ModelDef,
+  which: string
+): string {
+  return `${which} has IR version ${irVersionOf(modelDef)}, and this version of Malloy reads IR version ${IR_VERSION}; translate it again from its source`;
+}
+
 /** Result of parsing a model file */
 export interface ModelDef {
-  /** {@link IR_VERSION} of the translator that wrote this model. */
-  irVersion: number;
+  /**
+   * {@link IR_VERSION} of the translator that wrote this model; absent in
+   * one written before the IR was versioned (see `irVersionOf`).
+   */
+  irVersion?: number;
   name: string;
   modelID: ModelID;
   exports: string[];

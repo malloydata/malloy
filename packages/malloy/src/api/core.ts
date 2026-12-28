@@ -18,7 +18,7 @@ import type {
   TableSourceDef,
 } from '../model';
 import {
-  IR_VERSION,
+  isCurrentIR,
   isSourceDef,
   mkFieldDef,
   getModelAnnotations,
@@ -316,7 +316,7 @@ function currentTranslation(
     parsedTranslations.set(translation, parsed);
     modelDef = parsed;
   }
-  return modelDef.irVersion === IR_VERSION ? modelDef : undefined;
+  return isCurrentIR(modelDef) ? modelDef : undefined;
 }
 const parsedTranslations = new WeakMap<Malloy.Translation, ModelDef>();
 

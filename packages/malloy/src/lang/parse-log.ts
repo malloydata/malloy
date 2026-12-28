@@ -6,8 +6,9 @@
 import type {
   DocumentLocation,
   ExpressionValueType,
+  ModelDef,
 } from '../model/malloy_types';
-import {IR_VERSION} from '../model/malloy_types';
+import {otherIRVersionMessage} from '../model/malloy_types';
 import type {EventStream} from '../runtime_types';
 import type {Tag} from '@malloydata/malloy-tag';
 
@@ -155,7 +156,7 @@ type MessageParameterTypes = {
   'circular-import': {loop: string[]};
   'parsed-non-malloy-document': {url: string};
   'parse-exception': {message: string};
-  'extended-model-ir-version': {irVersion: number | undefined};
+  'extended-model-ir-version': {model: ModelDef};
   'syntax-error': {message: string};
   'internal-translator-error': {message: string};
   'invalid-timezone': {timezone: string};
@@ -569,7 +570,10 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
     `'${e.url}' did not parse to malloy document`,
   'parse-exception': e => `Malloy internal parser exception [${e.message}]`,
   'extended-model-ir-version': e =>
-    `The IR version of the model this extends is ${e.irVersion ?? '(missing)'} and this version of Malloy reads IR version ${IR_VERSION}; translate that model again from its source`,
+    otherIRVersionMessage(
+      e.model,
+      `The model this extends, '${e.model.modelID}',`
+    ),
   'syntax-error': e => e.message,
   'internal-translator-error': e => `Internal Translator Error: ${e.message}`,
   'invalid-timezone': e => `Invalid timezone: ${e.timezone}`,

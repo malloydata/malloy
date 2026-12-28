@@ -95,9 +95,10 @@ export function markUnmatchedWithParent(
     ) {
       return j;
     }
-    // What is beneath an unmatched join is unmatched too, however it is
-    // written, so a path beneath a marked sibling proves as much as the
-    // sibling does.
+    // A path beneath a marked sibling proves as much as the sibling does.
+    // Beneath a filtered source that holds wherever its rows are decided:
+    // flat, every join down to the path is proved, and a join that is not
+    // makes the source a unit (`markJoinUnits`).
     const parentKey = joinKey(parent);
     const proved = [...walker.rejects(def.onExpression, parent).values()].some(
       path =>

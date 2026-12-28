@@ -18,7 +18,13 @@ import type {
   TurtleDefPlusFilters,
   TurtleDef,
 } from './malloy_types';
-import {IR_VERSION, activeName, isSourceDef, isAtomic} from './malloy_types';
+import {
+  activeName,
+  isAtomic,
+  isCurrentIR,
+  isSourceDef,
+  otherIRVersionMessage,
+} from './malloy_types';
 import {StageWriter} from './stage_writer';
 import {StandardSQLDialect, type Dialect} from '../dialect';
 import type {Connection} from '../connection/types';
@@ -49,9 +55,9 @@ export class QueryModelImpl implements QueryModel, ModelRootInterface {
   }
 
   loadModelFromDef(modelDef: ModelDef): void {
-    if (modelDef.irVersion !== IR_VERSION) {
+    if (!isCurrentIR(modelDef)) {
       throw new MalloyCompileError(
-        `The model's IR version is ${modelDef.irVersion ?? '(missing)'} and this version of Malloy reads IR version ${IR_VERSION}; translate the model again from its source`,
+        otherIRVersionMessage(modelDef, `Model '${modelDef.modelID}'`),
         'compiler-ir-version',
         undefined
       );

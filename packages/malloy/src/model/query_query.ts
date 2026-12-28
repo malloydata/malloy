@@ -255,7 +255,6 @@ function isArrayJoin(ji: JoinInstance): boolean {
 /** The parenthesized join whose inside is being written. */
 interface ParenthesizedJoin {
   name: string;
-  location: DocumentLocation | undefined;
   /**
    * The arrays beneath it placed after it (`ActiveJoin.afterUnit`),
    * collected while its inside is written; the outermost parenthesized join
@@ -1259,7 +1258,6 @@ export class QueryQuery extends QueryField {
       } else {
         const here: ParenthesizedJoin = {
           name: activeName(qsDef),
-          location: qsDef.location,
           unnestAfter: inside?.unnestAfter ?? [],
         };
         let joins = `${structSQL} AS ${ji.alias}\n`;
@@ -1294,11 +1292,15 @@ export class QueryQuery extends QueryField {
         !this.parent.dialect.supportsUnnestInParenthesizedJoin
       ) {
         const reader = ji.readBy?.queryStruct.structDef;
-        const readerName = reader ? activeName(reader) : inside.name;
+        if (reader === undefined) {
+          throw new Error(
+            `Internal error: array '${activeName(qsDef)}' is inside '${inside.name}' but no join reads it there`
+          );
+        }
         throw new MalloyCompileError(
-          `${this.parent.dialect.name} cannot read array '${activeName(qsDef)}' in the on or where: of '${readerName}'; remove that condition, or read the array in the query instead`,
+          `${this.parent.dialect.name} cannot read array '${activeName(qsDef)}' in the on or where: of '${activeName(reader)}'; remove that condition, or read the array in the query instead`,
           'compiler-unnest-in-parenthesized-join',
-          reader?.location ?? inside.location
+          reader.location
         );
       }
       // We need an SQL expression which results in the array for us to pass to un-nest

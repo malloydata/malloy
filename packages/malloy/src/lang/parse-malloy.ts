@@ -16,7 +16,7 @@ import type {
   DocumentRange,
   VirtualMap,
 } from '../model/malloy_types';
-import {IR_VERSION, mkSafeRecord} from '../model/malloy_types';
+import {isCurrentIR, mkSafeRecord} from '../model/malloy_types';
 import {dependencyURLs, mkModelDef, mkModelID} from '../model/utils';
 import * as ast from './ast';
 import {MalloyToAST} from './malloy-to-ast';
@@ -1102,7 +1102,7 @@ export class MalloyTranslator extends MalloyTranslation {
     }
     for (const [url, modelDef] of Object.entries(dd.translations ?? {})) {
       // One of another IR version is translated again, from its text.
-      if (modelDef.irVersion === IR_VERSION) {
+      if (isCurrentIR(modelDef)) {
         imported[url] = {kind: 'model', modelDef};
       }
     }
@@ -1233,10 +1233,8 @@ export class MalloyTranslator extends MalloyTranslation {
 
   translate(extendingModel?: ModelDef): TranslateResponse {
     this.lockZonesIfRestricted();
-    if (extendingModel && extendingModel.irVersion !== IR_VERSION) {
-      this.logError('extended-model-ir-version', {
-        irVersion: extendingModel.irVersion,
-      });
+    if (extendingModel && !isCurrentIR(extendingModel)) {
+      this.logError('extended-model-ir-version', {model: extendingModel});
       return this.fatalResponse();
     }
     return super.translate(extendingModel);

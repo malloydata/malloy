@@ -15,13 +15,15 @@ The compiler consumes **Intermediate Representation (IR)** produced by the trans
 - Reused without re-parsing
 
 **IR is versioned.** `ModelDef.irVersion` is the `IR_VERSION` of the
-translator that wrote it. The compiler (`QueryModelImpl`) refuses any other
-version; the model cache treats one as a miss; the translator ignores a
-pretranslated import or root of one and asks for its text; and extending a
-model of another version is an error (`extended-model-ir-version`). Increment
-`IR_VERSION` in
-the change that would let this compiler read an older `ModelDef` wrongly, such
-as a new field the compiler relies on or a field whose meaning changes.
+translator that wrote it; a model with none was written before versioning and
+is version 1 (`irVersionOf`). Every reader checks it with `isCurrentIR`: the
+compiler (`QueryModelImpl`) refuses any other version; the model cache treats
+one as a miss; the translator ignores a pretranslated import or root of one
+and asks for its text; and a serialized `Explore` carries its model's. Extending
+a model of another version is an error (`extended-model-ir-version`).
+Increment `IR_VERSION` in the change that would let this compiler read an
+older `ModelDef` wrongly, such as a new field the compiler relies on or a
+field whose meaning changes.
 
 ### Key IR Types
 
@@ -288,7 +290,8 @@ Three kinds of entry share one list:
 ### What the compiler does with it
 
 `QueryQuery.dependenciesFromFieldUsage` (`query_query.ts`), called from
-`prepare()`, builds the join tree and decides what each join needs:
+`prepare()`, builds the `JoinInstance` tree from `joinTree` and decides what
+each join needs:
 
 1. it walks `joinTree` in order, calling `addDependantPath` →
    `addStructToJoin`, and copies onto each `JoinInstance` how the translator
@@ -321,15 +324,12 @@ cross between the two. `addDependantPath` crosses with
 
 ### Parenthesized joins
 
-Joins are written one after another, as SQL writes them, so a join of a join
-that can match on its own (`on true`, `join_cross`, a declared `inner`) can
-match, or remove, rows where the join above it is unmatched. A joined source
-with a `where:` keeps its filter with all its joins: where one of them could
-match a row the filter removed, the source is written as one unit with its
-joins. So is a join whose own `on` or `where:` reads one of its joins or
-arrays, which flat SQL can't express. The translator decides
-(`buildJoinTree` in `lang/join-tree.ts`, which states the rule). A unit
-(`ActiveJoin.unit`) is written with its own joins inside parentheses:
+Joins are written one after another, as SQL writes them. A joined source is
+written as one unit with its own joins only where flat SQL can't express it;
+the translator decides (`markJoinUnits` in `lang/join-tree.ts`, which states
+the rule). A unit (`ActiveJoin.unit`) is the translator's decision; the
+compiler and dialects write it as a parenthesized join (`ParenthesizedJoin`,
+`sqlParenthesizedJoinFilter`, `supportsUnnestInParenthesizedJoin`):
 
 ```sql
 LEFT JOIN (
