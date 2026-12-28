@@ -1464,9 +1464,9 @@ export class QueryMaterializer extends FluentState<PreparedQuery> {
       const mergedGivens = await this.runtime._givensFor(mergedOptions.givens);
       const finalizedSet = this.runtime._finalizedGivens;
 
-      // Query-scoped validation: a finalized given whose default THIS query
-      // would use, directly or through another given's default, must have a
-      // value somewhere (file or constructor). One config covers a project;
+      // Query-scoped validation: a finalized given THIS query reads, directly
+      // or through the default of a given nobody supplied, must have a value
+      // somewhere (file or constructor). One config covers a project;
       // individual files declare overlapping but distinct given sets; an
       // unrelated query shouldn't fail because some other file's given is in
       // the finalize list without a value. The per-query rejection above is

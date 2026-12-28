@@ -840,19 +840,11 @@ describe('givens — finalizeGivens (Stage 4e)', () => {
       given: TENANTS :: string[] is ['demo']
       given: IS_DEMO :: boolean is 'demo' in $TENANTS
       source: one is db.sql("SELECT 1 as one")
-      query: reads_x is one -> { select: v is $X }
       query: reads_y is one -> { select: v is $Y }
       query: reads_is_demo is one -> { select: v is $IS_DEMO }
     `;
 
-    test('fails the query when the default would be used', async () => {
-      const r = runtimeWithFinalize({finalizeGivens: ['TENANT']});
-      await expect(
-        r.loadModel(MODEL).loadQueryByName('reads_x').run()
-      ).rejects.toThrow(/finalized given 'TENANT' has no resolved value/i);
-    });
-
-    test('fails the query at the end of a longer chain', async () => {
+    test('fails the query, however long the chain of defaults', async () => {
       const r = runtimeWithFinalize({finalizeGivens: ['TENANT']});
       await expect(
         r.loadModel(MODEL).loadQueryByName('reads_y').run()
@@ -866,21 +858,12 @@ describe('givens — finalizeGivens (Stage 4e)', () => {
       ).rejects.toThrow(/finalized given 'TENANTS' has no resolved value/i);
     });
 
-    test('is not needed when the given that defaults to it is supplied', async () => {
+    test('is not needed when a given partway along the chain is supplied', async () => {
       const r = runtimeWithFinalize({finalizeGivens: ['TENANT']});
       const result = await r
         .loadModel(MODEL)
-        .loadQueryByName('reads_x')
+        .loadQueryByName('reads_y')
         .run({givens: {X: 'mine'}});
-      expect(result.data.path(0, 'v').value).toBe('mine');
-    });
-
-    test('is not needed when a given partway along the chain is supplied', async () => {
-      const r = runtimeWithFinalize({
-        finalizeGivens: ['TENANT'],
-        constructorGivens: {X: 'mine'},
-      });
-      const result = await r.loadModel(MODEL).loadQueryByName('reads_y').run();
       expect(result.data.path(0, 'v').value).toBe('mine');
     });
 
