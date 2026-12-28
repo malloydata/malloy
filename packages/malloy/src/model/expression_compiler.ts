@@ -146,13 +146,16 @@ function compileExpr<T extends Expr>(
     }
   }
 
-  // The translator refuses this where it knows the dialect. What reaches here
-  // is the value of a parameter or a given.
+  // Refused here and not in the translator, so that only a query which uses
+  // the match fails
   if (expr.node === 'regexpMatch' && !context.dialect.supportsRegexpMatch) {
     throw new MalloyCompileError(
-      regexpMatchUnsupportedMessage(context.dialect.name, '~'),
+      regexpMatchUnsupportedMessage(
+        context.dialect.name,
+        expr.written?.op ?? '~'
+      ),
       'compiler-regexp-match-unsupported',
-      undefined
+      expr.written?.at
     );
   }
 

@@ -5,9 +5,8 @@
 
 /**
  * The refusal of a regular expression match on a dialect which has none. The
- * translator logs it where the match is written; the compiler throws it for
- * a match in a parameter or given value, which has no dialect until it is
- * used.
+ * translator warns with it where the match is written, and the compiler throws
+ * it when a query uses the match.
  */
 export function regexpMatchUnsupportedMessage(
   dialectName: string,

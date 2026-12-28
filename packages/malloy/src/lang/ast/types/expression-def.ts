@@ -9,6 +9,7 @@ import type {
   TimestampUnit,
   BasicExpressionType,
   FilterMatchExpr,
+  RegexMatchExpr,
   NumberTypeDef,
   FilterExprType,
 } from '../../../model/malloy_types';
@@ -423,7 +424,10 @@ function timeCompare(
   return undefined;
 }
 
-function regexEqual(left: ExprValue, right: ExprValue): Expr | undefined {
+function regexEqual(
+  left: ExprValue,
+  right: ExprValue
+): RegexMatchExpr | undefined {
   if (left.type === 'string') {
     if (right.type === 'regular expression') {
       return {
@@ -597,18 +601,19 @@ function equality(
           from: [lhs, rhs],
         });
       }
+      // Only a query that uses the match fails, in the compiler, so one field
+      // doesn't stop the rest of a model. The value of a parameter or a given
+      // has no dialect here.
       const dialect = fs.dialectObj();
-      if (dialect && !dialect.supportsRegexpMatch) {
+      if (!dialect?.supportsRegexpMatch) {
         const pattern = rhs.type === 'regular expression' ? right : left;
-        pattern.logError('regexp-match-unsupported', {
-          dialect: dialect.name,
-          op,
-        });
-        return computedErrorExprValue({
-          dataType: {type: 'boolean'},
-          error: 'regular expression match unsupported',
-          from: [lhs, rhs],
-        });
+        regexCmp.written = {op, at: pattern.location};
+        if (dialect) {
+          pattern.logWarning('regexp-match-unsupported', {
+            dialect: dialect.name,
+            op,
+          });
+        }
       }
       value = op === '!~' ? {node: 'not', e: regexCmp} : regexCmp;
     } else {
