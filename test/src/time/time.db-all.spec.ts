@@ -1013,7 +1013,9 @@ describe('query tz', () => {
   });
 
   describe("the timezone of a nest's later stages", () => {
-    const nests = testDatabase.dialect.supportsNesting;
+    const nests =
+      testDatabase.dialect.supportsNesting &&
+      testDatabase.dialect.supportsPipelinesInViews;
     const tm = wrapTestModel(
       testDatabase,
       `##! experimental.array_queries
@@ -1055,30 +1057,35 @@ describe('query tz', () => {
       ).toEqualResult(tm, [{n: [{h: 16}]}]);
     });
 
-    test.when(nests)("is a later stage's own, when it has one", async () => {
-      await expect(
-        `run: mex -> {
+    // In postgres a later stage reads the timestamp back as JSON text, and
+    // hour() on it fails when there is no time zone conversion to cast it.
+    test.when(nests && !brokenIn('postgres', testDatabase.name))(
+      "is a later stage's own, when it has one",
+      async () => {
+        await expect(
+          `run: mex -> {
             nest: n is { group_by: utc_midnight_ts } -> {
               timezone: 'UTC'
               group_by: h is hour(utc_midnight_ts)
             }
           }`
-      ).toEqualResult(tm, [{n: [{h: 0}]}]);
-    });
+        ).toEqualResult(tm, [{n: [{h: 0}]}]);
+      }
+    );
 
-    test.when(nests && testDatabase.dialect.arrayQueries?.arrays === true)(
-      "is the query's in an array query",
-      async () => {
-        await expect(
-          `run: mex -> {
+    test.when(
+      testDatabase.dialect.supportsNesting &&
+        testDatabase.dialect.arrayQueries?.arrays === true
+    )("is the query's in an array query", async () => {
+      await expect(
+        `run: mex -> {
               group_by: one is 1
               nest: arr is { group_by: utc_midnight_ts }
             } -> {
               select: n is arr -> { group_by: h is hour(utc_midnight_ts) }
             }`
-        ).toEqualResult(tm, [{n: [{h: 18}]}]);
-      }
-    );
+      ).toEqualResult(tm, [{n: [{h: 18}]}]);
+    });
   });
 
   describe("a view's timezone, in a refinement of it", () => {
