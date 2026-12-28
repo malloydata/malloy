@@ -1439,13 +1439,15 @@ export interface ActiveJoin {
    */
   unit?: true;
   /**
-   * An array beneath a unit which no join reads, unnested after the
-   * outermost unit it is beneath rather than inside it.
+   * An array beneath a unit which neither the unit's `on` or `where:` nor a
+   * join inside it reads, unnested after the outermost unit it is beneath
+   * rather than inside it.
    */
   afterUnit?: true;
   /**
-   * An array which a join's `on` or `where:` reads, unnested inside the unit
-   * of the join that holds it: the path of the first join that reads it.
+   * An array beneath a unit which the unit's `on` or `where:`, or a join
+   * inside it, reads, unnested inside the unit: the path of the first join
+   * that reads it.
    */
   readBy?: string[];
   /** Its `on` reads one of its own joins or arrays. */
