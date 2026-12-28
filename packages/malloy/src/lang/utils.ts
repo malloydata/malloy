@@ -144,6 +144,5 @@ export interface ParseInfo {
   tokenStream: CommonTokenStream;
   sourceStream: CharStream;
   sourceURL: string;
-  malloyVersion: string;
   sourceInfo: SourceInfo;
 }

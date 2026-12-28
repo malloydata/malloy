@@ -170,7 +170,5 @@ export function runMalloyParser(
     sourceStream: inputStream,
     sourceInfo,
     sourceURL,
-    // TODO some way to not forget to update this
-    malloyVersion: '4.0.0',
   };
 }
