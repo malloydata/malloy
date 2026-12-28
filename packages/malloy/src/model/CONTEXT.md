@@ -321,12 +321,15 @@ cross between the two. `addDependantPath` crosses with
 
 ### Parenthesized joins
 
-A join with joins of its own matches or doesn't as one unit: where it doesn't,
-its own joins are unmatched too. The translator decides whether that needs
-parentheses (`buildJoinTree` in `lang/join-tree.ts`, which states the rule);
-where it doesn't, the joins are written one after another, as a flat `FROM`
-gives the same rows. A unit (`ActiveJoin.unit`) is written with its own joins
-inside parentheses:
+Joins are written one after another, as SQL writes them, so a join of a join
+that can match on its own (`on true`, `join_cross`, a declared `inner`) can
+match, or remove, rows where the join above it is unmatched. A joined source
+with a `where:` keeps its filter with all its joins: where one of them could
+match a row the filter removed, the source is written as one unit with its
+joins. So is a join whose own `on` or `where:` reads one of its joins or
+arrays, which flat SQL can't express. The translator decides
+(`buildJoinTree` in `lang/join-tree.ts`, which states the rule). A unit
+(`ActiveJoin.unit`) is written with its own joins inside parentheses:
 
 ```sql
 LEFT JOIN (

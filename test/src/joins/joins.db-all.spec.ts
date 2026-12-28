@@ -1559,7 +1559,11 @@ it('turtle references joined element', async () => {
 // A join with joins of its own is one unit: where it doesn't match, its own
 // joins are unmatched too, whatever their `on`, and an inner join inside it
 // narrows it, never the rows of the source it is joined to.
-describe('a join with joins of its own is one unit', () => {
+// A join of a join is written flat, as SQL writes it, so one that can match
+// on its own matches rows where the join above it didn't. Under a filtered
+// source, the filter goes with the source and all its joins: the source and
+// its joins are one unit, and none of them matches where the source doesn't.
+describe('a join of a join that can match on its own', () => {
   const model = wrapTestModel(
     testDatabase,
     `
@@ -1570,13 +1574,18 @@ describe('a join with joins of its own is one unit', () => {
     source: one_rows is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')} """)
     `
   );
-  // `one` matches zero's k = 1 and not k = 2
-  const query = (join: string) => `
-    source: one is one_rows extend { ${join} }
+  // `one` matches zero's k = 1 and not k = 2. Its where:, when it has one,
+  // accepts its only row.
+  const query = (join: string, filtered: boolean) => `
+    source: one is one_rows extend { ${filtered ? 'where: ck = 1' : ''} ${join} }
     run: zero extend { join_one: one on one.k = k } -> {
       select: k, one_k is one.k, v is one.c.v
       order_by: k, v
     }`;
+  const matchedAnyway = [
+    {k: 1, one_k: 1, v: 9},
+    {k: 2, one_k: null, v: 9},
+  ];
   const unmatchedC = [
     {k: 1, one_k: 1, v: 9},
     {k: 2, one_k: null, v: null},
@@ -1587,40 +1596,49 @@ describe('a join with joins of its own is one unit', () => {
     ['a join_cross', 'join_cross: c'],
     ['an on which matches a NULL', 'join_one: c on c.v = 9 or ck = null'],
   ])('%s', async (_name, join) => {
-    await expect(query(join)).toEqualResult(model, unmatchedC);
+    await expect(query(join, false)).toEqualResult(model, matchedAnyway);
+    await expect(query(join, true)).toEqualResult(model, unmatchedC);
   });
 
-  // Malloy's != matches a NULL, so without the unit the unmatched row would
-  // be repeated once per row of c2
+  // Malloy's != matches a NULL
   test('a join_many whose on matches a NULL', async () => {
-    await expect(query('join_many: c is c2 on c.v != ck')).toEqualResult(
-      model,
-      [
-        {k: 1, one_k: 1, v: 9},
-        {k: 1, one_k: 1, v: 10},
-        {k: 2, one_k: null, v: null},
-      ]
-    );
+    const join = 'join_many: c is c2 on c.v != ck';
+    await expect(query(join, false)).toEqualResult(model, [
+      {k: 1, one_k: 1, v: 9},
+      {k: 1, one_k: 1, v: 10},
+      {k: 2, one_k: null, v: 9},
+      {k: 2, one_k: null, v: 10},
+    ]);
+    await expect(query(join, true)).toEqualResult(model, [
+      {k: 1, one_k: 1, v: 9},
+      {k: 1, one_k: 1, v: 10},
+      {k: 2, one_k: null, v: null},
+    ]);
   });
 
-  test('an inner join inside keeps the rows of the source above', async () => {
-    await expect(query('join_one: c inner on c.v = ck + 8')).toEqualResult(
-      model,
-      unmatchedC
-    );
-    // where c doesn't match, one doesn't either
-    await expect(query('join_one: c inner on c.v = ck + 100')).toEqualResult(
-      model,
-      [
-        {k: 1, one_k: null, v: null},
-        {k: 2, one_k: null, v: null},
-      ]
-    );
-  });
-
-  test('a right join inside is an error', async () => {
+  test('an inner join', async () => {
+    // flat, it narrows the whole query
     await expect(
-      runQuery(model.model, query('join_one: c is c2 right on c.v = ck + 8'))
+      query('join_one: c inner on c.v = ck + 8', false)
+    ).toEqualResult(model, [{k: 1, one_k: 1, v: 9}]);
+    // under a filter, only the source
+    await expect(
+      query('join_one: c inner on c.v = ck + 8', true)
+    ).toEqualResult(model, unmatchedC);
+    await expect(
+      query('join_one: c inner on c.v = ck + 100', true)
+    ).toEqualResult(model, [
+      {k: 1, one_k: null, v: null},
+      {k: 2, one_k: null, v: null},
+    ]);
+  });
+
+  test('a right join inside a filtered source is an error', async () => {
+    await expect(
+      runQuery(
+        model.model,
+        query('join_one: c is c2 right on c.v = ck + 8', true)
+      )
     ).rejects.toThrow(
       "'c' cannot be joined right inside 'one'; remove the right"
     );
@@ -1628,7 +1646,8 @@ describe('a join with joins of its own is one unit', () => {
 });
 
 // `one` has a row for zero's k = 1 and none for k = 2. Its own join is written
-// after it when that gives the same rows, and otherwise in one unit with it.
+// after it unless `one` is filtered and that would change the rows, or `one`'s
+// own where: reads it; then it is in one unit with `one`.
 describe('a join of a join is written in a unit only when it has to be', () => {
   const rows = (cols: string[], ...values: number[][]) =>
     values
@@ -1689,22 +1708,31 @@ describe('a join of a join is written in a unit only when it has to be', () => {
     await expect(query(inOne)).toEqualResult(model, expected);
   });
 
+  // Each matches where `one` doesn't, so it is flat unless `one` is filtered
   test.each([
     [
       'a dimension which is never NULL',
       'dimension: d is ck ?? 0 join_one: c on c.k = d',
-      matched,
+      8,
     ],
-    [
-      'a constant dimension',
-      'dimension: d is 1 join_one: c on c.k = d',
-      matched,
-    ],
+    ['a constant dimension', 'dimension: d is 1 join_one: c on c.k = d', 9],
     [
       'a sibling which can match on its own',
       'join_one: s is c on s.v = 9 join_one: c on c.k = s.k',
-      matched,
+      9,
     ],
+  ])('in a unit only when filtered: %s', async (_name, inOne, v) => {
+    expect(await units(query(inOne))).toBe(0);
+    await expect(query(inOne)).toEqualResult(model, [
+      {k: 1, one_k: 1, v: 9},
+      {k: 2, one_k: null, v},
+    ]);
+    const filtered = `where: ck = 1 ${inOne}`;
+    expect(await units(query(filtered))).toBe(1);
+    await expect(query(filtered)).toEqualResult(model, matched);
+  });
+
+  test.each([
     [
       'the where: reads it, and accepts',
       'join_one: c on c.k = ck where: c.v = 9',
@@ -1722,7 +1750,7 @@ describe('a join of a join is written in a unit only when it has to be', () => {
 
   test('only the level which needs it', async () => {
     const two = query(
-      'join_one: two is one_rows extend { join_one: c on c.v = 9 } on two.k = ck',
+      'join_one: two is one_rows extend { where: ck = 1 join_one: c on c.v = 9 } on two.k = ck',
       'two.c.v'
     );
     expect(await units(two)).toBe(1);

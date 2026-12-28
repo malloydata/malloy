@@ -49,10 +49,25 @@ describe('how the join tree is written', () => {
     });
   });
 
-  test('a join with a join not proved unmatched with it is a unit', () => {
+  test('an unfiltered join with a join not proved unmatched with it is flat', () => {
     expect(written('join_one: c is a on true', 'p.c.astr')).toMatchObject({
-      p: ['unit'],
+      p: [],
     });
+  });
+
+  test('a filtered join with a join not proved unmatched with it is a unit', () => {
+    expect(
+      written('where: ai > 0; join_one: c is a on true', 'p.c.astr')
+    ).toMatchObject({p: ['unit']});
+  });
+
+  test('a filtered join with such a join two below is a unit', () => {
+    expect(
+      written(
+        'where: ai > 0; join_one: c is a extend { join_one: d is a on true } on c.ai = ai',
+        'p.c.d.astr'
+      )
+    ).toMatchObject({'p': ['unit'], 'p.c': []});
   });
 
   test('a join whose on reads one of its joins is a unit, and says so', () => {
@@ -79,7 +94,7 @@ describe('how the join tree is written', () => {
   test('an array a join inside the unit reads is unnested inside it', () => {
     expect(
       written(
-        'dimension: l is [ai, ai]; join_one: t is a on true; join_one: c is a on c.ai = ai and c.ai = l.each',
+        'where: ai > 0; dimension: l is [ai, ai]; join_one: t is a on true; join_one: c is a on c.ai = ai and c.ai = l.each',
         'cs is p.c.astr, ts is p.t.astr'
       )
     ).toMatchObject({'p': ['unit'], 'p.l': ['readBy p.c']});
@@ -88,7 +103,7 @@ describe('how the join tree is written', () => {
   test('an array no join reads is unnested after the unit', () => {
     expect(
       written(
-        'dimension: l is [ai, ai]; join_one: t is a on true',
+        'where: ai > 0; dimension: l is [ai, ai]; join_one: t is a on true',
         'p.t.astr, e is p.l.each'
       )
     ).toMatchObject({'p': ['unit'], 'p.l': ['afterUnit']});

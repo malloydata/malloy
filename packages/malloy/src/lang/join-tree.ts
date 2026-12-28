@@ -30,13 +30,16 @@ export function mapJoinTree(
 /**
  * Marks how each join of the segment's join tree is written.
  *
- * A join with joins of its own matches or doesn't as one unit: where it
- * doesn't, its own joins are unmatched too. It is written flat, one join after
- * another, when that gives the same rows, and otherwise as a unit, inside
- * parentheses with its own joins (`unit`). It is a unit when
- * - one of its own joins is not proved unmatched wherever it is
- *   (`unmatchedWithParent`, `inner-joins.ts`), or
+ * Joins are written flat, one after another, as SQL writes them. A joined
+ * source is written instead as a unit, inside parentheses with its own joins
+ * (`unit`), only where flat SQL can't express it:
+ * - it has a `where:`, which goes with the source and all its joins, and a
+ *   join beneath it, at any depth, is not proved unmatched wherever the join
+ *   above it is (`unmatchedWithParent`, `inner-joins.ts`); or
  * - its own `on` or `where:` reads one of its joins or arrays.
+ * An unfiltered join of a join that can match on its own (`on true`,
+ * `join_cross`, a declared `inner`) is written flat, and so can affect the
+ * rows of the query, as in SQL.
  *
  * An array beneath a unit is unnested inside it when the unit's `on` or
  * `where:`, or a join inside it, reads the array (`readBy`), since the SQL
@@ -62,12 +65,23 @@ export function buildJoinTree(
   const readsBeneath = (paths: string[][], j: ActiveJoin) =>
     paths.some(p => beneath(p, j.path));
 
+  const isFiltered = (path: string[]) => {
+    const def = lookup(path);
+    return (
+      def !== undefined && isSourceDef(def) && (def.filterList ?? []).length > 0
+    );
+  };
+
+  // Whether some join beneath `j` can match where `j` doesn't.
+  const matchesOnItsOwnBeneath = (j: ActiveJoin): boolean =>
+    ownJoins(j)
+      .filter(c => typeOf(c.path) !== 'array')
+      .some(c => !c.unmatchedWithParent || matchesOnItsOwnBeneath(c));
+
   const isUnit = (j: ActiveJoin) =>
     isJoinedSourcePath(j.path) &&
     ownJoins(j).length > 0 &&
-    (ownJoins(j).some(
-      c => typeOf(c.path) !== 'array' && !c.unmatchedWithParent
-    ) ||
+    ((isFiltered(j.path) && matchesOnItsOwnBeneath(j)) ||
       readsBeneath(reads.onAndWhere(j.path), j));
 
   // The arrays a unit, or a join inside it, reads: each with the first join

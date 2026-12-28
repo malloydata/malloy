@@ -225,7 +225,8 @@ references. The translator builds it in three steps:
 
 **Join order.** The SQL writes the joins in `joinTree` order, so the order
 is decided here (`findActiveJoins`). The one exception: an array beneath a
-unit which no join reads is written after the outermost unit
+unit which neither the unit's `on` or `where:` nor a join inside it reads is
+written after the outermost unit
 (`ActiveJoin.afterUnit`). Each path is listed with its children right after it.
 Among the children of one parent, a join or array comes after each sibling
 which it, or anything beneath it, reads, directly or through computed fields.
