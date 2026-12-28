@@ -194,6 +194,154 @@ describe('postgres schema reading', () => {
   });
 });
 
+describe('postgres batched table schema reads', () => {
+  const schema = `batch_${crypto.randomBytes(4).toString('hex')}`;
+  const other = `${schema}_other`;
+  let setup: PooledPostgresConnection;
+
+  beforeAll(async () => {
+    setup = new PooledPostgresConnection('postgres');
+    await setup.runSQL(`CREATE SCHEMA ${schema}`);
+    await setup.runSQL(`CREATE SCHEMA ${other}`);
+    await setup.runSQL(`CREATE TABLE ${schema}.t1 (id integer, name text)`);
+    await setup.runSQL(
+      `CREATE TABLE ${schema}.t2 (tags text[], amount numeric, at timestamptz)`
+    );
+    await setup.runSQL(`CREATE TABLE ${schema}."Mixed" ("Col" integer)`);
+    await setup.runSQL(`CREATE TABLE ${other}.solo (flag boolean)`);
+  });
+
+  afterAll(async () => {
+    await setup.runSQL(`DROP SCHEMA ${schema} CASCADE`);
+    await setup.runSQL(`DROP SCHEMA ${other} CASCADE`);
+    await setup.close();
+  });
+
+  // The catalog queries a connection runs, counted through runPostgresQuery.
+  function catalogReads(connection: PooledPostgresConnection): () => number {
+    const spy = jest.spyOn(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      connection as any,
+      'runPostgresQuery'
+    );
+    return () =>
+      spy.mock.calls.filter(([sql]) =>
+        String(sql).includes('information_schema.columns')
+      ).length;
+  }
+
+  it("reads a schema's tables with one catalog query, as per-table reads would", async () => {
+    const batched = new PooledPostgresConnection('postgres');
+    const single = new PooledPostgresConnection('postgres');
+    const reads = catalogReads(batched);
+    const tables = {
+      a: `${schema}.t1`,
+      b: `${schema}.t2`,
+      c: `${schema}."Mixed"`,
+    };
+    const result = await batched.fetchSchemaForTables(tables, {});
+    expect(reads()).toBe(1);
+    expect(result.errors).toEqual({});
+    for (const [key, tablePath] of Object.entries(tables)) {
+      expect(result.schemas[key]).toEqual(
+        await single.fetchTableSchema(key, tablePath)
+      );
+    }
+    await batched.close();
+    await single.close();
+  });
+
+  it('answers a missing table in a batch as a per-table read does', async () => {
+    const batched = new PooledPostgresConnection('postgres');
+    const single = new PooledPostgresConnection('postgres');
+    const missingPath = `${schema}.nope`;
+    const result = await batched.fetchSchemaForTables(
+      {a: `${schema}.t1`, b: missingPath},
+      {}
+    );
+    expect(result.schemas['a']).toBeDefined();
+    expect(result.errors['b']).toBe(
+      `Error fetching schema for ${missingPath}: Unable to read schema.`
+    );
+    expect(result.errors['b']).toBe(
+      await single.fetchTableSchema('b', missingPath)
+    );
+    await batched.close();
+    await single.close();
+  });
+
+  it('reads nothing again for tables already in the schema cache', async () => {
+    const batched = new PooledPostgresConnection('postgres');
+    const tables = {a: `${schema}.t1`, b: `${schema}.t2`};
+    await batched.fetchSchemaForTables(tables, {});
+    const reads = catalogReads(batched);
+    const again = await batched.fetchSchemaForTables(tables, {});
+    expect(reads()).toBe(0);
+    expect(Object.keys(again.schemas).sort()).toEqual(['a', 'b']);
+    await batched.close();
+  });
+
+  it('reads a schema with one table in the request as before', async () => {
+    const batched = new PooledPostgresConnection('postgres');
+    const reads = catalogReads(batched);
+    const result = await batched.fetchSchemaForTables(
+      {a: `${schema}.t1`, b: `${schema}.t2`, c: `${other}.solo`},
+      {}
+    );
+    // One read for the two tables of the first schema, one for the other.
+    expect(reads()).toBe(2);
+    expect(result.errors).toEqual({});
+    expect(Object.keys(result.schemas).sort()).toEqual(['a', 'b', 'c']);
+    await batched.close();
+  });
+
+  it('caches a batched table as of its read, so a later refresh reads it again', async () => {
+    const batched = new PooledPostgresConnection('postgres');
+    const realNow = Date.now.bind(Date);
+    let skew = 0;
+    const clock = jest
+      .spyOn(Date, 'now')
+      .mockImplementation(() => realNow() + skew);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const passThrough = (PooledPostgresConnection.prototype as any)
+      .runPostgresQuery;
+    const run = jest
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .spyOn(batched as any, 'runPostgresQuery')
+      .mockImplementation(async (...args: unknown[]) => {
+        // The lookup of the other schema's table, between the batch's two
+        // tables, takes a minute.
+        if ((args[4] as unknown[] | undefined)?.[0] === 'solo') skew += 60_000;
+        return passThrough.apply(batched, args);
+      });
+    const catalogCallsSince = (from: number) =>
+      run.mock.calls
+        .slice(from)
+        .filter(([sql]) => String(sql).includes('information_schema.columns'))
+        .length;
+    try {
+      const before = realNow();
+      await batched.fetchSchemaForTables(
+        {a: `${schema}.t1`, b: `${other}.solo`, c: `${schema}.t2`},
+        {}
+      );
+      expect(catalogCallsSince(0)).toBe(2);
+      // t2 was observed with t1, before the minute-long lookup: a refresh
+      // asked for half a minute after that read reads it again.
+      const from = run.mock.calls.length;
+      await batched.fetchSchemaForTables(
+        {c: `${schema}.t2`},
+        {refreshTimestamp: before + 30_000}
+      );
+      expect(catalogCallsSince(from)).toBe(1);
+    } finally {
+      clock.mockRestore();
+      run.mockRestore();
+      await batched.close();
+    }
+  });
+});
+
 /**
  * Tests for reading numeric values through Malloy queries
  */
