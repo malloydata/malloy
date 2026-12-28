@@ -537,14 +537,16 @@ describe('joins below a filtered join', () => {
     test.when(!testDatabase.dialect.supportsUnnestInParenthesizedJoin)(
       'is an error where the dialect cannot unnest inside a join',
       async () => {
-        // `one` is a unit for its `on true` join, and `c` inside it reads
-        // `one`'s array, so the array is unnested inside; the error names `c`
+        // `one` is filtered and its `on true` join could match rows the
+        // filter removed, so it is a unit; `c` inside it reads `one`'s array,
+        // so the array is unnested inside, and the error names `c`
         await expect(
           runQuery(
             testModel.model,
             `
             source: c_rows is db.sql("""SELECT 1 AS ${q('k')}, 10 AS ${q('x')} """)
             source: one is db.sql("""SELECT 1 AS ${q('k')} """) extend {
+              where: k > 0
               dimension: l is [10, 11]
               join_one: any_c is c_rows on true
               join_many: c is c_rows on c.k = k and c.x = l.each
