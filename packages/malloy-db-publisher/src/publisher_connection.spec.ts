@@ -359,6 +359,7 @@ describe('db:Publisher', () => {
           'test-connection',
           'test_path',
           'test_path',
+          undefined,
           {
             headers: {
               Authorization: 'Bearer test-token',
@@ -1229,10 +1230,15 @@ async function testErrorHandling(
   }
 }
 
+// The ConnectionsApi methods these helpers mock. Every method's mock in one
+// union is too complex for the compiler, so the helpers take only these.
+type MockedApiMethod =
+  'getTable' | 'postQuerydata' | 'postSqlsource' | 'postTemporarytable';
+
 // handles API errors test cases
 async function setupAndTestApiError(
   mockConnectionsApi: jest.Mocked<ConnectionsApi>,
-  apiMethod: keyof jest.Mocked<ConnectionsApi>,
+  apiMethod: MockedApiMethod,
   operation: (connection: PublisherConnection) => Promise<unknown>,
   errorMessage = 'API Error'
 ) {
@@ -1272,7 +1278,7 @@ async function setupAndTestApiError(
 // handles invalid JSON response test cases
 async function setupAndTestInvalidJsonResponse(
   mockConnectionsApi: jest.Mocked<ConnectionsApi>,
-  apiMethod: keyof jest.Mocked<ConnectionsApi>,
+  apiMethod: MockedApiMethod,
   operation: (connection: PublisherConnection) => Promise<unknown>,
   responseData: Record<string, unknown> = {source: 'invalid json'}
 ) {
