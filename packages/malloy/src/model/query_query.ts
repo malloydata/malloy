@@ -72,6 +72,7 @@ import {
   exprWalk,
   filterKind,
   havingReadsUngrouped,
+  bareCountAggregateExpr,
 } from './utils';
 import type {FilterKind} from './utils';
 import type {JoinInstance} from './join_instance';
@@ -2523,6 +2524,26 @@ export class QueryQuery extends QueryField {
     };
   }
 
+  /** Read a root-level measure back from the group-set fan-out's last stage. */
+  private sqlFinalUngroupedMeasure(
+    fi: FieldInstanceField,
+    suffixedColumn: string,
+    sqlName: string
+  ): string {
+    const turtle = this.parent.dialect.sqlAnyValueLastTurtle(
+      suffixedColumn,
+      this.rootResult.groupSet,
+      sqlName
+    );
+    if (
+      hasExpression(fi.f.fieldDef) &&
+      bareCountAggregateExpr(fi.f.fieldDef.e)
+    ) {
+      return turtle.replace(/^(.*)(\s+as\s+.+)$/s, 'COALESCE($1, 0)$2');
+    }
+    return turtle;
+  }
+
   genereateSQLCombineTurtles(
     stageWriter: StageWriter,
     stage0Name: string
@@ -2552,11 +2573,12 @@ export class QueryQuery extends QueryField {
               )
             );
           } else if (isBasicCalculation(fi.f)) {
-            const lastTurtle = this.parent.dialect.sqlAnyValueLastTurtle(
-              this.parent.dialect.sqlQuoteIdentifier(
-                `${name}__${this.rootResult.groupSet}`
-              ),
-              this.rootResult.groupSet,
+            const suffixed = this.parent.dialect.sqlQuoteIdentifier(
+              `${name}__${this.rootResult.groupSet}`
+            );
+            const lastTurtle = this.sqlFinalUngroupedMeasure(
+              fi,
+              suffixed,
               sqlName
             );
             columns.push({

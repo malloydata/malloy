@@ -13,6 +13,7 @@ import type {
   ExprWithKids,
   FieldDef,
   FilterCondition,
+  FilteredExpr,
   PipeSegment,
   GenericSQLExpr,
   GivenTypeDef,
@@ -312,6 +313,26 @@ export function groupingKey(node: string, fields: string[]): string {
  * looked up by `generateUngroupedFragment`.
  */
 export const FIELDLESS_ALL_KEY = groupingKey('all', []);
+
+/** True for any `count` aggregate (`count()`, `count(x)`, `count(distinct x)`), including inside `all()` / `exclude()`. */
+export function bareCountAggregateExpr(expr: Expr): boolean {
+  let e: Expr = expr;
+  for (;;) {
+    if (e.node === 'filteredExpr') {
+      e = (e as FilteredExpr).kids.e;
+      continue;
+    }
+    if (e.node === 'all' || e.node === 'exclude') {
+      e = e.e;
+      continue;
+    }
+    break;
+  }
+  return (
+    e.node === 'aggregate' &&
+    (e.function === 'count' || e.function === 'distinct')
+  );
+}
 
 export function caseGroup(groupSets: number[], s: string): string {
   if (groupSets.length === 0) {
