@@ -31,6 +31,12 @@ test("a parenthesized join's where: is written in a COALESCE", async () => {
     }`;
   const sql = await model.model.loadQuery(query).getSQL();
   expect(sql).toMatch(/AND COALESCE\(\(c_0\.`k`\s*>\s*0\)\s*,\s*FALSE\)/);
+  await expect(query).toEqualResult(model, [
+    {zk: 1, ak: 1},
+    {zk: 2, ak: 2},
+    {zk: 3, ak: null},
+    {zk: 4, ak: null},
+  ]);
 });
 
 // MySQL can't join a source on a field of its own joins or arrays, but an on

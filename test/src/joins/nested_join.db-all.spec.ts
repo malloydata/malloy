@@ -204,14 +204,11 @@ describe('a join on a field nested in the joined source', () => {
         } on n.popular_name = genres.each
       } -> {
         where: state = 'AL'
-        select: genre is genres.each, n.states
-        order_by: genre
+        aggregate: elements is genres.count(), matched is n.states.sum()
       }`;
     expect(await parenthesized(query)).toBe(false);
-    await expect(query).toEqualResult(tm, [
-      {genre: 'Emma', states: 6},
-      {genre: 'any', states: null},
-    ]);
+    // Six states' most popular name is Emma, and none's is 'any'
+    await expect(query).toEqualResult(tm, [{elements: 2, matched: 6}]);
   });
 
   test('on a plain column is not parenthesized', async () => {

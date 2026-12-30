@@ -449,7 +449,10 @@ type ReadKeys = Set<string>;
 interface JoinDependency {
   path: string[];
   dependsOn: ReadKeys;
-  /** What the `on` alone reads, fields of the joined source included. */
+  /**
+   * What the `on` alone reads, fields of the joined source included; or, for
+   * a computed record or array, what its expression reads.
+   */
   onReads: ReadKeys;
   checked?: boolean;
 }
@@ -1790,8 +1793,8 @@ function getJoinFieldUsage(join: FieldDef, joinPath: string[]): FieldUsage {
   );
 }
 
-// An `on` is written in the namespace of the source above the join. For a
-// computed record or array, this is what its expression reads.
+// What a join's `on` reads or, for a computed record or array, what its
+// expression reads. Both are written in the namespace of the source above.
 function getOnFieldUsage(join: FieldDef, joinPath: string[]): FieldUsage {
   return joinedFieldUsage(
     joinPath.slice(0, -1),

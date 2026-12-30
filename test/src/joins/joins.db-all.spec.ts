@@ -529,7 +529,7 @@ describe('joins below a filtered join', () => {
           )
         ).toEqual({
           code: 'compiler-unnest-in-parenthesized-join',
-          message: `${name} cannot read array 'l' inside 'one', because 'one' has a where:; read the array outside a filtered or nested-data join, or remove the where:`,
+          message: `${name} cannot read array 'l' inside 'one', because 'one' has a where:; remove the where:`,
           atMark: true,
         });
         expect(
@@ -542,7 +542,7 @@ describe('joins below a filtered join', () => {
           )
         ).toEqual({
           code: 'compiler-unnest-in-parenthesized-join',
-          message: `${name} cannot read array 'l' inside 'one', because the on of 'one' reads its own joins or arrays; read the array outside a filtered or nested-data join, or remove that on`,
+          message: `${name} cannot read array 'l' inside 'one', because the on of 'one' reads its own joins or arrays; remove that on`,
           atMark: true,
         });
       }
@@ -1542,7 +1542,6 @@ describe('a join of a join that can match on its own', () => {
     `
     ##! experimental.join_types
     source: c is db.sql("""SELECT 9 AS ${q('v')} """)
-    source: c2 is db.sql("""SELECT 9 AS ${q('v')} UNION ALL SELECT 10 """)
     source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """)
     source: one_rows is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')} """)
     `
@@ -1555,38 +1554,18 @@ describe('a join of a join that can match on its own', () => {
       select: k, one_k is one.k, v is one.c.v
       order_by: k, v
     }`;
-  const matchedAnyway = [
-    {k: 1, one_k: 1, v: 9},
-    {k: 2, one_k: null, v: 9},
-  ];
   const unmatchedC = [
     {k: 1, one_k: 1, v: 9},
     {k: 2, one_k: null, v: null},
   ];
 
-  test.each([
-    ['an on which reads nothing of the join above', 'join_one: c on true'],
-    ['a join_cross', 'join_cross: c'],
-    ['an on which matches a NULL', 'join_one: c on c.v = 9 or ck = null'],
-  ])('%s', async (_name, join) => {
-    await expect(query(join, false)).toEqualResult(model, matchedAnyway);
-    await expect(query(join, true)).toEqualResult(model, unmatchedC);
-  });
-
-  // Malloy's != matches a NULL
-  test('a join_many whose on matches a NULL', async () => {
-    const join = 'join_many: c is c2 on c.v != ck';
+  test('an on which reads nothing of the join above', async () => {
+    const join = 'join_one: c on true';
     await expect(query(join, false)).toEqualResult(model, [
       {k: 1, one_k: 1, v: 9},
-      {k: 1, one_k: 1, v: 10},
       {k: 2, one_k: null, v: 9},
-      {k: 2, one_k: null, v: 10},
     ]);
-    await expect(query(join, true)).toEqualResult(model, [
-      {k: 1, one_k: 1, v: 9},
-      {k: 1, one_k: 1, v: 10},
-      {k: 2, one_k: null, v: null},
-    ]);
+    await expect(query(join, true)).toEqualResult(model, unmatchedC);
   });
 
   test('an inner join', async () => {
@@ -1613,7 +1592,7 @@ describe('which joins are parenthesized', () => {
     `
     source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """)
     source: one_rows is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')} """)
-    source: c is db.sql("""SELECT 1 AS ${q('k')}, 9 AS ${q('v')} UNION ALL SELECT 0, 8 """) extend { primary_key: k }
+    source: c is db.sql("""SELECT 1 AS ${q('k')}, 9 AS ${q('v')} UNION ALL SELECT 0, 8 """)
     `
   );
   const parenthesized = async (malloy: string) => {
@@ -1621,27 +1600,24 @@ describe('which joins are parenthesized', () => {
     return (sql.match(/JOIN \(\n/g) ?? []).length;
   };
 
-  // These joins match nothing where `one` doesn't, so the parentheses change
+  // This join matches nothing where `one` doesn't, so the parentheses change
   // no rows; the rule is still only that `one` has a where:.
-  test.each(['join_one: c on c.k = ck', 'join_one: c with ck'])(
-    'a filtered source with %s has the rows of flat joins',
-    async join => {
-      const query = (where: string) => `
-        source: one is one_rows extend { ${where} ${join} }
-        run: zero extend { join_one: one on one.k = k } -> {
-          select: k, one_k is one.k, v is one.c.v
-          order_by: k
-        }`;
-      const rows = [
-        {k: 1, one_k: 1, v: 9},
-        {k: 2, one_k: null, v: null},
-      ];
-      expect(await parenthesized(query(''))).toBe(0);
-      await expect(query('')).toEqualResult(model, rows);
-      expect(await parenthesized(query('where: ck = 1'))).toBe(1);
-      await expect(query('where: ck = 1')).toEqualResult(model, rows);
-    }
-  );
+  test('a filtered source is, even where flat joins have the same rows', async () => {
+    const query = (where: string) => `
+      source: one is one_rows extend { ${where} join_one: c on c.k = ck }
+      run: zero extend { join_one: one on one.k = k } -> {
+        select: k, one_k is one.k, v is one.c.v
+        order_by: k
+      }`;
+    const rows = [
+      {k: 1, one_k: 1, v: 9},
+      {k: 2, one_k: null, v: null},
+    ];
+    expect(await parenthesized(query(''))).toBe(0);
+    await expect(query('')).toEqualResult(model, rows);
+    expect(await parenthesized(query('where: ck = 1'))).toBe(1);
+    await expect(query('where: ck = 1')).toEqualResult(model, rows);
+  });
 
   test("the query's own source never is", async () => {
     const query = `

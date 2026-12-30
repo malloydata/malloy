@@ -340,10 +340,6 @@ LEFT JOIN (
 
 IR with no marks compiles to flat joins.
 
-`this.firstSegment` is set in the `QueryQuery` constructor, so
-`this.firstSegment.expandedFieldUsage` is in hand in any method of the class,
-including SQL generation.
-
 ## Distinct keys
 
 A symmetric aggregate needs one value per row of the source it is computed at:

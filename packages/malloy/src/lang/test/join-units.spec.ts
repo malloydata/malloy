@@ -14,10 +14,10 @@ import {isQuerySegment} from '../../model';
 function marks(
   inP: string,
   select: string,
-  {on = 'p.ai = ai', inBase = ''} = {}
+  {on = 'p.ai = ai', inBase = '', flags = ''} = {}
 ): Record<string, string[]> {
   const m = model`
-    ##! experimental.composite_sources
+    ${flags}
     source: p_src is a extend { ${inP} }
     run: a extend { ${inBase} join_one: p is p_src on ${on} } -> {
       select: ${select}
@@ -91,7 +91,8 @@ describe('which joins are units', () => {
         a extend { except: af },
         a extend { ${filtered} ${joinC} }
       ) on s.ai = ai`;
-    expect(marks(composed, 'p.s.c.astr')).toEqual({
+    const flags = '##! experimental.composite_sources';
+    expect(marks(composed, 'p.s.c.astr', {flags})).toEqual({
       'p': [],
       'p.s': ['unit'],
       'p.s.c': [],

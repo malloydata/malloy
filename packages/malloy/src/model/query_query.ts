@@ -252,7 +252,8 @@ function isArrayJoin(ji: JoinInstance): boolean {
 
 /**
  * What makes `unit` a unit, as the end of an error about something which
- * can't be written inside it.
+ * can't be written inside it. Where both reasons hold it names the `where:`;
+ * with that removed, the error names the `on`.
  */
 function whyUnit(unit: JoinInstance): {reason: string; remove: string} {
   const name = activeName(unit.queryStruct.structDef);
@@ -485,7 +486,8 @@ export class QueryQuery extends QueryField {
 
     for (const joinUsage of this.firstSegment.activeJoins || []) {
       const join = this.addDependantPath(joinUsage.path, false);
-      // A record's path finds the join holding it, so a mark is only ever set
+      // A join and the records it holds are entries of their own which reach
+      // one JoinInstance, so an entry sets marks and never clears them.
       if (joinUsage.inner) join.inner = true;
       if (joinUsage.unit) join.unit = true;
       if (joinUsage.onReadsItsJoins) join.onReadsItsJoins = true;
@@ -1186,7 +1188,7 @@ export class QueryQuery extends QueryField {
       const unitDef = enclosing.queryStruct.structDef;
       const {reason, remove} = whyUnit(enclosing);
       throw new MalloyCompileError(
-        `${dialect.name} cannot read array '${name}' inside '${activeName(unitDef)}', because ${reason}; read the array outside a filtered or nested-data join, or remove ${remove}`,
+        `${dialect.name} cannot read array '${name}' inside '${activeName(unitDef)}', because ${reason}; remove ${remove}`,
         'compiler-unnest-in-parenthesized-join',
         unitDef.location
       );
@@ -1264,8 +1266,8 @@ export class QueryQuery extends QueryField {
       }
       const source = `${structSQL} AS ${ji.alias}`;
       if (ji.unit) {
-        const inside = indent(`${source}\n${writeChildren()}`);
-        return ` ${matrixOperation} JOIN (\n${inside})\n  ON ${onCondition}\n`;
+        // Not indented: that would change a string literal holding a newline
+        return ` ${matrixOperation} JOIN (\n${source}\n${writeChildren()})\n  ON ${onCondition}\n`;
       }
       s += ` ${matrixOperation} JOIN ${source}\n  ON ${onCondition}\n`;
     } else if (qsDef.type === 'array') {

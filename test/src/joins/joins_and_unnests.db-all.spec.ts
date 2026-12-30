@@ -346,6 +346,7 @@ describe('a computed array of an unmatched join', () => {
     await expect(`
       source: r is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')} UNION ALL SELECT 2, 1 """)
       source: b is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 UNION ALL SELECT 3 """)
+      // Not named c, which the model above defines
       source: c3 is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 11 UNION ALL SELECT 12 """)
       source: one is r extend {
         where: ck = 1
