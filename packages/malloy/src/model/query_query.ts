@@ -72,7 +72,7 @@ import {
   exprWalk,
   filterKind,
   havingReadsUngrouped,
-  bareCountAggregateExpr,
+  coalesceCountReadback,
 } from './utils';
 import type {FilterKind} from './utils';
 import type {JoinInstance} from './join_instance';
@@ -2535,11 +2535,14 @@ export class QueryQuery extends QueryField {
       this.rootResult.groupSet,
       sqlName
     );
-    if (
-      hasExpression(fi.f.fieldDef) &&
-      bareCountAggregateExpr(fi.f.fieldDef.e)
-    ) {
-      return turtle.replace(/^(.*)(\s+as\s+.+)$/s, 'COALESCE($1, 0)$2');
+    if (hasExpression(fi.f.fieldDef)) {
+      const hasGroupingDimensions =
+        this.rootResult.fields(
+          f => f.fieldUsage.type === 'result' && isScalarField(f.f)
+        ).length > 0;
+      if (coalesceCountReadback(fi.f.fieldDef.e, hasGroupingDimensions)) {
+        return turtle.replace(/^(.*)(\s+as\s+.+)$/s, 'COALESCE($1, 0)$2');
+      }
     }
     return turtle;
   }

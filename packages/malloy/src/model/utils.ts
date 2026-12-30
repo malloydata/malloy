@@ -314,6 +314,26 @@ export function groupingKey(node: string, fields: string[]): string {
  */
 export const FIELDLESS_ALL_KEY = groupingKey('all', []);
 
+function peelFilteredExpr(expr: Expr): Expr {
+  let e: Expr = expr;
+  for (;;) {
+    if (e.node === 'filteredExpr') {
+      e = (e as FilteredExpr).kids.e;
+      continue;
+    }
+    break;
+  }
+  return e;
+}
+
+function isCountAggregateExpr(expr: Expr): boolean {
+  const e = peelFilteredExpr(expr);
+  return (
+    e.node === 'aggregate' &&
+    (e.function === 'count' || e.function === 'distinct')
+  );
+}
+
 /** True for any `count` aggregate (`count()`, `count(x)`, `count(distinct x)`), including inside `all()` / `exclude()`. */
 export function bareCountAggregateExpr(expr: Expr): boolean {
   let e: Expr = expr;
@@ -328,10 +348,29 @@ export function bareCountAggregateExpr(expr: Expr): boolean {
     }
     break;
   }
-  return (
-    e.node === 'aggregate' &&
-    (e.function === 'count' || e.function === 'distinct')
-  );
+  return isCountAggregateExpr(e);
+}
+
+/**
+ * Count measure readbacks in the group-set combine stage use
+ * `MAX(CASE WHEN group_set=N … END)`, which is NULL with no rows. COalesce to
+ * zero so ungrouped queries over an empty source match the simple path. With
+ * grouping dimensions, only bare `count()` aggregates are coalesced — `all()` /
+ * `exclude()` totals can read NULL on SQL Server until the row is filtered,
+ * and coalescing to zero turns valid `count() / all(count())` ratios into
+ * divide-by-zero errors.
+ */
+export function coalesceCountReadback(
+  expr: Expr,
+  hasGroupingDimensions: boolean
+): boolean {
+  if (!bareCountAggregateExpr(expr)) {
+    return false;
+  }
+  if (!hasGroupingDimensions) {
+    return true;
+  }
+  return isCountAggregateExpr(expr);
 }
 
 export function caseGroup(groupSets: number[], s: string): string {
