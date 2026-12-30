@@ -344,19 +344,42 @@ describe('a computed array of an unmatched join', () => {
   });
   it('built from another array, read by an on beneath a filtered source', async () => {
     await expect(`
-      source: one is one_rows extend {
+      source: r is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')} UNION ALL SELECT 2, 1 """)
+      source: b is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 UNION ALL SELECT 3 """)
+      source: c3 is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 11 UNION ALL SELECT 12 """)
+      source: one is r extend {
         where: ck = 1
         dimension: a2 is [1, 2]
         dimension: arr is [a2.each, a2.each + 10]
-        join_many: c on c.k = arr.each
+        join_many: c is c3 on c.k = arr.each
       }
-      run: zero extend { join_many: one on one.k = k } -> {
+      run: b extend { join_many: one on one.k = k } -> {
         group_by: k
         aggregate: n is one.c.count()
         order_by: k
       }`).toEqualResult(model, [
-      {k: 1, n: 1},
-      {k: 2, n: 0},
+      {k: 1, n: 3},
+      {k: 2, n: 3},
+      {k: 3, n: 0},
+    ]);
+  });
+  it('is unnested once whichever other joins the query reads', async () => {
+    const reading = (more: string) => `
+      source: d_rows is db.sql("""SELECT 7 AS ${q('x')} """)
+      source: one is one_rows extend {
+        where: k > 0
+        join_one: s is c extend { dimension: list is [1, 1] } on s.k = ck
+        join_one: c on c.k = ck and c.k = s.list.each
+        join_one: d is d_rows on true
+      }
+      run: zero extend { join_one: one on one.k = k } -> {
+        select: k, one_k is one.k, v is one.c.v ${more}
+        order_by: k
+      }`;
+    await expect(reading('')).toEqualResult(model, [...matched, once]);
+    await expect(reading(', x is one.d.x')).toEqualResult(model, [
+      ...matched.map(row => ({...row, x: 7})),
+      {...once, x: null},
     ]);
   });
 });

@@ -1790,17 +1790,8 @@ describe('right and full joins with a filtered source', () => {
   test.when(testDatabase.dialect.supportsJoinOnItsOwnJoins)(
     'a right join inside a source whose on reads its own joins',
     async () => {
-      const readsOwn = 'reads its own joins or arrays';
       expect(await problemInside(inside('', 'one.r.k = k'))).toEqual(
-        rightInside(`the on of 'one' ${readsOwn}`, 'that on')
-      );
-      expect(
-        await problemInside(inside('where: flag = 1', 'one.r.k = k'))
-      ).toEqual(
-        rightInside(
-          `'one' has a where: and an on that ${readsOwn}`,
-          'both the where: and that on'
-        )
+        rightInside("the on of 'one' reads its own joins or arrays", 'that on')
       );
     }
   );

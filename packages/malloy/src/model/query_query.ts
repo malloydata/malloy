@@ -256,14 +256,7 @@ function isArrayJoin(ji: JoinInstance): boolean {
  */
 function whyUnit(unit: JoinInstance): {reason: string; remove: string} {
   const name = activeName(unit.queryStruct.structDef);
-  const hasWhere = (unit.joinFilterConditions ?? []).length > 0;
-  if (hasWhere && unit.onReadsItsJoins) {
-    return {
-      reason: `'${name}' has a where: and an on that reads its own joins or arrays`,
-      remove: 'both the where: and that on',
-    };
-  }
-  return hasWhere
+  return unit.joinFilterConditions?.length
     ? {reason: `'${name}' has a where:`, remove: 'the where:'}
     : {
         reason: `the on of '${name}' reads its own joins or arrays`,
