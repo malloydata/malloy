@@ -200,17 +200,14 @@ describe('a join reading beneath itself, beside an unnested array', () => {
         -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`
     );
   });
-  it.when(testDatabase.dialect.supportsComplexFilteredSources)(
-    'a filtered source reading its own join, and an array',
-    async () => {
-      await sameAs(
-        `run: base extend { join_one: t is filtered on t.id = arr.each }
+  it('a filtered source reading its own join, and an array', async () => {
+    await sameAs(
+      `run: base extend { join_one: t is filtered on t.id = arr.each }
           -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`,
-        `run: base extend { join_one: t is filtered_flat on t.id = arr.each }
+      `run: base extend { join_one: t is filtered_flat on t.id = arr.each }
           -> { select: tn is t.nm, e is arr.each, id; order_by: id, e }`
-      );
-    }
-  );
+    );
+  });
   it('a right join reading its own record, beside a computed array', async () => {
     await sameAs(
       `run: rows3 extend {
@@ -288,5 +285,78 @@ describe("a join reading a record in an array's elements", () => {
         join_one: r is lk right on r.id = ${k}
       } -> { select: rn is r.nm, e is computed.each; order_by: rn, e }`;
     await sameAs(rightJoined('with_rec', 'a.rec.k'), rightJoined('lk', 'a.id'));
+  });
+});
+
+// A computed array of an unmatched join keeps its elements, as every computed
+// field of an unmatched join keeps its value. An array of a filtered source is
+// unnested with it, inside its parentheses, so has none where it is unmatched.
+describe('a computed array of an unmatched join', () => {
+  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """)
+    source: one_rows is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')} """)
+    source: c is db.sql("""SELECT 1 AS ${q('k')}, 9 AS ${q('v')} """)
+    `
+  );
+  // `one` matches zero's k = 1 and not k = 2
+  const query = (inOne: string, v = 'one.c.v') => `
+    source: one is one_rows extend { ${inOne} }
+    run: zero extend { join_one: one on one.k = k } -> {
+      select: k, one_k is one.k, v is ${v}
+      order_by: k, v
+    }`;
+  const matched = [
+    {k: 1, one_k: 1, v: 9},
+    {k: 1, one_k: 1, v: 9},
+  ];
+  const once = {k: 2, one_k: null, v: null};
+
+  it('read by a join of the join holding it', async () => {
+    const join = `dimension: list is [1, 1]
+      join_one: c on c.k = ck and c.k = list.each`;
+    await expect(query(join)).toEqualResult(model, [...matched, once, once]);
+    await expect(query(`where: ck = 1 ${join}`)).toEqualResult(model, [
+      ...matched,
+      once,
+    ]);
+  });
+  it('read by a join beside the join holding it', async () => {
+    await expect(
+      query(`join_one: s is c extend { dimension: list is [1, 1] } on s.k = ck
+        join_one: c on c.k = ck and c.k = s.list.each`)
+    ).toEqualResult(model, [...matched, once, once]);
+  });
+  it('read by the query alone', async () => {
+    const list = 'dimension: list is [9, 9]';
+    const v = 'one.list.each';
+    await expect(query(list, v)).toEqualResult(model, [
+      ...matched,
+      {k: 2, one_k: null, v: 9},
+      {k: 2, one_k: null, v: 9},
+    ]);
+    await expect(query(`where: ck = 1 ${list}`, v)).toEqualResult(model, [
+      ...matched,
+      once,
+    ]);
+  });
+  it('built from another array, read by an on beneath a filtered source', async () => {
+    await expect(`
+      source: one is one_rows extend {
+        where: ck = 1
+        dimension: a2 is [1, 2]
+        dimension: arr is [a2.each, a2.each + 10]
+        join_many: c on c.k = arr.each
+      }
+      run: zero extend { join_many: one on one.k = k } -> {
+        group_by: k
+        aggregate: n is one.c.count()
+        order_by: k
+      }`).toEqualResult(model, [
+      {k: 1, n: 1},
+      {k: 2, n: 0},
+    ]);
   });
 });

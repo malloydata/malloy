@@ -135,7 +135,6 @@ export class SnowflakeDialect extends Dialect {
   // Snowflake computes a CTE once, even when the query reads it twice (one
   // WithClause).
   supportsTailQueries = true;
-  supportsComplexFilteredSources = false;
   // A query on an array computes one value, with higher-order functions.
   // Snowflake rejects a correlated subquery over FLATTEN ("Unsupported
   // subquery type cannot be evaluated"), so it returns no arrays, and a
@@ -394,10 +393,6 @@ export class SnowflakeDialect extends Dialect {
 
   sqlArrayOrEmpty(arraySQL: string): string {
     return `COALESCE(${arraySQL}, [])`;
-  }
-
-  sqlSelectAliasAsStruct(alias: string): string {
-    return `OBJECT_CONSTRUCT_KEEP_NULL(${alias}.*)`;
   }
 
   sqlCreateTableAsSelect(tableName: string, sql: string): string {
