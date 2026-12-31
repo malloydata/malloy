@@ -1247,7 +1247,8 @@ function generateArrayQueryFragment(
     arrayField.queryStruct,
     array.sql,
     expr.pipeline,
-    array.node === 'field' ? array.at : undefined
+    array.node === 'field' ? array.at : undefined,
+    resultSet.getQueryInfo().queryTimezone
   );
 }
 

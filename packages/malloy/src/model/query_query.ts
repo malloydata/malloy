@@ -345,8 +345,13 @@ export class QueryQuery extends QueryField {
     super(fieldDef, parent);
     this.fieldDef = fieldDef;
     this.rootResult = new FieldInstanceResultRoot(fieldDef);
-    this.rootResult.compileArrayQuery = (array, arraySQL, pipeline, at) =>
-      this.arrayQuerySQL(array, arraySQL, pipeline, at);
+    this.rootResult.compileArrayQuery = (
+      array,
+      arraySQL,
+      pipeline,
+      at,
+      queryTimezone
+    ) => this.arrayQuerySQL(array, arraySQL, pipeline, at, queryTimezone);
     this.stageWriter = stageWriter;
     // do some magic here to get the first segment.
     this.firstSegment = fieldDef.pipeline[0] as QuerySegment;
@@ -2595,6 +2600,9 @@ export class QueryQuery extends QueryField {
         name: 'starthere',
         pipeline,
       };
+      // The later stages compute in the timezone of the nest's first stage,
+      // as the stages of a query that isn't nested do.
+      const {queryTimezone} = fi.getQueryInfo();
       const inputStruct: NestSourceDef = {
         type: 'nest_source',
         name: '~pipe~',
@@ -2606,6 +2614,7 @@ export class QueryQuery extends QueryField {
         fields: structDef.fields,
         connection: structDef.connection,
         dialect: structDef.dialect,
+        ...(queryTimezone && {queryTimezone}),
       };
       const qs = new QueryStruct(
         inputStruct,
@@ -2975,7 +2984,8 @@ export class QueryQuery extends QueryField {
     array: QueryStruct,
     arraySQL: string,
     pipeline: PipeSegment[],
-    at: DocumentLocation | undefined
+    at: DocumentLocation | undefined,
+    queryTimezone: string | undefined
   ): string {
     const dialect = this.parent.dialect;
     const support = dialect.arrayQueries;
@@ -3012,6 +3022,7 @@ export class QueryQuery extends QueryField {
       fields: array.structDef.fields,
       connection: this.parent.connectionName,
       dialect: dialect.name,
+      ...(queryTimezone && {queryTimezone}),
     };
     const qs = new QueryStruct(
       elements,
