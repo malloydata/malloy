@@ -1100,7 +1100,7 @@ export function generateAvgFragment(
     // A quotient, which is not a single term
     return `(${context.dialect.sqlSumDistinct(distinctKeySQL, dimSQL, 'AVG')})`;
   } else {
-    return `AVG(${dimSQL})`;
+    return context.dialect.sqlAvg(dimSQL);
   }
 }
 
