@@ -107,6 +107,22 @@ it('does not fan the row out', async () => {
   `).toMatchResult(testModel, {n: 10, codes: 10});
 });
 
+it('in the value of an aggregate', async () => {
+  await expect(`
+    source: scored is carriers extend {
+      dimension: score is pick 1 when has_long else 0
+    }
+    source: trips is flights extend { join_one: scored on scored.code = carrier }
+    run: scored -> { aggregate: n is score.sum() }
+    run: trips -> {
+      aggregate:
+        n is scored.score.sum()
+        flights_n is sum(pick 1 when scored.has_long else 0)
+        same is count() { where: scored.has_long }
+    } -> { select: n, equal is ${yes('flights_n = same')} }
+  `).toMatchResult(testModel, {n: 10, equal: 'yes'});
+});
+
 describe('read through a join, is false where there is no row', () => {
   // Every carrier but WN is joined to itself.
   const others = (joined: string) => `

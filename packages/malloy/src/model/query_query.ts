@@ -324,11 +324,14 @@ function withHiddenJoins(fields: FieldDef[], stage: PipeSegment): FieldDef[] {
   const queryTimezone = isQuerySegment(stage) ? stage.queryTimezone : undefined;
   return (stage.activeJoins ?? []).reduce((into, {path, hiddenJoin}) => {
     if (hiddenJoin === undefined) return into;
-    const {join} = hiddenJoin;
-    const pipeline = join.query.pipeline.map(s =>
+    const {query} = hiddenJoin;
+    const pipeline = query.pipeline.map(s =>
       isQuerySegment(s) ? {...s, queryTimezone} : s
     );
-    return addFieldAt(into, path, {...join, query: {...join.query, pipeline}});
+    return addFieldAt(into, path, {
+      ...hiddenJoin,
+      query: {...query, pipeline},
+    });
   }, fields);
 }
 

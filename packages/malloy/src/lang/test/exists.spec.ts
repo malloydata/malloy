@@ -110,6 +110,73 @@ describe('exists on a join_many', () => {
     }
   );
 
+  test.each([
+    ['in an expression', 'aggregate: x is sum(pick 1 when e else 0)'],
+    ['through a dimension', 'aggregate: x is q.sum()'],
+    ['through a joined source', 'aggregate: x is me.q.avg()'],
+  ])('is aggregated %s', (_name, aggregate) => {
+    expect(
+      makeModelFunc({
+        prefix: `
+        ##! experimental.row_queries
+        ##! suppress { join_query_cost }
+        source: users is a extend {
+          join_many: orders is ab on orders.astr = astr
+          dimension:
+            e is exists orders -> { where: ai > 1 }
+            q is pick ai when e else 0
+        }
+        source: outer is users extend { join_one: me is users on me.ai = ai }
+        run: outer -> { ${aggregate} }
+      `,
+      })``
+    ).toTranslate();
+  });
+
+  test('is indexed through a join', () => {
+    expect(
+      sqlOf(users`
+          dimension: e is exists orders -> { where: ai > 1 }
+        }
+        source: outer is b extend { join_one: users on users.astr = astr }
+        run: outer -> { index: users.e }
+      `)
+    ).toMatch(/ON __exists_\w+."__k0"=users_0."astr"/);
+  });
+
+  // The names are in the SQL, which names the table a source is built into.
+  test('its SQL is the same wherever it is written', () => {
+    const sql = (before: string) =>
+      sqlOf(
+        makeModelFunc({
+          prefix: `##! experimental.row_queries
+          ${before}
+          run: a extend { join_many: o is ab on o.astr = astr } -> {
+            where: exists o -> { where: ai > 1 }
+            group_by: ai
+          }`,
+        })``
+      );
+    expect(sql('// a comment\n\n')).toBe(sql(''));
+  });
+
+  test('tests the join which the source has by that name', () => {
+    expect(
+      sqlOf(users`
+          dimension: e is exists orders -> { where: ai > 1 }
+        }
+        source: others is users extend {
+          except: orders
+        } extend {
+          join_many: orders is _db_.table('malloytest.carriers') extend {
+            dimension: astr is code, ai is 1
+          } on orders.astr = astr
+        }
+        run: others -> { group_by: e }
+      `)
+    ).toMatch(/FROM malloytest.carriers as base/);
+  });
+
   test('reads a join_many of a joined source', () => {
     expect(
       sqlOf(users`
@@ -154,8 +221,12 @@ describe('exists on a join_many', () => {
       ##! suppress { composite_source_atomic_fields_only }
       source: c is compose(users, users extend { dimension: z is 1 })
       source: outer is b extend { join_one: c on c.astr = astr }
+      source: over is compose(b, b extend { dimension: z is 1 }) extend {
+        join_one: users on users.astr = astr
+      }
       run: c -> { group_by: e, z }
       run: outer -> { group_by: c.e, c.z }
+      run: over -> { group_by: users.e, z }
     `).toTranslate();
   });
 });
@@ -165,17 +236,17 @@ describe('what exists refuses', () => {
     [
       'a join_one',
       'join_one: o is ab on o.astr = astr',
-      "'o' is a join_one, not a join_many, and cannot be tested with exists",
+      "'o' cannot be tested with exists, because it is a join_one, not a join_many",
     ],
     [
       'an on: which is not equalities',
       'join_many: o is ab on o.astr = astr and o.ai > ai',
-      "'o' cannot be tested with exists: its on: must be equalities joined by `and`, each comparing a field of 'o' with something else",
+      "'o' cannot be tested with exists, because its on: must be equalities joined by `and`, each comparing a field of the join with something else",
     ],
     [
       'a composite source',
       'join_many: o is compose(b, b extend { dimension: z is 1 }) on o.astr = astr',
-      "'o' is, or joins, a composite source, and cannot be tested with exists",
+      "'o' cannot be tested with exists, because it is, or joins, a composite source",
     ],
     [
       'an array or join which is neither',
@@ -202,7 +273,7 @@ describe('what exists refuses', () => {
         join_many: o is over(least is m) on o.astr = astr
         dimension: e is exists o -> { where: ai > 1 }
       }
-    `).toLog(errorMessage(/'o' is given a parameter of this source/));
+    `).toLog(errorMessage(/because it is given a parameter of this source/));
   });
 
   test('the join in its own on:', () => {
@@ -212,14 +283,20 @@ describe('what exists refuses', () => {
     `).toLog(errorMessage("'o' cannot be tested with exists in its own on:"));
   });
 
-  // Reading the join would fan the row out to it.
+  // Reading such a join would repeat the row, with a test for each.
   test.each([
-    ['a dimension', 'dimension: k is o.astr'],
+    ['the join, through a dimension', 'dimension: k is o.astr'],
     [
-      'another join',
+      'the join, through another',
       'join_one: j is b on j.ai = o.ai\n dimension: k is j.astr',
     ],
-  ])('a key which reads the join through %s', (_name, declaration) => {
+    [
+      'another join_many',
+      'join_many: o2 is b on o2.ai = ai\n dimension: k is o2.astr',
+      'o2',
+    ],
+    ['an array', "dimension: tags is ['a', 'b'], k is tags.each", 'tags'],
+  ])('a key which reads %s', (_name, declaration, reads = 'o') => {
     expect(
       makeModelFunc({
         prefix: `
@@ -232,7 +309,7 @@ describe('what exists refuses', () => {
       })`run: users -> { where: ${'exists o -> { where: ai > 1 }'}; group_by: ai }`
     ).toLog(
       errorMessage(
-        "'o' cannot be tested with exists, because the row's side of its on: reads 'o'; compare it with fields of the row"
+        `The on: of a join tested with exists reads '${reads}', which can have many rows for one row; compare it with fields which have one`
       )
     );
   });
@@ -245,7 +322,7 @@ describe('what exists refuses', () => {
       run: users -> { group_by: j.ai }
     `).toLog(
       errorMessage(
-        "'exists o' is read in the on: of a join which the on: of 'o' reads; test it in the query instead"
+        'exists is read in the on: of a join which its own join reads; test it in the query instead'
       )
     );
   });
@@ -276,6 +353,90 @@ describe('what exists refuses', () => {
       `,
       })``
     ).toLog(errorMessage(message));
+  });
+
+  // A nest reads the joins of its query, which run in the query's timezone.
+  describe('a test in a nest with another timezone:', () => {
+    const passes = 'exists orders -> { where: ai > 1 }';
+    const nested = (outer: string, timezone: string, where: string) =>
+      makeModelFunc({
+        prefix: `
+        ##! experimental.row_queries
+        run: a -> {
+          extend: { join_many: orders is ab on orders.astr = astr }
+          ${outer}
+          group_by: ai
+          nest: n is {
+            nest: deep is {
+              timezone: '${timezone}'
+              where: ${where}
+              group_by: astr
+            }
+          }
+        }
+      `,
+      })``;
+    const refused = errorMessage(/The nest 'deep' has its own timezone:/);
+
+    test('is refused', () => {
+      expect(nested('', 'Asia/Tokyo', passes)).toLog(refused);
+      expect(nested("timezone: 'Asia/Tokyo'", 'UTC', passes)).toLog(refused);
+    });
+
+    test('is not, where the timezone is the same or it has no test', () => {
+      expect(nested('', 'UTC', passes)).toTranslate();
+      expect(
+        nested("timezone: 'Asia/Tokyo'", 'Asia/Tokyo', passes)
+      ).toTranslate();
+      expect(nested(`where: ${passes}`, 'Asia/Tokyo', 'ai > 1')).toTranslate();
+    });
+  });
+
+  // A test is of whatever join the source it is read from has by that name.
+  test.each([
+    ['is not there', '', /tests 'orders', which this source does not have/],
+    [
+      'has no keys',
+      'extend { join_many: orders is ab on orders.ai > ai }',
+      /because its on: must be equalities/,
+    ],
+    [
+      'is composite',
+      'extend { join_many: orders is compose(b, b extend { dimension: z is 1 }) on orders.astr = astr }',
+      /because it is, or joins, a composite source/,
+    ],
+  ])('a join redefined where it %s', (_name, redefined, message) => {
+    expect(
+      makeModelFunc({
+        prefix: `
+        ##! experimental { row_queries composite_sources }
+        ##! suppress { join_query_cost composite_source_atomic_fields_only }
+        source: users is a extend {
+          join_many: orders is ab on orders.astr = astr
+          dimension: e is exists orders -> { where: ai > 1 }
+        }
+        source: others is users extend { except: orders } ${redefined}
+        run: others -> { group_by: e }
+      `,
+      })``
+    ).toLog(errorMessage(message));
+  });
+
+  test('a later stage of a nest which cannot make the test', () => {
+    expect(users`
+      }
+      run: users -> {
+        group_by: ai
+        nest: n is { group_by: astr } -> {
+          extend: {
+            join_many: o is ab on o.astr = k
+            dimension: k is o.astr
+          }
+          where: exists o -> { where: ai > 1 }
+          select: astr
+        }
+      }
+    `).toLog(errorMessage(/reads 'o', which can have many rows/));
   });
 
   test('a field of the row in the test', () => {

@@ -75,11 +75,9 @@ export class IndexFieldSpace extends QueryOperationSpace {
       const wild = this.expandedWild.get(name);
       if (wild) {
         indexFields.push({type: 'fieldref', path: wild.path, at: wild.at});
-        refSummary = mergeRefSummaries(
-          refSummary,
-          {fieldUsage: [{path: wild.path}]},
-          wild.entry.typeDesc().refSummary
-        );
+        refSummary = mergeRefSummaries(refSummary, {
+          fieldUsage: [{path: wild.path}],
+        });
       } else if (field instanceof ReferenceField) {
         // attempt to cause a type check
         const fieldRef = field.fieldRef;
@@ -88,11 +86,9 @@ export class IndexFieldSpace extends QueryOperationSpace {
           fieldRef.logError(check.error.code, check.error.message);
         } else {
           indexFields.push(fieldRef.refToField);
-          refSummary = mergeRefSummaries(
-            refSummary,
-            {fieldUsage: [{path: fieldRef.path}]},
-            check.found.typeDesc().refSummary
-          );
+          refSummary = mergeRefSummaries(refSummary, {
+            fieldUsage: [{path: fieldRef.path}],
+          });
         }
       }
     }

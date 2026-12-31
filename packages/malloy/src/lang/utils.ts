@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+import type {SourceDef} from '../model/malloy_types';
+import {isJoined, isSourceDef} from '../model/malloy_types';
+
 import type {
   CharStream,
   CommonTokenStream,
@@ -146,4 +149,16 @@ export interface ParseInfo {
   sourceURL: string;
   malloyVersion: string;
   sourceInfo: SourceInfo;
+}
+
+export function hasCompositesAnywhere(source: SourceDef): boolean {
+  if (source.type === 'composite' || source.partitionComposite !== undefined) {
+    return true;
+  }
+  for (const field of source.fields) {
+    if (isJoined(field) && isSourceDef(field) && hasCompositesAnywhere(field)) {
+      return true;
+    }
+  }
+  return false;
 }

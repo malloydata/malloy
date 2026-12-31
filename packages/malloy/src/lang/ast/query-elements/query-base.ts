@@ -4,7 +4,6 @@
  */
 
 import {
-  hasCompositesAnywhere,
   resolveCompositeSources,
   logCompositeError,
   getExpandedSegment,
@@ -16,6 +15,7 @@ import {
   type Query,
   type SourceDef,
 } from '../../../model/malloy_types';
+import {hasCompositesAnywhere} from '../../utils';
 import {ErrorFactory} from '../error-factory';
 import {MalloyElement} from '../types/malloy-element';
 import type {QueryComp} from '../types/query-comp';

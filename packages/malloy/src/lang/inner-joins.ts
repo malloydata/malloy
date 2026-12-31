@@ -21,7 +21,7 @@ import type {
   FieldDef,
   FilterCondition,
   FilterExprType,
-  JoinFieldDef,
+  JoinBase,
 } from '../model/malloy_types';
 import {
   expressionIsScalar,
@@ -68,7 +68,7 @@ export function markInnerJoins(
  * that join does.
  */
 export function joinNeedsRowOf(
-  join: JoinFieldDef,
+  join: JoinBase,
   above: string[],
   lookup: (path: string[]) => FieldDef | undefined
 ): boolean {

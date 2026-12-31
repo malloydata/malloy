@@ -229,6 +229,8 @@ export interface FieldnameNode extends ExprLeaf {
   node: 'field';
   path: string[];
   at?: DocumentLocation;
+  /** The join it is in is a hidden one, which no source declares. */
+  ofHiddenJoin?: true;
 }
 
 export interface SourceReferenceNode extends ExprLeaf {
@@ -1430,21 +1432,19 @@ export interface ActiveJoin {
   /** Its own `on` reads one of the joins or arrays beneath it. */
   onReadsItsJoins?: true;
   /** No source declares this join; the compiler adds it at `path`. */
-  hiddenJoin?: HiddenJoin;
+  hiddenJoin?: QuerySourceDef & JoinBase;
 }
 
 /**
- * A join an expression needs which no source declares. The expression reads
- * it by its path, and the field usage of that path carries it
- * (`FieldUsageEntry.hiddenJoin`), so any query which reaches the expression
- * learns of the join, and joins it as it does a declared one. It is beside
- * the fields the expression reads, and its `on` is written in their
- * namespace.
+ * `exists orders -> { where: ...; having: ... }` on a join: `filterList` on
+ * the rows of the join `tested`, a path in the namespace of the expression.
+ * The expression reads a key of a hidden join beside `tested`, which expansion
+ * defines from the test and from what `tested` is in the query's source.
  */
-export interface HiddenJoin {
-  join: QuerySourceDef & JoinBase;
-  /** The declared join it stands in for, as the expression names it. */
-  queried: string[];
+export interface ExistsTest {
+  tested: string[];
+  filterList: FilterCondition[];
+  at?: DocumentLocation;
 }
 
 export interface SegmentUsageSummary {
@@ -1488,8 +1488,8 @@ export interface FieldUsageEntry {
    * the row out.
    */
   inPlaceDepth?: number;
-  /** `path` is a field of this join, which no source declares. */
-  hiddenJoin?: HiddenJoin;
+  /** `path` is a key of the hidden join which makes this test. */
+  existsTest?: ExistsTest;
 }
 
 /** Plural alias — most "field usage" data is a collection of entries. */

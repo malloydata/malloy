@@ -134,6 +134,7 @@ type MessageParameterTypes = {
   'exists-not-rows': string;
   'exists-key': string;
   'exists-test': string;
+  'exists-timezone': string;
   'join-query-cost': string;
   'experimental-dialect-not-enabled': {dialect: string};
   'nesting-unsupported': {dialect: string};

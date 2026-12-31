@@ -5,35 +5,33 @@
 
 import type {
   ArrayDef,
+  ExistsTest,
   Expr,
   FieldDef,
   FilterCondition,
-  HiddenJoin,
-  JoinFieldDef,
-  QuerySegment,
-  QuerySourceDef,
   SourceDef,
 } from '../../../model/malloy_types';
 import {
-  TD,
-  activeName,
   arrayValueNotOneAggregate,
   expressionIsAggregate,
+  givenUsageFrom,
   hasExpression,
-  isAtomic,
   isJoined,
   isQuerySegment,
   isSourceDef,
-  mkFieldDef,
   mkRefSummary,
 } from '../../../model/malloy_types';
-import {exprKids, exprWalk, makeDigest} from '../../../model/utils';
+import {exprKids, exprWalk} from '../../../model/utils';
+import {mergeRefSummaries} from '../../composite-source-utils';
 import {
-  computeQueryGivenUsage,
-  hasCompositesAnywhere,
-  mergeRefSummaries,
-} from '../../composite-source-utils';
+  EXISTS_KEY,
+  existsJoinName,
+  fieldAt,
+  sourceOfJoin,
+  whyNotTested,
+} from '../../exists-join';
 import {errorFor} from '../ast-utils';
+import {ErrorFactory} from '../error-factory';
 import {JoinSpaceField} from '../field-space/join-space-field';
 import {StructSpaceFieldBase} from '../field-space/struct-space-field-base';
 import {Filter} from '../query-properties/filters';
@@ -46,12 +44,7 @@ import {ExpressionDef} from '../types/expression-def';
 import type {FieldSpace} from '../types/field-space';
 import {SourceDesc} from '../types/source-desc';
 import type {SpaceEntry} from '../types/space-entry';
-import {
-  RowQuerySpace,
-  arrayQueryOn,
-  elementSource,
-  expandedPipeline,
-} from './expr-array-query';
+import {RowQuerySpace, arrayQueryOn, elementSource} from './expr-array-query';
 import type {ExprIdReference} from './expr-id-reference';
 
 /**
@@ -94,12 +87,9 @@ export class ExprExists extends ExpressionDef {
   }
 
   /**
-   * On a join: `is not null` of a key of a hidden join, a `join_one` to
-   *
-   *     orders -> { group_by: <the keys>; where: ...; having: ... }
-   *
-   * on the keys, which the declared join's `on` gives. A key is there when
-   * its rows pass, and at most once, so the row is not fanned out.
+   * On a join: `is not null` of a key of a hidden join (`existsJoin`). The
+   * test travels with the use of that key, and a query which reaches it makes
+   * the join.
    */
   private inJoin(fs: FieldSpace, entry: SpaceEntry): ExprValue {
     const {path} = this.rows.fieldReference;
@@ -119,130 +109,52 @@ export class ExprExists extends ExpressionDef {
     if (!isJoined(join) || !isSourceDef(join)) {
       throw this.internalError(`'${name}' is not a joined source`);
     }
-    const refused = whyNotQueried(join);
-    if (refused !== undefined) {
-      return this.loggedErrorExpr(
-        'exists-not-rows',
-        `'${name}' ${refused}, and cannot be tested with exists`
-      );
+    if (ErrorFactory.didCreate(join)) {
+      return errorFor(`the source of '${name}'`);
     }
     // A join_many without an `on`, or with an error in it, has reported it.
     const on = join.onExpression;
-    if (on === undefined || [...exprWalk(on)].some(e => e.node === 'error')) {
+    if (
+      join.join === 'many' &&
+      (on === undefined || [...exprWalk(on)].some(e => e.node === 'error'))
+    ) {
       return errorFor(`the on: of '${name}'`);
     }
-    const keys = joinKeys(on, activeName(join));
-    if (keys === undefined) {
+    const refused = whyNotTested(join);
+    if (refused !== undefined) {
       return this.loggedErrorExpr(
-        'exists-key',
-        `'${name}' cannot be tested with exists: its on: must be equalities joined by \`and\`, each comparing a field of '${name}' with something else`
+        'exists-not-rows',
+        `'${name}' cannot be tested with exists, because ${refused}`
       );
     }
 
     const source = sourceOfJoin(join);
-    const conditions = this.conditions(
+    const {where, having} = this.conditions(
       new RowQuerySpace(source, fs, name, `the fields of '${name}'`),
       source
     );
-    const hidden = this.passingKeys(source, keys, [
-      ...conditions.where,
-      ...conditions.having,
-    ]);
-    const above = path.slice(0, -1);
-    const isNotNull: Expr = {
-      node: 'is-not-null',
-      e: {node: 'field', path: [...above, hidden.name, keyName(0)]},
-    };
-    const hiddenJoin: HiddenJoin['join'] = {
-      ...hidden,
-      join: 'one',
-      matrixOperation: 'left',
-      onExpression: keys
-        .map((key, i): Expr => ({
-          node: '=',
-          kids: {
-            left: {node: 'field', path: [hidden.name, keyName(i)]},
-            right: key.row,
-          },
-        }))
-        .reduce((left, right) => ({node: 'and', kids: {left, right}})),
-      refSummary: mkRefSummary({
-        fieldUsage: (join.refSummary?.fieldUsage ?? []).filter(
-          u => u.path[0] !== activeName(join)
-        ),
-        givenUsage: join.refSummary?.givenUsage,
-      }),
-    };
     this.warnInSource(name);
+    const existsTest: ExistsTest = {
+      tested: path,
+      filterList: [...where, ...having],
+      at: this.location,
+    };
+    const key = [...path.slice(0, -1), existsJoinName(existsTest), EXISTS_KEY];
     return {
       type: 'boolean',
       expressionType: 'scalar',
       evalSpace: 'input',
-      value: isNotNull,
+      value: {
+        node: 'is-not-null',
+        e: {node: 'field', path: key, ofHiddenJoin: true},
+      },
       refSummary: mkRefSummary({
-        fieldUsage: [
-          {
-            path: [...above, hidden.name, keyName(0)],
-            at: this.location,
-            hiddenJoin: {join: hiddenJoin, queried: path},
-          },
-        ],
+        fieldUsage: [{path: key, at: this.location, existsTest}],
         givenUsage: [
-          ...(hidden.query.givenUsage ?? []),
-          ...(join.refSummary?.givenUsage ?? []),
+          ...givenUsageFrom(join.refSummary),
+          ...existsTest.filterList.flatMap(c => givenUsageFrom(c.refSummary)),
         ],
       }),
-    };
-  }
-
-  /** `source -> { group_by: <keys>; where: having: <filterList> }` */
-  private passingKeys(
-    source: SourceDef,
-    keys: JoinKey[],
-    filterList: FilterCondition[]
-  ): QuerySourceDef {
-    const {connection, dialect} = source;
-    const keyFields = keys.map(({joined}, i) => {
-      const f = fieldAt(source, joined);
-      if (f === undefined || !isAtomic(f)) {
-        throw this.internalError(`key '${joined.join('.')}' is not a value`);
-      }
-      return {
-        ...mkFieldDef(TD.atomicDef(f), keyName(i)),
-        e: {node: 'field' as const, path: joined},
-      };
-    });
-    const output = {
-      connection,
-      dialect,
-      fields: keyFields.map(({e: _, ...column}): FieldDef => column),
-    };
-    const segment: QuerySegment = {
-      type: 'reduce',
-      queryFields: keyFields,
-      filterList,
-      outputStruct: {type: 'query_result', name: 'exists', ...output},
-      isRepeated: true,
-      refSummary: mergeRefSummaries(
-        mkRefSummary({fieldUsage: keys.map(k => ({path: k.joined}))}),
-        ...filterList.map(c => c.refSummary)
-      ),
-    };
-    const pipeline = expandedPipeline(source, [segment], this);
-    const query = {
-      type: 'query' as const,
-      structRef: source,
-      pipeline,
-      givenUsage: computeQueryGivenUsage(pipeline),
-    };
-    // The same test, read twice in a query, is one join.
-    const id = makeDigest(JSON.stringify([query, keys])).slice(0, 12);
-    return {
-      type: 'query_source',
-      name: `__exists_${id}`,
-      location: this.location,
-      query,
-      ...output,
     };
   }
 
@@ -415,87 +327,6 @@ export class ExprExists extends ExpressionDef {
   }
 }
 
-function keyName(i: number): string {
-  return `__k${i}`;
-}
-
-/** Why the rows of `join` can't be queried on their own, if they can't. */
-function whyNotQueried(join: JoinFieldDef & SourceDef): string | undefined {
-  if (join.join !== 'many') {
-    return `is a join_${join.join}, not a join_many`;
-  }
-  if (hasCompositesAnywhere(join)) {
-    return 'is, or joins, a composite source';
-  }
-  // Queried on its own, it is not beneath the source whose parameter it reads.
-  const readsParameter = Object.values(join.arguments ?? {}).some(
-    ({value}) =>
-      value !== null && [...exprWalk(value)].some(e => e.node === 'parameter')
-  );
-  return readsParameter ? 'is given a parameter of this source' : undefined;
-}
-
-/** `join` without what makes it a join. */
-function sourceOfJoin(join: JoinFieldDef & SourceDef): SourceDef {
-  const {
-    join: _join,
-    matrixOperation: _matrixOperation,
-    onExpression: _onExpression,
-    refSummary: _refSummary,
-    accessModifier: _accessModifier,
-    queryTimezone: _queryTimezone,
-    ...source
-  } = join;
-  return source;
-}
-
-/**
- * One equality of a join's `on`: `joined`, the path of a field in the joined
- * source, equal to `row`, which reads nothing of it.
- */
-interface JoinKey {
-  joined: string[];
-  row: Expr;
-}
-
-/**
- * The keys of the join named `joinName`, if its `on` is nothing but
- * equalities which give them, joined by `and`.
- */
-function joinKeys(on: Expr, joinName: string): JoinKey[] | undefined {
-  const ofJoin = (e: Expr) => e.node === 'field' && e.path[0] === joinName;
-  const keysOf = (e: Expr): JoinKey[] | undefined => {
-    switch (e.node) {
-      case '()':
-        return keysOf(e.e);
-      case 'and': {
-        const left = keysOf(e.kids.left);
-        const right = keysOf(e.kids.right);
-        return left && right && [...left, ...right];
-      }
-      case '=': {
-        for (const [joined, row] of [
-          [e.kids.left, e.kids.right],
-          [e.kids.right, e.kids.left],
-        ]) {
-          if (
-            joined.node === 'field' &&
-            ofJoin(joined) &&
-            joined.path.length > 1 &&
-            ![...exprWalk(row)].some(ofJoin)
-          ) {
-            return [{joined: joined.path.slice(1), row}];
-          }
-        }
-        return undefined;
-      }
-      default:
-        return undefined;
-    }
-  };
-  return keysOf(on);
-}
-
 /**
  * A field of `rows`, not a measure, which `e` reads outside an aggregate.
  * The rows are grouped only by the join's keys, or not at all, so it has no
@@ -523,14 +354,4 @@ function fieldOutsideAggregate(e: Expr, rows: SourceDef): string | undefined {
     if (found !== undefined) return found;
   }
   return undefined;
-}
-
-function fieldAt(source: SourceDef, path: string[]): FieldDef | undefined {
-  let fields = source.fields;
-  let found: FieldDef | undefined;
-  for (const name of path) {
-    found = fields.find(f => activeName(f) === name);
-    fields = found !== undefined && isJoined(found) ? found.fields : [];
-  }
-  return found;
 }

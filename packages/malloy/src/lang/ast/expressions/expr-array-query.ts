@@ -263,7 +263,7 @@ export class RowQuerySpace extends StaticSourceSpace {
 }
 
 /** The pipeline with each stage's usage expanded against its input. */
-export function expandedPipeline(
+function expandedPipeline(
   source: SourceDef,
   pipeline: PipeSegment[],
   logTo: MalloyElement

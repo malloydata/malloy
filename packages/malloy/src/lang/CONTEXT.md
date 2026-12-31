@@ -249,12 +249,13 @@ any query.
 `exists orders -> { ... }` on a `join_many` is `is not null` of a key of a
 `join_one` to `orders -> { group_by: <keys>; where: having: }` (`ExprExists`).
 The expression reads the join by its path, and the field usage of that path
-carries the definition (`FieldUsageEntry.hiddenJoin`), so it is re-rooted with
-the path and needs nothing added to a source. Expansion puts the definition in
-its namespace, where it is a join like any other: it is ordered, marked `inner`
-and written in its source's parentheses by the same rules, and its entry in
-`activeJoins` carries the definition to the compiler. Code which rebuilds a
-field usage entry must keep `hiddenJoin`.
+carries the test (`FieldUsageEntry.existsTest`), so it is re-rooted with the
+path and needs nothing added to a source. Expansion finds the tested join by
+name, defines the hidden join (`exists-join.ts`) and puts it in its namespace,
+where it is a join like any other: it is ordered, marked `inner` and written in
+its source's parentheses by the same rules. Its entry in `activeJoins` carries
+the definition to the compiler. Code which rebuilds a field usage entry must
+keep `existsTest`, and no field space has the path.
 
 `exists` on an array has no hidden join. It is a query on the array of one
 value, as `array -> { ... }` is.
