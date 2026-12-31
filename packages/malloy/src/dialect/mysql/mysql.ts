@@ -167,12 +167,19 @@ export class MySQLDialect extends Dialect {
   supportsNesting = true;
   experimental = false;
   supportsFullJoin = false;
+  // Where the ON of a parenthesized join rejects NULLs from a join inside it,
+  // MySQL makes that join inner and moves its condition out to the outer
+  // join, which leaves a cross join inside the parentheses. The rows are
+  // right, but the plan is slow: a query on a 60,000 row table ran past 100
+  // seconds.
+  // `sqlParenthesizedJoinFilter` hides the NULL rejection of a `where:`; an
+  // `on` which reads a join inside is refused.
+  supportsJoinOnItsOwnJoins = false;
   supportsPipelinesInViews = false;
   // MySQL materializes a CTE with GROUP BY, a window or LIMIT once per
   // query, and every tail query's stream has one.
   supportsTailQueries = true;
   readsNestedData = false;
-  supportsComplexFilteredSources = false;
   supportsArraysInData = false;
   // A query on an array computes one value, as a correlated subquery over
   // JSON_TABLE: MySQL has no lambdas. JSON_TABLE's argument cannot be a
@@ -451,11 +458,9 @@ export class MySQLDialect extends Dialect {
     return `COALESCE(${arraySQL}, JSON_ARRAY())`;
   }
 
-  sqlSelectAliasAsStruct(_alias: string, _fieldList: DialectFieldList) {
-    return 'MYSQL: Implement this';
-    // return `JSON_OBJECT(${physicalFieldNames
-    //   .map(name => `'${name.replace(/`/g, '')}', \`${alias}\`.${name}`)
-    //   .join(',')})`;
+  // See `supportsJoinOnItsOwnJoins`. In an ON, FALSE and NULL are the same.
+  sqlParenthesizedJoinFilter(condition: string): string {
+    return `COALESCE(${condition}, FALSE)`;
   }
 
   // TODO: Check what this is.

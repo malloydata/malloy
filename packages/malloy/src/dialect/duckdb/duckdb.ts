@@ -243,22 +243,6 @@ export class DuckDBDialect extends PostgresBase {
     return `CROSS JOIN LATERAL (SELECT UNNEST(${elements}) AS ${alias}, UNNEST(${rowIds}) AS __row_id) AS ${alias}_outer`;
   }
 
-  // The element is the column `alias`. The row number is read as a member of
-  // `alias_outer`, so it goes out as a struct of that name, and goes out
-  // always: unnested rows are ordered by it whether or not a key needs it.
-  sqlSelectUnnestedArray(
-    alias: string,
-    _fieldList: DialectFieldList,
-    _needDistinctKey: boolean,
-    _isArray: boolean
-  ): Map<string, string> {
-    const rowId = this.sqlFieldReference(alias, 'table', '__row_id', 'string');
-    return new Map([
-      [alias, alias],
-      [`${alias}_outer`, `STRUCT_PACK(${rowId})`],
-    ]);
-  }
-
   sqlSumDistinctHashedKey(_sqlDistinctKey: string): string {
     throw new Error(
       'DuckDB sums distinct rows without a hash, so asking it for one is a bug in the compiler'
@@ -380,15 +364,6 @@ export class DuckDBDialect extends PostgresBase {
     return `SELECT STRUCT_PACK(${dialectFieldList
       .map(d => this.sqlQuoteIdentifier(d.rawName))
       .join(',')}) FROM ${lastStageName}\n`;
-  }
-
-  sqlSelectAliasAsStruct(
-    alias: string,
-    dialectFieldList: DialectFieldList
-  ): string {
-    return `STRUCT_PACK(${dialectFieldList
-      .map(d => `${alias}.${this.sqlQuoteIdentifier(d.rawName)}`)
-      .join(', ')})`;
   }
 
   // The simple way to do this is to add a comment on the table

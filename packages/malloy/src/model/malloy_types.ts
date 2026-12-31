@@ -1422,6 +1422,13 @@ export interface ActiveJoin {
    * is one where it is unmatched.
    */
   inner?: true;
+  /**
+   * It is written inside parentheses with the joins and arrays beneath it.
+   * The translator's `markJoinUnits` states when.
+   */
+  unit?: true;
+  /** Its own `on` reads one of the joins or arrays beneath it. */
+  onReadsItsJoins?: true;
 }
 
 export interface SegmentUsageSummary {

@@ -216,7 +216,10 @@ references. The translator builds it in three steps:
    An active join is marked `inner` when the segment's filters and its input
    source's `where:` keep no row in which it is unmatched (`inner-joins.ts`). That is proved only from
    operations which pass a NULL through; anything else proves nothing, and
-   the join stays a left join.
+   the join stays a left join. A join is marked `unit` when it is written in
+   parentheses with everything beneath it; `markJoinUnits`
+   (`composite-source-utils.ts`) states the rule, and
+   [../model/CONTEXT.md](../model/CONTEXT.md#parenthesized-joins) the SQL.
 
 **Join order.** The SQL writes the joins in exactly `activeJoins` order; the
 compiler never reorders them, so the order is decided here

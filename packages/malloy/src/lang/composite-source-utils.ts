@@ -443,9 +443,17 @@ export function getExpandedSegment(
   };
 }
 
+/** Keys of joins (`pathToKey('join', path)`) and of fields. */
+type ReadKeys = Set<string>;
+
 interface JoinDependency {
   path: string[];
-  dependsOn: Set<string>;
+  dependsOn: ReadKeys;
+  /**
+   * What the `on` alone reads, fields of the joined source included; or, for
+   * a computed record or array, what its expression reads.
+   */
+  onReads: ReadKeys;
   checked?: boolean;
 }
 
@@ -455,9 +463,45 @@ function getJoin(
   joinPath: string[]
 ): JoinDependency {
   if (!jdMap[joinKey]) {
-    jdMap[joinKey] = {path: joinPath, dependsOn: new Set()};
+    jdMap[joinKey] = {
+      path: joinPath,
+      dependsOn: new Set(),
+      onReads: new Set(),
+    };
   }
   return jdMap[joinKey];
+}
+
+/**
+ * The joins and arrays `reads` leads to, directly or through computed fields.
+ * A record is a column of what holds it, so reading one reads that too, and
+ * whatever a computed record reads.
+ */
+function joinsReadBy(
+  reads: ReadKeys,
+  dependencies: Record<string, JoinDependency>,
+  fieldReads: Record<string, ReadKeys>,
+  lookup: (path: string[]) => FieldDef | undefined
+): string[][] {
+  const found: string[][] = [];
+  const seen = new Set<string>();
+  const step = (k: string) => {
+    if (seen.has(k)) return;
+    seen.add(k);
+    const join = dependencies[k];
+    if (join === undefined) {
+      fieldReads[k]?.forEach(step);
+    } else if (lookup(join.path)?.type === 'record') {
+      join.dependsOn.forEach(step);
+      if (join.path.length > 1) {
+        step(pathToKey('join', join.path.slice(0, -1)));
+      }
+    } else {
+      found.push(join.path);
+    }
+  };
+  reads.forEach(step);
+  return found;
 }
 
 /**
@@ -475,7 +519,7 @@ function getJoin(
  */
 function findActiveJoins(
   dependencies: Record<string, JoinDependency>,
-  fieldReads: Record<string, Set<string>>,
+  fieldReads: Record<string, ReadKeys>,
   lookup: (path: string[]) => FieldDef | undefined
 ): ActiveJoin[] {
   const joinKey = (path: string[]) => pathToKey('join', path);
@@ -491,28 +535,6 @@ function findActiveJoins(
     }
     return records;
   };
-  // The written joins `key` reads, directly or through computed fields. A
-  // record is a column of what holds it, so reading one reads that too, and
-  // whatever a computed record reads.
-  const joinsRead = (key: string): string[][] => {
-    const found: string[][] = [];
-    const seen = new Set<string>();
-    const step = (k: string) => {
-      if (seen.has(k)) return;
-      seen.add(k);
-      const join = dependencies[k];
-      if (join === undefined) {
-        fieldReads[k]?.forEach(step);
-      } else if (isRecord(join.path)) {
-        join.dependsOn.forEach(step);
-        if (join.path.length > 1) step(joinKey(join.path.slice(0, -1)));
-      } else {
-        found.push(join.path);
-      }
-    };
-    dependencies[key]?.dependsOn.forEach(step);
-    return found;
-  };
 
   const after = new Map<string, Map<string, string[]>>();
   const addAfter = (path: string[], before: string[]) => {
@@ -526,7 +548,9 @@ function findActiveJoins(
   for (const join of writtenJoins) {
     const mine = written(join.path);
     for (const reader of [join.path, ...recordsAround(join.path)]) {
-      for (const read of joinsRead(joinKey(reader))) {
+      const dependsOn = dependencies[joinKey(reader)]?.dependsOn ?? new Set();
+      const reads = joinsReadBy(dependsOn, dependencies, fieldReads, lookup);
+      for (const read of reads) {
         const theirs = written(read);
         let c = 0;
         while (
@@ -616,6 +640,56 @@ function findActiveJoins(
 }
 
 /**
+ * Marks each active join which is a *unit*: a joined source written inside
+ * parentheses with every join and array beneath it, so that they match or
+ * don't as a whole. A joined source with joins or arrays beneath it is a
+ * unit when either holds:
+ *
+ * - It has a `where:`. The filter goes with the source and everything it
+ *   joins, so nothing beneath it matches a row the filter removed.
+ * - Its own `on` reads into it, through an array's `.each` or one of its own
+ *   joins. SQL can't evaluate that `ON` until the array is unnested or the
+ *   join is made.
+ *
+ * Every other join is written flat, after the join above it. Units nest. The
+ * query's own source is not an active join, so it is never a unit: its
+ * `where:` is the query's.
+ */
+function markJoinUnits(
+  activeJoins: ActiveJoin[],
+  dependencies: Record<string, JoinDependency>,
+  fieldReads: Record<string, ReadKeys>,
+  lookup: (path: string[]) => FieldDef | undefined
+): ActiveJoin[] {
+  return activeJoins.map((join): ActiveJoin => {
+    const {path} = join;
+    const def = lookup(path);
+    if (def === undefined || !isSourceDef(def)) return join;
+
+    const isBeneath = (other: string[]) =>
+      other.length > path.length && pathBegins(other, path);
+    // A record is a column of what holds it, not a join
+    const holdsJoins = activeJoins.some(
+      j => isBeneath(j.path) && lookup(j.path)?.type !== 'record'
+    );
+    if (!holdsJoins) return join;
+
+    const onReads = dependencies[pathToKey('join', path)].onReads;
+    const onReadsItsJoins = joinsReadBy(
+      onReads,
+      dependencies,
+      fieldReads,
+      lookup
+    ).some(isBeneath);
+    const hasWhere = (def.filterList ?? []).length > 0;
+    if (!hasWhere && !onReadsItsJoins) return join;
+    return onReadsItsJoins
+      ? {...join, unit: true, onReadsItsJoins}
+      : {...join, unit: true};
+  });
+}
+
+/**
  * Given a seed `RefSummary` (field usage + given usage referenced directly by
  * the caller), expand to include everything reachable through the join graph:
  *
@@ -629,7 +703,8 @@ function findActiveJoins(
  * - `givenUsage`: The expanded given usage, seed plus every traversed def/join
  * - `missingFields`: References to fields which could not be resolved
  * - `activeJoins`: Topologically sorted list of joins needed to resolve these
- *   uses, each marked `inner` when `filters` require it
+ *   uses, each marked `inner` when `filters` require it, and `unit` when it
+ *   is one (`markJoinUnits`)
  */
 function expandRefUsage(
   seed: RefSummary | undefined,
@@ -647,7 +722,7 @@ function expandRefUsage(
   const missingFields: FieldUsage = [];
   const toProcess: FieldUsage = [];
   const activeJoinGraph: Record<string, JoinDependency> = {};
-  const fieldReads: Record<string, Set<string>> = {};
+  const fieldReads: Record<string, ReadKeys> = {};
   const ungroupings: AggregateUngrouping[] = [];
   const givenUsage: GivenUsage = [];
   const seenGivens = new Set<GivenID>();
@@ -702,15 +777,15 @@ function expandRefUsage(
   // Whatever reads `usage` comes after the join holding it, and, when it is
   // a computed field, after whatever that field reads. A weak reference is
   // held by the join above the array it reads in place, not by the array.
-  function addRead(dependsOn: Set<string>, usage: FieldUsageEntry): void {
+  function addRead(reads: ReadKeys, usage: FieldUsageEntry): void {
     const holder = usage.path.slice(
       0,
       usage.inPlaceDepth === undefined ? -1 : -usage.inPlaceDepth
     );
     if (holder.length > 0) {
-      dependsOn.add(pathToKey('join', holder));
+      reads.add(pathToKey('join', holder));
     }
-    dependsOn.add(pathToKey('field', usage.path));
+    reads.add(pathToKey('field', usage.path));
   }
 
   // Mark `joinDef` as activated and harvest everything it brings in: its
@@ -736,6 +811,9 @@ function expandRefUsage(
       if (!isInternalReference) {
         addRead(thisDep.dependsOn, usage);
       }
+    }
+    for (const usage of getOnFieldUsage(joinDef, joinPath)) {
+      addRead(thisDep.onReads, usage);
     }
   }
 
@@ -810,12 +888,16 @@ function expandRefUsage(
     }
   }
 
+  const lookupDef = (path: string[]) => inNamespace(path, fieldNameSpace);
   const activeJoins = markInnerJoins(
-    findActiveJoins(activeJoinGraph, fieldReads, path =>
-      inNamespace(path, fieldNameSpace)
+    markJoinUnits(
+      findActiveJoins(activeJoinGraph, fieldReads, lookupDef),
+      activeJoinGraph,
+      fieldReads,
+      lookupDef
     ),
     filters,
-    path => inNamespace(path, fieldNameSpace)
+    lookupDef
   );
 
   return {
@@ -1706,10 +1788,17 @@ function getJoinFieldUsage(join: FieldDef, joinPath: string[]): FieldUsage {
         joinPath,
         isSourceDef(join) ? getFieldUsageFromFilterList(join) : []
       ),
-      // For `fieldUsage` from join `on`, we need the path excluding the join name, since it's
-      // already rooted at the parent
-      joinedFieldUsage(joinPath.slice(0, -1), fieldUsageFrom(join.refSummary))
+      getOnFieldUsage(join, joinPath)
     ) ?? []
+  );
+}
+
+// What a join's `on` reads or, for a computed record or array, what its
+// expression reads. Both are written in the namespace of the source above.
+function getOnFieldUsage(join: FieldDef, joinPath: string[]): FieldUsage {
+  return joinedFieldUsage(
+    joinPath.slice(0, -1),
+    fieldUsageFrom(join.refSummary)
   );
 }
 

@@ -5,10 +5,34 @@
 
 import {testDatabase} from '../test_database';
 import '@malloydata/malloy/test/matchers';
+import type {TestModel} from '@malloydata/malloy/test';
 import {wrapTestModel, mkTestModel, runQuery} from '@malloydata/malloy/test';
 import '../util/db-jest-matchers';
 
 afterAll(() => testDatabase.shutdown());
+
+const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
+
+// Databricks can't unnest an array inside a parenthesized join
+const unnestsInside = testDatabase.dialect.supportsUnnestInParenthesizedJoin;
+
+/**
+ * The one problem compiling `query`, and whether it is reported at the line
+ * of the query, or of `modelText`, which holds `mark`.
+ */
+async function problemAt(
+  model: TestModel,
+  query: string,
+  mark: string,
+  modelText?: string
+) {
+  const problems = await model.model.loadQuery(query).validate();
+  expect(problems).toHaveLength(1);
+  const [{code, message, at}] = problems;
+  const lines = (modelText ?? query).split('\n');
+  const markLine = lines.findIndex(line => line.includes(mark));
+  return {code, message, atMark: at?.range.start.line === markLine};
+}
 
 const modelText = `
 source: aircraft_models is db.table('malloytest.aircraft_models') extend {
@@ -70,10 +94,8 @@ it('joined filtered sources', async () => {
   });
 });
 
-test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-  'joined filtered explores with dependencies',
-  async () => {
-    await expect(`
+test('joined filtered explores with dependencies', async () => {
+  await expect(`
       source: bo_models is
         db.table('malloytest.aircraft_models') extend { where: manufacturer ? ~ 'BO%' }
         -> { select: aircraft_model_code, manufacturer, seats }
@@ -102,12 +124,9 @@ test.when(testDatabase.dialect.supportsComplexFilteredSources)(
         -- aggregate: b_models.bo_models.bo_count
       }
     `).toMatchResult(testModel, {model_count: 60461, b_count: 355});
-  }
-);
+});
 
-// A filtered join is emitted as a subquery, so every join below it lives
-// inside that subquery and has to be projected back out for the outer query
-// to name it -- at every depth, not just the direct children.
+// The joins of a filtered join, at every depth, read by the query.
 describe('joins below a filtered join', () => {
   const chain = (filterTwo: string) => `
       source: sf is db.table('malloytest.state_facts')
@@ -124,10 +143,8 @@ describe('joins below a filtered join', () => {
       source: zero is sf extend { join_one: one on one.state = state }
     `;
 
-  test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-    'two levels below',
-    async () => {
-      await expect(`
+  test('two levels below', async () => {
+    await expect(`
           ${chain('')}
           run: zero -> {
             aggregate:
@@ -136,25 +153,23 @@ describe('joins below a filtered join', () => {
           }
         `).toMatchResult(testModel, {child: 4, grandchild: 4});
 
-      await expect(`
+    await expect(`
           ${chain('')}
           run: zero -> {
+            // MySQL sorts NULL first: keep the rows which reach three
+            where: state ~ 'A%'
             group_by: grandchild_state is one.two.three.state
             order_by: grandchild_state
             limit: 1
           }
         `).toMatchResult(testModel, {grandchild_state: 'AK'});
-    }
-  );
+  });
 
-  // `having:` and `calculate:` name output fields, so their field usage is
-  // rooted in the query's output and does not resolve against its source.
-  test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-    'having on an output field, with a filtered join',
-    async () => {
-      await expect(`
+  test('having on an output field, with a filtered join', async () => {
+    await expect(`
           ${chain('')}
           run: zero -> {
+            where: state ~ 'A%'
             group_by: grandchild_state is one.two.three.state
             aggregate: rows_here is count()
             having: rows_here > 0
@@ -162,37 +177,140 @@ describe('joins below a filtered join', () => {
             limit: 1
           }
         `).toMatchResult(testModel, {grandchild_state: 'AK', rows_here: 1});
-    }
-  );
+  });
 
-  // The packed columns are the source's own column names, so the struct has
-  // to quote them on the value side and in any type it declares.
-  test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-    'a packed column name which needs quoting',
-    async () => {
-      const oddName = testDatabase.dialect.sqlQuoteIdentifier('order');
+  // The filter reaches joins at any depth.
+  test('a join two below whose on does not read the joins above', async () => {
+    await expect(`
+          source: c is db.sql("""SELECT 9 as ${q('v')} """)
+          source: two is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: c on true
+          }
+          source: one is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            where: k > 1
+            join_one: two on two.k = k
+          }
+          source: zero is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: one on one.k = k
+          }
+          run: zero -> { select: k, v is one.two.c.v }
+        `).toMatchResult(testModel, {k: 1, v: null});
+  });
+
+  // The base rows whose filtered joins didn't match are kept, at every depth.
+  test('rows whose filtered joins did not match', async () => {
+    // Of 51 states, 47 aren't A states; with AK filtered out of two, 48
+    await expect(`
+          ${chain('')}
+          run: zero -> { where: one.two.three.state = null; aggregate: n is count() }
+        `).toMatchResult(testModel, {n: 47});
+    await expect(`
+          ${chain("where: state != 'AK'")}
+          run: zero -> { where: one.two.three.state = null; aggregate: n is count() }
+        `).toMatchResult(testModel, {n: 48});
+  });
+
+  describe('a join whose on reads a join or array below it', () => {
+    const rows = `
+          source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 """)
+          source: a_rows is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')}, 100 AS ${q('amt')} UNION ALL SELECT 2, 2, 200 UNION ALL SELECT 3, 9, 300 """)
+          source: c is db.sql("""SELECT 1 AS ${q('k')}, 'c1' AS ${q('nm')} UNION ALL SELECT 2, 'c2' """) extend {
+            primary_key: k
+            dimension: arr is [k, k + 10]
+          }`;
+    const matched = [
+      {zk: 1, ak: 1},
+      {zk: 2, ak: 2},
+      {zk: 3, ak: null},
+      {zk: 4, ak: null},
+    ];
+    const supported = testDatabase.dialect.supportsJoinOnItsOwnJoins;
+    const joinsOn = async (where: string, read: string) => {
       await expect(`
-          source: two is db.sql("""SELECT 1 as ${oddName}, 1 as k""")
-          source: one is db.sql("""SELECT 1 as k, 2 as j""") extend {
+          ${rows}
+          source: a is a_rows extend { join_one: c on c.k = ck; ${where} }
+          run: zero extend { join_one: a on ${read} = k } -> {
+            select: zk is k, ak is a.k
+            order_by: zk
+          }
+        `).toEqualResult(testModel, matched);
+    };
+    test.when(supported)('filtered', () => joinsOn('where: amt > 0', 'a.c.k'));
+    test.when(supported)('unfiltered', () => joinsOn('', 'a.c.k'));
+    test.when(supported && unnestsInside)(
+      'filtered, an array under a join below',
+      () => joinsOn('where: amt > 0', 'a.c.arr.each')
+    );
+    test.when(!supported)('is an error where the dialect cannot', async () => {
+      expect(
+        await problemAt(
+          testModel,
+          `${rows}
+          source: a is a_rows extend { join_one: c on c.k = ck }
+          run: zero extend {
+            join_one: a on a.c.k = k
+          } -> { select: zk is k, ak is a.k }`,
+          'join_one: a on'
+        )
+      ).toEqual({
+        code: 'compiler-join-on-its-own-joins',
+        message: `${testDatabase.dialect.name} cannot join 'a' with an on that reads the joins or arrays of 'a'; join it on fields of 'a' itself`,
+        atMark: true,
+      });
+    });
+  });
+
+  // A filter can read a join below through a computed record.
+  test('a filter reading a join below through a computed record', async () => {
+    await expect(`
+          source: two is db.sql("""SELECT 1 as ${q('k')}, 5 as ${q('x')} """)
+          source: one is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: two on two.k = k
+            dimension: r is {x is two.x}
+            where: r.x > 0
+          }
+          source: zero is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: one on one.k = k
+          }
+          run: zero -> { select: k, x is one.two.x }
+        `).toMatchResult(testModel, {k: 1, x: 5});
+    // and the filter rejects what it should
+    await expect(`
+          source: two is db.sql("""SELECT 1 as ${q('k')}, -5 as ${q('x')} """)
+          source: one is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: two on two.k = k
+            dimension: r is {x is two.x}
+            where: r.x > 0
+          }
+          source: zero is db.sql("""SELECT 1 as ${q('k')} """) extend {
+            join_one: one on one.k = k
+          }
+          run: zero -> { select: k, x is one.two.x }
+        `).toMatchResult(testModel, {k: 1, x: null});
+  });
+
+  // A column of a join below a filtered join, read from outside it, whose
+  // name needs quoting.
+  test('a column name which needs quoting, below a filtered join', async () => {
+    await expect(`
+          source: two is db.sql("""SELECT 1 as ${q('order')}, 1 as ${q('k')} """)
+          source: one is db.sql("""SELECT 1 as ${q('k')}, 2 as ${q('j')} """) extend {
             where: j > 0
             join_one: two on two.k = k
           }
-          source: zero is db.sql("""SELECT 1 as k""") extend {
+          source: zero is db.sql("""SELECT 1 as ${q('k')} """) extend {
             join_one: one on one.k = k
           }
 
           run: zero -> { group_by: g is one.two.\`order\` }
         `).toMatchResult(testModel, {g: 1});
-    }
-  );
+  });
 
-  // A distinct key is the one thing the packed struct must carry which no
-  // expression in the query names, and when the key is computed what the
-  // query reads is the columns its expression reads, not the key's name.
-  test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-    'two levels below, reached by a computed primary key',
-    async () => {
-      await expect(`
+  // A distinct key is read without any expression in the query naming it,
+  // and when the key is computed what the query reads is the columns its
+  // expression reads, not the key's name.
+  test('two levels below, reached by a computed primary key', async () => {
+    await expect(`
           source: sf is db.table('malloytest.state_facts')
 
           source: three is sf extend {
@@ -212,15 +330,12 @@ describe('joins below a filtered join', () => {
               grandchild is one.two.three.count()
           }
         `).toMatchResult(testModel, {child: 4, grandchild: 4});
-    }
-  );
+  });
 
-  // `two` is filtered as well, so it becomes a subquery of its own inside
-  // the one for `one`, and `three` reaches the outer query through it.
-  test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-    'two levels below, both filtered',
-    async () => {
-      await expect(`
+  // `two` is filtered as well, and the query reads `three` through both
+  // filtered joins.
+  test('two levels below, both filtered', async () => {
+    await expect(`
           ${chain("where: state != 'AK'")}
           run: zero -> {
             aggregate:
@@ -229,18 +344,41 @@ describe('joins below a filtered join', () => {
           }
         `).toMatchResult(testModel, {child: 3, grandchild: 3});
 
-      await expect(`
+    await expect(`
           ${chain("where: state != 'AK'")}
           run: zero -> {
+            where: state ~ 'A%' and state != 'AK'
             group_by: grandchild_state is one.two.three.state
             order_by: grandchild_state
             limit: 1
           }
         `).toMatchResult(testModel, {grandchild_state: 'AL'});
-    }
-  );
-  // An array is a column of the join above it: the subquery packs that
-  // column, and the array is unnested outside the subquery from it.
+  });
+
+  test('two levels below, beneath a join without a filter', async () => {
+    await expect(`
+          source: c is db.sql("""SELECT 9 as ${q('v')} """)
+          source: two is db.sql("""SELECT 1 as ${q('k')} UNION ALL SELECT 2 """) extend {
+            where: k > 1
+            join_one: c on true
+          }
+          source: one is db.sql("""SELECT 1 as ${q('k')} UNION ALL SELECT 2 """) extend {
+            join_one: two on two.k = k
+          }
+          source: zero is db.sql("""SELECT 1 as ${q('k')} UNION ALL SELECT 2 """) extend {
+            join_one: one on one.k = k
+          }
+          run: zero -> {
+            select: k, one_k is one.k, v is one.two.c.v
+            order_by: k
+          }
+        `).toEqualResult(testModel, [
+      {k: 1, one_k: 1, v: null},
+      {k: 2, one_k: 2, v: 9},
+    ]);
+  });
+
+  // An array is a column of the join above it.
   describe('an array two levels below', () => {
     const arrayChain = (filterTwo: string) => `
         source: sf is db.table('malloytest.state_facts')
@@ -259,12 +397,11 @@ describe('joins below a filtered join', () => {
         source: zero is sf extend { join_one: one on one.state = state }
       `;
 
-    test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-      'read and aggregated',
-      async () => {
-        await expect(`
+    test.when(unnestsInside)('read and aggregated', async () => {
+      await expect(`
             ${arrayChain('')}
             run: zero -> {
+              where: state ~ 'A%'
               group_by: s is one.two.three.state
               aggregate: n is one.two.three.types.count()
               order_by: s
@@ -272,7 +409,7 @@ describe('joins below a filtered join', () => {
             }
           `).toMatchResult(testModel, {s: 'AK', n: 3}, {s: 'AL', n: 5});
 
-        await expect(`
+      await expect(`
             ${arrayChain('')}
             run: zero -> {
               where: one.two.three.state = 'AK'
@@ -281,15 +418,12 @@ describe('joins below a filtered join', () => {
               limit: 1
             }
           `).toMatchResult(testModel, {fac_type: 'AIRPORT'});
-      }
-    );
+    });
 
     // An array the filtered join reads itself, in its `where:` or in an
-    // `on` inside it, stays inside the subquery.
-    test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-      'read by the filtered join itself',
-      async () => {
-        const twoArrays = `
+    // `on` inside it.
+    test.when(unnestsInside)('read by the filtered join itself', async () => {
+      const twoArrays = `
             source: sf is db.table('malloytest.state_facts')
             source: three is db.table('malloytest.airports') -> {
               group_by: state
@@ -297,10 +431,10 @@ describe('joins below a filtered join', () => {
             }
             source: two is sf extend {
               join_one: three on three.state = state
-              join_one: sf2 is sf on sf2.state = three.types.fac_type
+              join_one: sf2 is sf on sf2.births = three.types.c
             }`;
-        // Of Alabama's facility types, only airports number over 100
-        await expect(`
+      // Of Alabama's facility types, only airports number over 100
+      await expect(`
             ${twoArrays}
             source: one is two extend { where: three.types.c > 100 }
             source: zero is sf extend { join_one: one on one.state = state }
@@ -309,8 +443,8 @@ describe('joins below a filtered join', () => {
               select: state, x is one.three.state
             }
           `).toMatchResult(testModel, {state: 'AL', x: 'AL'});
-        // No facility type is a state's name
-        await expect(`
+      // No facility type's count is a state's births
+      await expect(`
             ${twoArrays}
             source: one is two extend { where: state ~ 'A%' }
             source: zero is sf extend { join_one: one on one.state = state }
@@ -319,28 +453,24 @@ describe('joins below a filtered join', () => {
               aggregate: n is count(one.sf2.state)
             }
           `).toMatchResult(testModel, {n: 0});
-      }
-    );
+    });
 
-    test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-      'below two filtered joins',
-      async () => {
-        await expect(`
+    test.when(unnestsInside)('below two filtered joins', async () => {
+      await expect(`
             ${arrayChain("where: state != 'AK'")}
             run: zero -> {
+              where: state ~ 'A%' and state != 'AK'
               group_by: s is one.two.three.state
               aggregate: n is one.two.three.types.count()
               order_by: s
               limit: 1
             }
           `).toMatchResult(testModel, {s: 'AL', n: 5});
-      }
-    );
+    });
   });
 
-  // An array the filtered join's `where:` reads is unnested inside its
-  // subquery; read from outside, it answers as the filtered source does on
-  // its own.
+  // An array the filtered join's `where:` reads, read from outside, answers
+  // as the filtered source does on its own.
   describe('an array the filtered join reads, read outside it', () => {
     // Ten values, as the result matchers read at most ten rows
     const countdown = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
@@ -363,8 +493,7 @@ describe('joins below a filtered join', () => {
       `;
 
     test.when(
-      testDatabase.dialect.supportsComplexFilteredSources &&
-        testDatabase.dialect.requiresExplicitUnnestOrdering
+      unnestsInside && testDatabase.dialect.requiresExplicitUnnestOrdering
     )('array of values keeps its order', async () => {
       await expect(`
           ${readArrays}
@@ -379,10 +508,48 @@ describe('joins below a filtered join', () => {
       );
     });
 
-    test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-      'array of records aggregated',
+    test.when(!unnestsInside)(
+      'is an error where the dialect cannot unnest inside a join',
       async () => {
-        await expect(`
+        const name = testDatabase.dialect.name;
+        const from = `
+          source: one is db.sql("""SELECT 1 AS ${q('k')} """) extend {
+            WHERE
+            dimension: l is [10, 11]
+          }
+          run: db.sql("""SELECT 1 AS ${q('k')} """) extend {`;
+        const to = '} -> { select: k, e is one.l.each }';
+        expect(
+          await problemAt(
+            testModel,
+            `${from.replace('WHERE', 'where: k > 0')}
+            join_one: one on one.k = k
+            ${to}`,
+            'join_one: one on'
+          )
+        ).toEqual({
+          code: 'compiler-unnest-in-parenthesized-join',
+          message: `${name} cannot read array 'l' inside 'one', because 'one' has a where:; remove the where:`,
+          atMark: true,
+        });
+        expect(
+          await problemAt(
+            testModel,
+            `${from.replace('WHERE', '')}
+            join_one: one on one.l.each = k
+            ${to}`,
+            'join_one: one on'
+          )
+        ).toEqual({
+          code: 'compiler-unnest-in-parenthesized-join',
+          message: `${name} cannot read array 'l' inside 'one', because the on of 'one' reads its own joins or arrays; join 'one' on its own fields`,
+          atMark: true,
+        });
+      }
+    );
+
+    test.when(unnestsInside)('array of records aggregated', async () => {
+      await expect(`
             ${readArrays}
             run: zero -> {
               where: state ~ 'A%'
@@ -395,17 +562,14 @@ describe('joins below a filtered join', () => {
               limit: 2
             }
           `).toMatchResult(
-          testModel,
-          {state: 'AK', rows: 1, n: 2, total: 578},
-          {state: 'AL', rows: 1, n: 1, total: 180}
-        );
-      }
-    );
+        testModel,
+        {state: 'AK', rows: 1, n: 2, total: 578},
+        {state: 'AL', rows: 1, n: 1, total: 180}
+      );
+    });
 
-    test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-      'array of records selected',
-      async () => {
-        await expect(`
+    test.when(unnestsInside)('array of records selected', async () => {
+      await expect(`
             ${readArrays}
             run: zero -> {
               where: state = 'AK'
@@ -413,16 +577,13 @@ describe('joins below a filtered join', () => {
               order_by: fac_type
             }
           `).toEqualResult(testModel, [
-          {state: 'AK', fac_type: 'AIRPORT', c: 474},
-          {state: 'AK', fac_type: 'SEAPLANE BASE', c: 104},
-        ]);
-      }
-    );
+        {state: 'AK', fac_type: 'AIRPORT', c: 474},
+        {state: 'AK', fac_type: 'SEAPLANE BASE', c: 104},
+      ]);
+    });
 
-    test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-      'array of values aggregated',
-      async () => {
-        await expect(`
+    test.when(unnestsInside)('array of values aggregated', async () => {
+      await expect(`
             ${readArrays}
             run: zero -> {
               where: state = 'AL'
@@ -432,13 +593,10 @@ describe('joins below a filtered join', () => {
                 total is bn.top.each.sum()
             }
           `).toMatchResult(testModel, {rows: 1, n: 2, total: 5});
-      }
-    );
+    });
 
-    test.when(testDatabase.dialect.supportsComplexFilteredSources)(
-      'array of values selected',
-      async () => {
-        await expect(`
+    test.when(unnestsInside)('array of values selected', async () => {
+      await expect(`
             ${readArrays}
             run: zero -> {
               where: state = 'AL'
@@ -446,11 +604,10 @@ describe('joins below a filtered join', () => {
               order_by: e
             }
           `).toEqualResult(testModel, [
-          {state: 'AL', e: 2},
-          {state: 'AL', e: 3},
-        ]);
-      }
-    );
+        {state: 'AL', e: 2},
+        {state: 'AL', e: 3},
+      ]);
+    });
   });
 });
 
@@ -792,7 +949,6 @@ describe('unnesting an array from a joined source', () => {
  * question against the same question asked another way.
  */
 function lookupModel() {
-  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
   const model = wrapTestModel(
     testDatabase,
     `
@@ -844,23 +1000,20 @@ describe('a join reading beneath itself', () => {
       } -> { select: pn is p.nm, id; order_by: id }`
     );
   });
-  it.when(testDatabase.dialect.supportsComplexFilteredSources)(
-    'a filtered source reading its own join, and another join through a dimension',
-    async () => {
-      await sameAs(
-        `run: rows3 extend {
+  it('a filtered source reading its own join, and another join through a dimension', async () => {
+    await sameAs(
+      `run: rows3 extend {
           join_one: u is lk on u.id = id
           dimension: k is u.id + 10
           join_one: f is filtered on f.id = k
         } -> { select: fn is f.nm, id; order_by: id }`,
-        `run: rows3 extend {
+      `run: rows3 extend {
           join_one: u is lk on u.id = id
           dimension: k is u.id + 10
           join_one: f is filtered_flat on f.id = k
         } -> { select: fn is f.nm, id; order_by: id }`
-      );
-    }
-  );
+    );
+  });
 });
 
 describe("a join reading another join's record", () => {
@@ -917,7 +1070,6 @@ describe("a join reading another join's record", () => {
 });
 
 describe('a composite source as a join', () => {
-  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
   const model = wrapTestModel(
     testDatabase,
     `
@@ -968,7 +1120,6 @@ describe('a composite source as a join', () => {
 });
 
 describe('a join beside an unnested array', () => {
-  const q = (name: string) => testDatabase.dialect.sqlQuoteIdentifier(name);
   const model = wrapTestModel(
     testDatabase,
     `
@@ -1380,4 +1531,255 @@ it('turtle references joined element', async () => {
         }
       } -> foo
     `).toMatchResult(orderByModel, {});
+});
+
+// Written flat, a join that can match on its own matches rows where the join
+// above it didn't. A filtered source goes in parentheses with its joins, so
+// none of them matches where it doesn't.
+describe('a join of a join that can match on its own', () => {
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    ##! experimental.join_types
+    source: c is db.sql("""SELECT 9 AS ${q('v')} """)
+    source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """)
+    source: one_rows is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')} """)
+    `
+  );
+  // `one` matches zero's k = 1 and not k = 2. Its where:, when it has one,
+  // accepts its only row.
+  const query = (join: string, filtered: boolean) => `
+    source: one is one_rows extend { ${filtered ? 'where: ck = 1' : ''} ${join} }
+    run: zero extend { join_one: one on one.k = k } -> {
+      select: k, one_k is one.k, v is one.c.v
+      order_by: k, v
+    }`;
+  const unmatchedC = [
+    {k: 1, one_k: 1, v: 9},
+    {k: 2, one_k: null, v: null},
+  ];
+
+  test('an on which reads nothing of the join above', async () => {
+    const join = 'join_one: c on true';
+    await expect(query(join, false)).toEqualResult(model, [
+      {k: 1, one_k: 1, v: 9},
+      {k: 2, one_k: null, v: 9},
+    ]);
+    await expect(query(join, true)).toEqualResult(model, unmatchedC);
+  });
+
+  test('an inner join', async () => {
+    // flat, it narrows the whole query
+    await expect(
+      query('join_one: c inner on c.v = ck + 8', false)
+    ).toEqualResult(model, [{k: 1, one_k: 1, v: 9}]);
+    // under a filter, only the source
+    await expect(
+      query('join_one: c inner on c.v = ck + 8', true)
+    ).toEqualResult(model, unmatchedC);
+    await expect(
+      query('join_one: c inner on c.v = ck + 100', true)
+    ).toEqualResult(model, [
+      {k: 1, one_k: null, v: null},
+      {k: 2, one_k: null, v: null},
+    ]);
+  });
+});
+
+describe('which joins are parenthesized', () => {
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """)
+    source: one_rows is db.sql("""SELECT 1 AS ${q('k')}, 1 AS ${q('ck')} """)
+    source: c is db.sql("""SELECT 1 AS ${q('k')}, 9 AS ${q('v')} UNION ALL SELECT 0, 8 """)
+    `
+  );
+  const parenthesized = async (malloy: string) => {
+    const sql = await model.model.loadQuery(malloy).getSQL();
+    return (sql.match(/JOIN \(\n/g) ?? []).length;
+  };
+
+  // This join matches nothing where `one` doesn't, so the parentheses change
+  // no rows; the rule is still only that `one` has a where:.
+  test('a filtered source is, even where flat joins have the same rows', async () => {
+    const query = (where: string) => `
+      source: one is one_rows extend { ${where} join_one: c on c.k = ck }
+      run: zero extend { join_one: one on one.k = k } -> {
+        select: k, one_k is one.k, v is one.c.v
+        order_by: k
+      }`;
+    const rows = [
+      {k: 1, one_k: 1, v: 9},
+      {k: 2, one_k: null, v: null},
+    ];
+    expect(await parenthesized(query(''))).toBe(0);
+    await expect(query('')).toEqualResult(model, rows);
+    expect(await parenthesized(query('where: ck = 1'))).toBe(1);
+    await expect(query('where: ck = 1')).toEqualResult(model, rows);
+  });
+
+  test("the query's own source never is", async () => {
+    const query = `
+      run: one_rows extend { where: ck = 1 join_one: c on true } -> {
+        select: k, v is c.v
+        order_by: v
+      }`;
+    expect(await parenthesized(query)).toBe(0);
+    await expect(query).toEqualResult(model, [
+      {k: 1, v: 8},
+      {k: 1, v: 9},
+    ]);
+  });
+});
+
+// A query of any shape reads the joins inside the parentheses.
+describe('queries over a filtered joined source', () => {
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 2 """)
+    source: items is db.sql("""
+      SELECT 1 AS ${q('ok')}, 10 AS ${q('amt')} UNION ALL SELECT 1, 20
+      UNION ALL SELECT 2, 40 UNION ALL SELECT 3, 80
+    """)
+    // Order 3 is filtered out
+    source: orders is db.sql("""
+      SELECT 1 AS ${q('id')}, 1 AS ${q('k')}, 100 AS ${q('fee')}, 'a' AS ${q('nm')}
+      UNION ALL SELECT 2, 1, 200, 'b' UNION ALL SELECT 3, 1, 400, 'c'
+    """) extend {
+      where: items.amt < 80
+      join_many: items on items.ok = id
+    }
+    source: joined is zero extend { join_many: orders on orders.k = k }
+    `
+  );
+
+  test('symmetric aggregates at each level of a join_many in a join_many', async () => {
+    await expect(`
+      run: joined -> {
+        group_by: k
+        aggregate:
+          order_count is orders.count()
+          fees is orders.fee.sum()
+          item_count is orders.items.count()
+          amt is orders.items.amt.sum()
+        order_by: k
+      }`).toEqualResult(model, [
+      {k: 1, order_count: 2, fees: 300, item_count: 3, amt: 70},
+      {k: 2, order_count: 0, fees: 0, item_count: 0, amt: 0},
+    ]);
+  });
+
+  test.when(testDatabase.dialect.supportsNesting)('a nest', async () => {
+    await expect(`
+      run: joined -> {
+        group_by: k
+        nest: by_order is {
+          group_by: orders.nm
+          aggregate: amt is orders.items.amt.sum()
+          order_by: nm
+        }
+        order_by: k
+        limit: 1
+      }`).toMatchResult(model, {
+      k: 1,
+      by_order: [
+        {nm: 'a', amt: 30},
+        {nm: 'b', amt: 40},
+      ],
+    });
+  });
+
+  test('two stages', async () => {
+    await expect(`
+      run: joined -> {
+        group_by: orders.nm
+        aggregate: amt is orders.items.amt.sum()
+      } -> {
+        where: nm != null
+        aggregate: names is count(), most is amt.max()
+      }`).toEqualResult(model, [{names: 2, most: 40}]);
+  });
+
+  test('an index', async () => {
+    await expect(`
+      run: joined -> { index: orders.nm } -> {
+        where: fieldName = 'orders.nm' and fieldValue != null
+        select: fieldValue
+        order_by: fieldValue
+      }`).toEqualResult(model, [{fieldValue: 'a'}, {fieldValue: 'b'}]);
+  });
+});
+
+describe('right and full joins with a filtered source', () => {
+  const rightModel = `
+    ##! experimental.join_types
+    source: two is db.sql("""SELECT 1 AS ${q('k')}, 'x' AS ${q('name')} """)
+    source: one_rows is db.sql("""
+      SELECT 1 AS ${q('k')}, 0 AS ${q('flag')} UNION ALL SELECT 2, 1
+    """)
+    source: filtered is one_rows extend { where: flag = 1 }
+    source: right_below is one_rows extend {
+      join_one: two right on two.k = k
+    }
+    source: zero is db.sql("""SELECT 1 AS ${q('k')} UNION ALL SELECT 3 """)
+    `;
+  const model = wrapTestModel(testDatabase, rightModel);
+
+  test.each(['right', 'full'])('a filtered source joined %s', async op => {
+    expect(
+      await problemAt(
+        model,
+        `run: zero extend {
+          join_one: one is filtered ${op} on one.k = k
+        } -> { select: k, one_k is one.k }`,
+        'join_one: one is'
+      )
+    ).toEqual({
+      code: 'compiler-filtered-right-or-full-join',
+      message: `'one' cannot be joined ${op}, because it has a where:; remove the ${op}, or the where:`,
+      atMark: true,
+    });
+  });
+
+  // `two` is two below the parentheses, which `one` or its `on` causes.
+  const inside = (one: string, on: string) => `
+    source: mid is one_rows extend { join_one: r is right_below on r.k = k }
+    run: zero extend {
+      join_one: one is mid extend { ${one} } on ${on}
+    } -> { select: k, n is one.r.two.name }`;
+  const rightInside = (reason: string, fix: string) => ({
+    code: 'compiler-right-or-full-join-in-parenthesized-join',
+    message: `'two' cannot be joined right inside 'one', because ${reason}; remove the right, or ${fix}`,
+    atMark: true,
+  });
+  const problemInside = (query: string) =>
+    problemAt(model, query, 'join_one: two right', rightModel);
+
+  test('a right join inside a filtered source', async () => {
+    expect(await problemInside(inside('where: flag = 1', 'one.k = k'))).toEqual(
+      rightInside("'one' has a where:", 'remove the where:')
+    );
+  });
+
+  test.when(testDatabase.dialect.supportsJoinOnItsOwnJoins)(
+    'a right join inside a source whose on reads its own joins',
+    async () => {
+      expect(await problemInside(inside('', 'one.r.k = k'))).toEqual(
+        rightInside(
+          "the on of 'one' reads its own joins or arrays",
+          "join 'one' on its own fields"
+        )
+      );
+    }
+  );
+
+  test('a right join of a source without a where: is not an error', async () => {
+    await expect(`
+      run: zero extend { join_one: one is one_rows right on one.k = k } -> {
+        select: one_k is one.k
+        order_by: one_k
+      }`).toEqualResult(model, [{one_k: 1}, {one_k: 2}]);
+  });
 });

@@ -105,7 +105,6 @@ export class PostgresDialect extends PostgresBase {
   supportsNestedProjectionLimit = true;
   experimental = false;
   readsNestedData = false;
-  supportsComplexFilteredSources = false;
   compoundObjectInSchema = false;
   likeEscape = false;
   maxIdentifierLength = 63;
@@ -297,10 +296,6 @@ export class PostgresDialect extends PostgresBase {
 
   sqlFinalStage(lastStageName: string, _fields: string[]): string {
     return `SELECT row_to_json(finalStage) as row FROM ${lastStageName} AS finalStage`;
-  }
-
-  sqlSelectAliasAsStruct(alias: string): string {
-    return `ROW(${alias})`;
   }
 
   // The simple way to do this is to add a comment on the table

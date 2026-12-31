@@ -201,9 +201,7 @@ four expanded fields below; how it does both is in `lang/CONTEXT.md`,
 "Reference summaries: collection and expansion". This section is the contract
 the compiler reads: what an entry means, what a path is rooted at, and what the
 two readers do with it. The expanded summary is the single source of truth for
-"what does this query touch"; the compiler never walks expressions to find out,
-with one exception: which arrays a filtered join's subquery reads itself (see
-"Arrays beneath a filtered join"), which no segment's summary records.
+"what does this query touch"; the compiler never walks expressions to find out.
 
 ### Field usage entries
 
@@ -232,7 +230,7 @@ read by the compiler:
 | Field | What it holds |
 |---|---|
 | `expandedFieldUsage` | every field the segment reaches, transitively, source-rooted |
-| `activeJoins` | the joins needed, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked `inner` when the segment's filters require a match |
+| `activeJoins` | the joins needed, in the order the SQL writes them (see "Join order" in `lang/CONTEXT.md`), each marked `inner` when the segment's filters require a match, and `unit` when it is written in parentheses with the joins beneath it (see "Parenthesized joins") |
 | `expandedGivenUsage` | every `GivenID` reachable from the segment |
 | `expandedUngroupings` | `all:`/`exclude:` ungroupings, path-adjusted through nests |
 
@@ -284,8 +282,8 @@ Two readers. `QueryQuery.dependenciesFromFieldUsage` (`query_query.ts`), called
 from `prepare()`, builds the join tree and decides what each join needs:
 
 1. it walks `activeJoins` in order, calling `addDependantPath` →
-   `addStructToJoin`, and sets `JoinInstance.inner` on a join marked `inner`.
-   Such a join is written `INNER JOIN`. Without a declared key it is not
+   `addStructToJoin`, and copies each join's marks to its `JoinInstance`.
+   A join marked `inner` is written `INNER JOIN`. Without a declared key it is not
    `canBeUnmatched` either, which spares it a manufactured key; with one it
    is, so that a row whose key is NULL is skipped however the join is
    written;
@@ -298,55 +296,49 @@ from `prepare()`, builds the join tree and decides what each join needs:
    aggregates read compute-only group sets" below).
 
 It reads no field names — each entry collapses to which join it is and whether
-that join needs a key. `QueryQuery.packedColumnsByJoin` is the reader that does
-use the names: it resolves each path to the column the innermost join on it has
-to supply, which is how a filtered join's subquery knows what to pack for each
-join below it. An array on a path is a column of the join above it, as a record
-is, so a path through an array, weak or not, needs the array itself.
+that join needs a key.
 
 **What the compiler reaches for that no entry names** is a join's distinct key
 (see "Distinct keys", below), so the SQL can read `two_0."ai"` with no
-expression in the query having named `ai`. When the key is a computed
-dimension the SQL reads not its name but the columns its expression reads, so
-anything deciding what a join must supply adds the primary key's own field
-usage, not the key's name.
+expression in the query having named `ai`.
 
 ### Paths and join aliases
 
 `FieldInstanceResultRoot.joins` is a `Map<string, JoinInstance>` keyed by **SQL
 alias** (`two_0`), not by Malloy path, so a consumer holding usage paths has to
-cross between the two. `addDependantPath` crosses one way with
-`getFieldByName(path)`; `packedColumnFor` crosses the other by walking the
-`QueryStruct` tree a name at a time, because it needs the join *and* the member
-of it, and because a record or an array on the path is a column of the join
-above it rather than a join of its own.
+cross between the two. `addDependantPath` does it with `getFieldByName(path)`. A
+record is a column of the join above it rather than a join of its own, so a
+record's path finds that join.
 
-### Arrays beneath a filtered join
+### Parenthesized joins
 
-A join with a `where:` (on a dialect with `supportsComplexFilteredSources`) is
-written as a subquery, and every join beneath it is packed into a struct
-column of that subquery. An array beneath it is unnested **outside** the
-subquery, from the packed column of the join above it, so its element and row
-number are columns of the outer query like any other array's. The exception is
-an array the subquery reads itself, in the filtered join's own `where:` or in
-the `on` or `where:` of a join inside it: that array, and any array inside it,
-is unnested **inside**, since the filter applies there. The subquery selects
-what the outer query reads of it, named the way the outer query refers to an
-unnested array (`Dialect.sqlSelectUnnestedArray`), so the outer query reads it
-as though the array were unnested there. Read from outside, such an array has
-only the elements the filter keeps.
+A **unit** (`ActiveJoin.unit`) is a joined source which matches or doesn't as a
+whole, with every join and array beneath it. The translator decides which joins
+are units, in one function whose comment states the rule (`markJoinUnits`,
+`../lang/composite-source-utils.ts`). A **parenthesized join** is the SQL for
+one:
 
-The placement is decided once per query (`placeArraysBeneathSubqueries`,
-read through `QueryQuery.arrayPlacement`), and two places must agree with it:
-`generateSQLJoinBlock` writes each array where it is placed, and selects what
-the outer query reads of the ones placed inside; and `packedColumnFor` packs
-the array's column into the join above it. Which arrays a subquery reads is
-found by walking the filter and `on` expressions (`arrayAliasesReadIn`),
-since no reference summary records them per join.
+```sql
+LEFT JOIN (
+  products AS products_0
+  LEFT JOIN stock AS stock_0 ON stock_0.product_id = products_0.id
+) ON (products_0.id = base.product_id) AND (stock_0.on_hand > 0)
+```
 
-`this.firstSegment` is set in the `QueryQuery` constructor, so
-`this.firstSegment.expandedFieldUsage` is in hand in any method of the class,
-including SQL generation.
+- The parentheses have no alias, so the rest of the query reads the aliases
+  inside as it reads any join's.
+- The source's `where:` is in the `ON`, where failing means "no match". That
+  is why a `right` or `full` join of a filtered source is an error: it would
+  keep the rows the filter rejects.
+- Everything beneath the unit is inside, so where the unit doesn't match, its
+  joins are unmatched and its arrays have no elements, computed ones included.
+  An `INNER JOIN` inside narrows only the unit, and a `right` or `full` join
+  inside is an error.
+- A dialect which can't write part of this says so with
+  `supportsJoinOnItsOwnJoins` or `supportsUnnestInParenthesizedJoin`, and the
+  join is an error there (`QueryQuery.checkJoinCanBeWritten`).
+
+IR with no marks compiles to flat joins.
 
 ## Distinct keys
 
@@ -362,7 +354,7 @@ writes its SQL. Where the key comes from depends on the struct:
   unmatched.
 - **an array** — its parent's key joined to the element's row number
   (`Dialect.sqlMakeUnnestKey`). It is never a column, so nothing can read an
-  array's key from a table or a packed struct.
+  array's key from a table.
 - **a record** — none of its own. A record is a column of its parent row, so it
   has that row's grain and that row's key.
 
