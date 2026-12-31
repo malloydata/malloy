@@ -99,6 +99,34 @@ ASW,state,airport_count,by_county,,facility_type,airport_count,3268
       expect(accumulator.accumulatedValue).toBe(expectedCsv);
     });
 
+    it('keeps a blank row for each null record in an array', async () => {
+      const query = `
+        run: db.sql("""
+          SELECT * FROM (VALUES
+            (1, [NULL, NULL]),
+            (2, [NULL, {'k': 'a', 'n': 1}, NULL, {'k': 'b', 'n': 2}, NULL]),
+            (3, NULL)
+          ) AS t(id, xs)
+        """) -> { select: id, xs; order_by: id }
+      `;
+      const stream = testDatabase.runtime.loadQuery(query).runStream();
+      const accumulator = new StringAccumulator();
+      await new CSVWriter(accumulator).process(stream);
+      expect(accumulator.accumulatedValue).toBe(`\
+id,xs,
+1,k,n
+,,
+,,
+2,k,n
+,,
+,a,1
+,,
+,b,2
+,,
+3,,
+`);
+    });
+
     it('stream simple results', async () => {
       const stream = testDatabase.runtime
         .loadModel(modelText())
