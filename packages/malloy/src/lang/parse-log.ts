@@ -131,12 +131,10 @@ type MessageParameterTypes = {
   'array-query-not-scalar': string;
   'array-query-not-supported': string;
   'array-query-not-in-place': string;
-  'exists-not-many': string;
+  'exists-not-rows': string;
   'exists-key': string;
-  'exists-unsupported': string;
-  'exists-cost': string;
-  'exists-not-filter': string;
-  'exists-having-not-aggregate': string;
+  'exists-test': string;
+  'join-query-cost': string;
   'experimental-dialect-not-enabled': {dialect: string};
   'nesting-unsupported': {dialect: string};
   'boolean-value-unsupported': {dialect: string; where: string; hint: string};

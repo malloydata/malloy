@@ -5,13 +5,13 @@
 
 import type {
   ArrayDef,
-  ArrayQueryExpr,
   Expr,
   FieldDef,
   FilterCondition,
+  HiddenJoin,
   JoinFieldDef,
-  NestSourceDef,
   QuerySegment,
+  QuerySourceDef,
   SourceDef,
 } from '../../../model/malloy_types';
 import {
@@ -21,157 +21,239 @@ import {
   expressionIsAggregate,
   hasExpression,
   isAtomic,
+  isJoined,
   isQuerySegment,
   isSourceDef,
   mkFieldDef,
   mkRefSummary,
 } from '../../../model/malloy_types';
+import {exprKids, exprWalk, makeDigest} from '../../../model/utils';
 import {
   computeQueryGivenUsage,
+  hasCompositesAnywhere,
   mergeRefSummaries,
 } from '../../composite-source-utils';
-import {exprKids, exprWalk, makeDigest} from '../../../model/utils';
 import {errorFor} from '../ast-utils';
 import {JoinSpaceField} from '../field-space/join-space-field';
 import {StructSpaceFieldBase} from '../field-space/struct-space-field-base';
-import {ExpressionJoin} from '../source-properties/join';
 import {Filter} from '../query-properties/filters';
 import type {QOpDesc} from '../query-properties/qop-desc';
-import type {ExprValue} from '../types/expr-value';
-import {computedExprValue} from '../types/expr-value';
-import type {FieldSpace} from '../types/field-space';
-import type {SpaceEntry} from '../types/space-entry';
-import {ExpressionDef} from '../types/expression-def';
-import type {ExprIdReference} from './expr-id-reference';
-import type {MalloyElement} from '../types/malloy-element';
 import {SourceQueryElement} from '../source-query-elements/source-query-element';
 import {DefineSource} from '../statements/define-source';
+import type {ExprValue} from '../types/expr-value';
+import {computedExprValue} from '../types/expr-value';
+import {ExpressionDef} from '../types/expression-def';
+import type {FieldSpace} from '../types/field-space';
 import {SourceDesc} from '../types/source-desc';
+import type {SpaceEntry} from '../types/space-entry';
 import {
-  ArrayElementSpace,
+  RowQuerySpace,
+  arrayQueryOn,
+  elementSource,
   expandedPipeline,
-  readsThroughArray,
 } from './expr-array-query';
+import type {ExprIdReference} from './expr-id-reference';
 
 /**
- * `exists orders -> { where: ...; having: ... }`: whether the rows a
- * `join_many` matches for the current row, or the elements of an array of
- * the row, after the `where:`, are there and pass the `having:`. A row with
- * none is false. On a join, the query compiler writes it as a query of the
- * keys which pass, joined to the row (`JoinQueryExpr.exists`); on an array,
- * it is a query on the elements of one value (`existsInArray`).
+ * `exists orders -> { where: ...; having: ... }`: whether, among the rows a
+ * `join_many` matches for the current row or the elements of an array of it,
+ * some pass the `where:` and together they pass the `having:`. Where there
+ * are none it is false, whatever the `having:` says.
  */
 export class ExprExists extends ExpressionDef {
   elementType = 'exists';
 
   constructor(
-    readonly join: ExprIdReference,
+    readonly rows: ExprIdReference,
     readonly test: QOpDesc
   ) {
-    super({join, test});
+    super({rows, test});
   }
 
   protected computeExpression(fs: FieldSpace): ExprValue {
-    const name = this.join.refString;
-    const lookup = this.join.fieldReference.getField(fs);
+    const lookup = this.rows.fieldReference.getField(fs);
     if (lookup.found === undefined) {
       // Reports that the name is not defined, once.
-      return this.join.getExpression(fs);
+      return this.rows.getExpression(fs);
     }
     const entry = lookup.found;
     const def =
-      entry instanceof StructSpaceFieldBase ? entry.fieldDef() : undefined;
-    if (!lookup.isOutputField && def?.type === 'array') {
-      return this.existsInArray(fs, def);
+      entry instanceof StructSpaceFieldBase && !lookup.isOutputField
+        ? entry.fieldDef()
+        : undefined;
+    if (def?.type === 'array') {
+      return this.inArray(fs, def);
     }
-    if (lookup.isOutputField || def === undefined || !isSourceDef(def)) {
+    if (def === undefined || !isSourceDef(def)) {
       return this.loggedErrorExpr(
-        'exists-not-many',
-        `'${name}' is not an array or a join_many; exists takes an array or a join_many`
+        'exists-not-rows',
+        `'${this.rows.refString}' is not an array or a join_many; exists takes an array or a join_many`
       );
     }
-    const join = queriedJoin(this.join, entry, 'exists');
-    if (isJoinError(join)) {
-      return joinErrorValue(this, join);
-    }
-    const space = new ArrayElementSpace(
-      join.source,
-      fs,
-      name,
-      `the fields of '${name}'`
-    );
-    const {where, having} = this.conditions(space, join.source);
-    return warnedInSource(
-      this,
-      'exists',
-      join,
-      existsJoin(join, [...where, ...having])
-    );
+    return this.inJoin(fs, entry);
   }
 
   /**
-   * The test's `where:` and `having:` conditions, translated in `space`, the
-   * rows' own fields. A `having:` tests aggregates of the rows, and reads a
-   * field of `rows` only inside an aggregate.
+   * On a join: `is not null` of a key of a hidden join, a `join_one` to
+   *
+   *     orders -> { group_by: <the keys>; where: ...; having: ... }
+   *
+   * on the keys, which the declared join's `on` gives. A key is there when
+   * its rows pass, and at most once, so the row is not fanned out.
    */
-  private conditions(
-    space: FieldSpace,
-    rows: SourceDef
-  ): {where: FilterCondition[]; having: FilterCondition[]} {
-    const name = this.join.refString;
-    const where: FilterCondition[] = [];
-    const having: FilterCondition[] = [];
-    for (const statement of this.test.list) {
-      if (!(statement instanceof Filter)) {
-        statement.logError(
-          'exists-not-filter',
-          'The query after `exists` takes only `where:` and `having:`'
-        );
-        continue;
-      }
-      for (const condition of statement.getFilterList(space)) {
-        if (
-          statement.havingClause &&
-          !expressionIsAggregate(condition.expressionType)
-        ) {
-          statement.logError(
-            'exists-having-not-aggregate',
-            `A \`having:\` after \`exists\` tests the aggregates of the rows of '${name}' for one row; use \`where:\` to test each row`
-          );
-          continue;
-        }
-        const outside = statement.havingClause
-          ? fieldOutsideAggregate(condition.e, rows)
+  private inJoin(fs: FieldSpace, entry: SpaceEntry): ExprValue {
+    const {path} = this.rows.fieldReference;
+    const name = this.rows.refString;
+    const join =
+      entry instanceof JoinSpaceField
+        ? entry.fieldDefWithOn()
+        : entry instanceof StructSpaceFieldBase
+          ? entry.fieldDef()
           : undefined;
-        if (outside !== undefined) {
-          statement.logError(
-            'exists-having-not-aggregate',
-            `'${outside}' is read outside an aggregate in the \`having:\` after \`exists ${name} ->\`; put it inside an aggregate, or test each row with \`where:\``
-          );
-          continue;
-        }
-        if ((condition.ungroupings ?? []).length > 0) {
-          statement.logError(
-            'exists-having-not-aggregate',
-            `all() and exclude() have nothing to ungroup after \`exists ${name} ->\`; use the aggregate itself`
-          );
-          continue;
-        }
-        (statement.havingClause ? having : where).push(condition);
-      }
+    if (join === undefined) {
+      return this.loggedErrorExpr(
+        'exists-key',
+        `'${name}' cannot be tested with exists in its own on:`
+      );
     }
-    return {where, having};
+    if (!isJoined(join) || !isSourceDef(join)) {
+      throw this.internalError(`'${name}' is not a joined source`);
+    }
+    const refused = whyNotQueried(join);
+    if (refused !== undefined) {
+      return this.loggedErrorExpr(
+        'exists-not-rows',
+        `'${name}' ${refused}, and cannot be tested with exists`
+      );
+    }
+    // A join_many without an `on`, or with an error in it, has reported it.
+    const on = join.onExpression;
+    if (on === undefined || [...exprWalk(on)].some(e => e.node === 'error')) {
+      return errorFor(`the on: of '${name}'`);
+    }
+    const keys = joinKeys(on, activeName(join));
+    if (keys === undefined) {
+      return this.loggedErrorExpr(
+        'exists-key',
+        `'${name}' cannot be tested with exists: its on: must be equalities joined by \`and\`, each comparing a field of '${name}' with something else`
+      );
+    }
+
+    const source = sourceOfJoin(join);
+    const conditions = this.conditions(
+      new RowQuerySpace(source, fs, name, `the fields of '${name}'`),
+      source
+    );
+    const hidden = this.passingKeys(source, keys, [
+      ...conditions.where,
+      ...conditions.having,
+    ]);
+    const above = path.slice(0, -1);
+    const isNotNull: Expr = {
+      node: 'is-not-null',
+      e: {node: 'field', path: [...above, hidden.name, keyName(0)]},
+    };
+    const hiddenJoin: HiddenJoin['join'] = {
+      ...hidden,
+      join: 'one',
+      matrixOperation: 'left',
+      onExpression: keys
+        .map((key, i): Expr => ({
+          node: '=',
+          kids: {
+            left: {node: 'field', path: [hidden.name, keyName(i)]},
+            right: key.row,
+          },
+        }))
+        .reduce((left, right) => ({node: 'and', kids: {left, right}})),
+      refSummary: mkRefSummary({
+        fieldUsage: (join.refSummary?.fieldUsage ?? []).filter(
+          u => u.path[0] !== activeName(join)
+        ),
+        givenUsage: join.refSummary?.givenUsage,
+      }),
+    };
+    this.warnInSource(name);
+    return {
+      type: 'boolean',
+      expressionType: 'scalar',
+      evalSpace: 'input',
+      value: isNotNull,
+      refSummary: mkRefSummary({
+        fieldUsage: [
+          {
+            path: [...above, hidden.name, keyName(0)],
+            at: this.location,
+            hiddenJoin: {join: hiddenJoin, queried: path},
+          },
+        ],
+        givenUsage: [
+          ...(hidden.query.givenUsage ?? []),
+          ...(join.refSummary?.givenUsage ?? []),
+        ],
+      }),
+    };
+  }
+
+  /** `source -> { group_by: <keys>; where: having: <filterList> }` */
+  private passingKeys(
+    source: SourceDef,
+    keys: JoinKey[],
+    filterList: FilterCondition[]
+  ): QuerySourceDef {
+    const {connection, dialect} = source;
+    const keyFields = keys.map(({joined}, i) => {
+      const f = fieldAt(source, joined);
+      if (f === undefined || !isAtomic(f)) {
+        throw this.internalError(`key '${joined.join('.')}' is not a value`);
+      }
+      return {
+        ...mkFieldDef(TD.atomicDef(f), keyName(i)),
+        e: {node: 'field' as const, path: joined},
+      };
+    });
+    const output = {
+      connection,
+      dialect,
+      fields: keyFields.map(({e: _, ...column}): FieldDef => column),
+    };
+    const segment: QuerySegment = {
+      type: 'reduce',
+      queryFields: keyFields,
+      filterList,
+      outputStruct: {type: 'query_result', name: 'exists', ...output},
+      isRepeated: true,
+      refSummary: mergeRefSummaries(
+        mkRefSummary({fieldUsage: keys.map(k => ({path: k.joined}))}),
+        ...filterList.map(c => c.refSummary)
+      ),
+    };
+    const pipeline = expandedPipeline(source, [segment], this);
+    const query = {
+      type: 'query' as const,
+      structRef: source,
+      pipeline,
+      givenUsage: computeQueryGivenUsage(pipeline),
+    };
+    // The same test, read twice in a query, is one join.
+    const id = makeDigest(JSON.stringify([query, keys])).slice(0, 12);
+    return {
+      type: 'query_source',
+      name: `__exists_${id}`,
+      location: this.location,
+      query,
+      ...output,
+    };
   }
 
   /**
-   * `exists array -> { where: ...; having: ... }`: a query on the elements
-   * of one value. With only `where:`, it is `count() { where: ... } > 0`,
-   * one aggregate, which every dialect that queries an array can compute;
-   * with `having:`, the stage keeps the elements that pass the `where:`
-   * and its value is `count() > 0 and <having>`.
+   * On an array: a query of one value on its elements. With a `where:` alone
+   * that is `count() { where: ... } > 0`, one aggregate, which every dialect
+   * that queries an array can compute. With a `having:`, it is
+   * `count() > 0 and <having>` of the elements which pass the `where:`.
    */
-  private existsInArray(fs: FieldSpace, arrayDef: ArrayDef): ExprValue {
-    const name = this.join.refString;
+  private inArray(fs: FieldSpace, arrayDef: ArrayDef): ExprValue {
+    const name = this.rows.refString;
     const dialect = fs.dialectObj();
     if (dialect !== undefined && dialect.arrayQueries === undefined) {
       return this.loggedErrorExpr(
@@ -179,72 +261,61 @@ export class ExprExists extends ExpressionDef {
         `The ${dialect.name} dialect cannot test an array with exists`
       );
     }
-    const arrayValue = this.join.getExpression(fs);
-    const elements: NestSourceDef = {
-      type: 'nest_source',
-      name: arrayDef.name,
-      pipeSQL: '',
-      fields: arrayDef.fields,
-      connection: fs.connectionName(),
-      dialect: fs.dialectName(),
-    };
-    const space = new ArrayElementSpace(
-      elements,
-      fs,
-      name,
-      'the fields of its elements'
+    const elements = elementSource(arrayDef, fs);
+    const {where, having} = this.conditions(
+      new RowQuerySpace(elements, fs, name, 'the fields of its elements'),
+      elements
     );
-    const {where, having} = this.conditions(space, elements);
     const count: Expr = {node: 'aggregate', function: 'count', e: {node: ''}};
-    const counted: Expr =
-      having.length === 0 && where.length > 0
-        ? {node: 'filteredExpr', kids: {e: count, filterList: where}}
-        : count;
-    const some: Expr = {
+    const isPositive = (left: Expr): Expr => ({
       node: '>',
-      kids: {left: counted, right: {node: 'numberLiteral', literal: '0'}},
-    };
-    // A having: which is null (a max() of nothing) leaves the test false,
-    // as a group a HAVING drops is.
-    const tested = having.reduce<Expr>(
-      (left, h) => ({
-        node: 'and',
-        kids: {
-          left,
-          right: {node: 'coalesce', kids: {left: h.e, right: {node: 'false'}}},
-        },
-      }),
-      some
-    );
-    const field: FieldDef =
-      having.length === 0
-        ? {
-            type: 'number',
-            numberType: 'integer',
-            name: '__count',
-            e: counted,
-            expressionType: 'aggregate',
-          }
-        : {
-            type: 'boolean',
-            name: '__exists',
-            e: tested,
-            expressionType: 'aggregate',
-          };
-    const segment: QuerySegment = {
-      type: 'reduce',
-      queryFields: [field],
-      filterList: having.length === 0 ? [] : where,
-      outputStruct: {...elements, fields: [field]},
-      isRepeated: false,
-      // The stage's own count(), which reads each element once.
-      refSummary: mergeRefSummaries(
-        mkRefSummary({fieldUsage: [{path: [], uniqueKeyRequirement: true}]}),
-        ...[...where, ...having].map(c => c.refSummary)
-      ),
-    };
-    const pipeline = expandedPipeline(elements, [segment]);
-    const [stage] = pipeline;
+      kids: {left, right: {node: 'numberLiteral', literal: '0'}},
+    });
+    const hasHaving = having.length > 0;
+    const field: FieldDef = hasHaving
+      ? {
+          type: 'boolean',
+          name: 'passes',
+          expressionType: 'aggregate',
+          // A having: which is null, a max() of nothing, is false.
+          e: having.reduce<Expr>(
+            (left, {e}) => ({
+              node: 'and',
+              kids: {
+                left,
+                right: {
+                  node: 'coalesce',
+                  kids: {left: e, right: {node: 'false'}},
+                },
+              },
+            }),
+            isPositive(count)
+          ),
+        }
+      : {
+          type: 'number',
+          numberType: 'integer',
+          name: 'passing',
+          expressionType: 'aggregate',
+          e: where.length
+            ? {node: 'filteredExpr', kids: {e: count, filterList: where}}
+            : count,
+        };
+    const {value, from} = arrayQueryOn(this.rows, fs, elements, [
+      {
+        type: 'reduce',
+        queryFields: [field],
+        filterList: hasHaving ? where : [],
+        outputStruct: {...elements, fields: [field]},
+        isRepeated: false,
+        refSummary: mergeRefSummaries(
+          // The count() of the elements
+          mkRefSummary({fieldUsage: [{path: [], uniqueKeyRequirement: true}]}),
+          ...[...where, ...having].map(c => c.refSummary)
+        ),
+      },
+    ]);
+    const [stage] = value.pipeline;
     const notOneAggregate =
       dialect !== undefined &&
       !dialect.arrayQueryHasSubquery() &&
@@ -254,85 +325,183 @@ export class ExprExists extends ExpressionDef {
     if (notOneAggregate !== undefined) {
       return this.loggedErrorExpr(
         'array-query-not-in-place',
-        having.length > 0
-          ? `The ${dialect?.name} dialect cannot test an array with a \`having:\` after \`exists\`; test the value with a query on the array, such as \`${name} -> { aggregate: n is count() } > 2\``
+        hasHaving
+          ? `The ${dialect?.name} dialect cannot test an array with a \`having:\` after \`exists\`; test a value of the array, such as \`${name} -> { aggregate: n is count() } > 2\``
           : `The ${dialect?.name} dialect cannot test this array with exists: ${notOneAggregate}`
       );
     }
-    const query: ArrayQueryExpr = {
-      node: 'arrayQuery',
-      kids: {array: arrayValue.value},
-      pipeline,
-    };
-    const reads = mergeRefSummaries(
-      arrayValue.refSummary,
-      mkRefSummary({
-        fieldUsage: readsThroughArray(
-          this.join.fieldReference.path,
-          elements.fields,
-          segment
-        ),
-        givenUsage: computeQueryGivenUsage(pipeline),
-      })
-    );
     return computedExprValue({
-      value:
-        having.length === 0
-          ? {
-              node: '>',
-              kids: {left: query, right: {node: 'numberLiteral', literal: '0'}},
-            }
-          : query,
+      value: hasHaving ? value : isPositive(value),
       dataType: {type: 'boolean'},
-      from: [{...arrayValue, refSummary: reads}],
+      from,
     });
   }
-}
 
-/**
- * `value`, a query on a join, with a warning when it is declared in a
- * source's own fields, `where:` or views: each query that reads it reads the
- * whole joined source again. In a query it is a question asked once; in a
- * model, facts about each row are a source joined with `join_one`, read
- * once. `#! suppress { join_query_cost }` silences it.
- */
-function warnedInSource(
-  el: MalloyElement,
-  how: 'exists',
-  join: QueriedJoin,
-  value: ExprValue
-): ExprValue {
-  if (value.type === 'error') return value;
-  // Only in a source's own definitions, inside its `extend { ... }`: a
-  // source defined by a query, `source: facts is users -> { ... }` or the
-  // same inside a join, is the source of per-row facts the warning
-  // recommends. Which of the two encloses the query first decides.
-  let inDefinitions: boolean | undefined;
-  for (let p = el.parent; p; p = p.parent) {
-    if (inDefinitions === undefined) {
-      if (p instanceof SourceDesc) inDefinitions = true;
-      else if (p instanceof SourceQueryElement) inDefinitions = false;
+  /**
+   * The conditions of the test, translated in `space`, the fields of `rows`.
+   * What is not a `where:` or a `having:` on the rows together is reported
+   * and left out.
+   */
+  private conditions(
+    space: FieldSpace,
+    rows: SourceDef
+  ): {where: FilterCondition[]; having: FilterCondition[]} {
+    const where: FilterCondition[] = [];
+    const having: FilterCondition[] = [];
+    for (const statement of this.test.list) {
+      if (!(statement instanceof Filter)) {
+        statement.logError(
+          'exists-test',
+          'The query after `exists` takes only `where:` and `having:`'
+        );
+        continue;
+      }
+      for (const condition of statement.getFilterList(space)) {
+        if (!statement.havingClause) {
+          where.push(condition);
+          continue;
+        }
+        const problem = this.havingProblem(condition, rows);
+        if (problem === undefined) {
+          having.push(condition);
+        } else {
+          statement.logError('exists-test', problem);
+        }
+      }
     }
-    if (p instanceof DefineSource) {
-      if (!inDefinitions) break;
-      const {name} = join;
-      el.logWarning(
-        'exists-cost',
-        `\`${how} ${name} -> { ... }\` in a source reads all of '${name}' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! suppress { join_query_cost }\``
-      );
-      break;
+    return {where, having};
+  }
+
+  private havingProblem(
+    condition: FilterCondition,
+    rows: SourceDef
+  ): string | undefined {
+    const name = this.rows.refString;
+    const outside = fieldOutsideAggregate(condition.e, rows);
+    if (outside !== undefined) {
+      return `'${outside}' is read outside an aggregate in the \`having:\` after \`exists ${name} ->\`; put it inside an aggregate, or test each row with \`where:\``;
+    }
+    if (!expressionIsAggregate(condition.expressionType)) {
+      return `A \`having:\` after \`exists ${name} ->\` tests an aggregate of the rows`;
+    }
+    if ((condition.ungroupings ?? []).length > 0) {
+      return `all() and exclude() have nothing to ungroup after \`exists ${name} ->\`; use the aggregate itself`;
+    }
+    return undefined;
+  }
+
+  /**
+   * Each query which reads a test on a join reads the joined source again.
+   * That suits a question asked once. Facts kept in a model are cheaper as a
+   * source with one row for each, read once, so a test written in a source's
+   * own `extend { ... }` is warned. A source defined by a query is itself
+   * such a source, so a test in that query is not.
+   */
+  private warnInSource(name: string) {
+    let inExtend: boolean | undefined;
+    for (let el = this.parent; el; el = el.parent) {
+      if (el instanceof SourceDesc) inExtend ??= true;
+      if (el instanceof SourceQueryElement) inExtend ??= false;
+      if (el instanceof DefineSource) {
+        if (inExtend) {
+          this.logWarning(
+            'join-query-cost',
+            `\`exists ${name} -> { ... }\` in a source reads all of '${name}' again in every query that uses it; to read it once, join a source of per-row facts with join_one, or add \`#! suppress { join_query_cost }\``
+          );
+        }
+        return;
+      }
     }
   }
-  return value;
+}
+
+function keyName(i: number): string {
+  return `__k${i}`;
+}
+
+/** Why the rows of `join` can't be queried on their own, if they can't. */
+function whyNotQueried(join: JoinFieldDef & SourceDef): string | undefined {
+  if (join.join !== 'many') {
+    return `is a join_${join.join}, not a join_many`;
+  }
+  if (hasCompositesAnywhere(join)) {
+    return 'is, or joins, a composite source';
+  }
+  // Queried on its own, it is not beneath the source whose parameter it reads.
+  const readsParameter = Object.values(join.arguments ?? {}).some(
+    ({value}) =>
+      value !== null && [...exprWalk(value)].some(e => e.node === 'parameter')
+  );
+  return readsParameter ? 'is given a parameter of this source' : undefined;
+}
+
+/** `join` without what makes it a join. */
+function sourceOfJoin(join: JoinFieldDef & SourceDef): SourceDef {
+  const {
+    join: _join,
+    matrixOperation: _matrixOperation,
+    onExpression: _onExpression,
+    refSummary: _refSummary,
+    accessModifier: _accessModifier,
+    queryTimezone: _queryTimezone,
+    ...source
+  } = join;
+  return source;
 }
 
 /**
- * A field of `source` which `e`, a `having:` after `exists`, reads outside
- * an aggregate or an aggregate function, other than a measure: the keyed
- * query is grouped by the join's keys alone, so it would read a column that
- * is neither grouped nor aggregated.
+ * One equality of a join's `on`: `joined`, the path of a field in the joined
+ * source, equal to `row`, which reads nothing of it.
  */
-function fieldOutsideAggregate(e: Expr, source: SourceDef): string | undefined {
+interface JoinKey {
+  joined: string[];
+  row: Expr;
+}
+
+/**
+ * The keys of the join named `joinName`, if its `on` is nothing but
+ * equalities which give them, joined by `and`.
+ */
+function joinKeys(on: Expr, joinName: string): JoinKey[] | undefined {
+  const ofJoin = (e: Expr) => e.node === 'field' && e.path[0] === joinName;
+  const keysOf = (e: Expr): JoinKey[] | undefined => {
+    switch (e.node) {
+      case '()':
+        return keysOf(e.e);
+      case 'and': {
+        const left = keysOf(e.kids.left);
+        const right = keysOf(e.kids.right);
+        return left && right && [...left, ...right];
+      }
+      case '=': {
+        for (const [joined, row] of [
+          [e.kids.left, e.kids.right],
+          [e.kids.right, e.kids.left],
+        ]) {
+          if (
+            joined.node === 'field' &&
+            ofJoin(joined) &&
+            joined.path.length > 1 &&
+            ![...exprWalk(row)].some(ofJoin)
+          ) {
+            return [{joined: joined.path.slice(1), row}];
+          }
+        }
+        return undefined;
+      }
+      default:
+        return undefined;
+    }
+  };
+  return keysOf(on);
+}
+
+/**
+ * A field of `rows`, not a measure, which `e` reads outside an aggregate.
+ * The rows are grouped only by the join's keys, or not at all, so it has no
+ * one value.
+ */
+function fieldOutsideAggregate(e: Expr, rows: SourceDef): string | undefined {
   if (
     e.node === 'aggregate' ||
     e.node === 'filteredExpr' ||
@@ -342,320 +511,26 @@ function fieldOutsideAggregate(e: Expr, source: SourceDef): string | undefined {
     return undefined;
   }
   if (e.node === 'field') {
-    const f = fieldAt(source, e.path);
-    const measure =
+    const f = fieldAt(rows, e.path);
+    const isMeasure =
       f !== undefined &&
       hasExpression(f) &&
       expressionIsAggregate(f.expressionType);
-    return measure ? undefined : e.path.join('.');
+    return isMeasure ? undefined : e.path.join('.');
   }
   for (const kid of exprKids(e)) {
-    const found = fieldOutsideAggregate(kid, source);
+    const found = fieldOutsideAggregate(kid, rows);
     if (found !== undefined) return found;
   }
   return undefined;
 }
 
-/**
- * A key of a join: a field of the joined source, `joined`, its path there,
- * equal to `row`, an expression which reads nothing of it.
- */
-interface JoinKey {
-  joined: string[];
-  row: Expr;
-}
-
-/** A join_many queried with `->` or tested with `exists`. */
-interface QueriedJoin {
-  name: string;
-  // The joined source, as a source of its own.
-  source: SourceDef;
-  // The join, from the row the query is written in.
-  path: string[];
-  keys: JoinKey[];
-}
-
-interface JoinError {
-  code: 'exists-not-many' | 'exists-unsupported' | 'exists-key';
-  message: string;
-  // The join's own `on:` already reported it.
-  reported?: true;
-}
-
-function isJoinError(j: QueriedJoin | JoinError): j is JoinError {
-  return 'code' in j;
-}
-
-/** The error value of `error`, logged at `at` unless already reported. */
-function joinErrorValue(at: ExpressionDef, error: JoinError): ExprValue {
-  return error.reported
-    ? errorFor(error.message)
-    : at.loggedErrorExpr(error.code, error.message);
-}
-
-/**
- * The join `ref` names, found as `entry`, if it can be queried: a join_many
- * of a source which is not composite, whose `on:` gives its keys
- * (`joinKeys`).
- */
-function queriedJoin(
-  ref: ExprIdReference,
-  entry: SpaceEntry,
-  how: 'exists'
-): QueriedJoin | JoinError {
-  const name = ref.refString;
-  const queried = 'tested with exists';
-  if (entry instanceof JoinSpaceField && entry.join.translatingOn) {
-    return {
-      code: 'exists-unsupported',
-      message: `'${name}' cannot be ${queried} in its own on:`,
-    };
-  }
-  // A join of the source being defined has its `on:` only from here.
-  const join =
-    entry instanceof JoinSpaceField
-      ? entry.fieldDefWithOn()
-      : entry instanceof StructSpaceFieldBase
-        ? entry.fieldDef()
-        : undefined;
-  // Both callers looked up a source.
-  if (join === undefined || !isSourceDef(join)) {
-    throw new Error(
-      `INTERNAL ERROR IN TRANSLATION: '${name}' is not a source to be ${queried}`
-    );
-  }
-  if (ref.fieldReference.path.length > 1) {
-    return {
-      code: 'exists-unsupported',
-      message: `'${name}' is reached through a join; only a join_many of the source itself can be ${queried}`,
-    };
-  }
-  if (join.join !== 'many') {
-    return {
-      code: 'exists-not-many',
-      message: `'${name}' is a join_${join.join}; only a join_many can be ${queried}`,
-    };
-  }
-  if (join.type === 'composite') {
-    return {
-      code: 'exists-unsupported',
-      message: `'${name}' joins a composite source, which cannot be ${queried}`,
-    };
-  }
-  const on = join.onExpression;
-  // An `on:` which was written but has no value, or has an error, was
-  // reported where it is written.
-  const written =
-    entry instanceof JoinSpaceField &&
-    entry.join instanceof ExpressionJoin &&
-    entry.join.joinOn !== undefined;
-  if (
-    (on === undefined && written) ||
-    (on !== undefined && [...exprWalk(on)].some(e => e.node === 'error'))
-  ) {
-    return {
-      code: 'exists-key',
-      message: `the on: of '${name}' has an error`,
-      reported: true,
-    };
-  }
-  const found = joinKeys(on, activeName(join));
-  if ('noKeys' in found) {
-    return {
-      code: 'exists-key',
-      message: `'${name}' cannot be ${queried}: ${found.noKeys}`,
-    };
-  }
-  const {keys} = found;
-  // A key which reads no field of the row would match the same joined rows
-  // for a row which is not there, read through a join which matched
-  // nothing.
-  if (!keys.some(k => [...exprWalk(k.row)].some(e => e.node === 'field'))) {
-    return {
-      code: 'exists-key',
-      message: `'${name}' cannot be ${queried}: its on: must compare a field of '${activeName(join)}' with a field of this source`,
-    };
-  }
-  // The joined source is queried on its own, so an argument which passes it
-  // a parameter of this source has no value there.
-  const passesParameter = Object.values(join.arguments ?? {}).some(
-    a =>
-      a.value !== null &&
-      [...exprWalk(a.value)].some(e => e.node === 'parameter')
-  );
-  if (passesParameter) {
-    return {
-      code: 'exists-unsupported',
-      message: `'${name}' is given a parameter of this source, and cannot be ${queried}`,
-    };
-  }
-  return {
-    name,
-    source: asSource(join),
-    path: ref.fieldReference.path,
-    keys,
-  };
-}
-
-/**
- * The keys of a join whose `on:` is equalities joined by `and`, each with a
- * field of the joined source, `joinName`, on one side and an expression
- * which reads nothing of it on the other. Otherwise why there are none,
- * `noKeys`.
- */
-function joinKeys(
-  on: Expr | undefined,
-  joinName: string
-): {keys: JoinKey[]} | {noKeys: string} {
-  if (on === undefined) {
-    return {noKeys: 'it has no on: to take its key from'};
-  }
-  const unparen = (e: Expr): Expr => (e.node === '()' ? unparen(e.e) : e);
-  // As the compiler's `conjuncts` splits a filter, and also inside
-  // parentheses.
-  const conditions: Expr[] = [];
-  const split = (e: Expr) => {
-    const c = unparen(e);
-    if (c.node === 'and') {
-      split(c.kids.left);
-      split(c.kids.right);
-    } else {
-      conditions.push(c);
-    }
-  };
-  split(on);
-  const readsJoin = (e: Expr) =>
-    [...exprWalk(e)].some(n => n.node === 'field' && n.path[0] === joinName);
-  const keys: JoinKey[] = [];
-  for (const c of conditions) {
-    if (c.node !== '=') {
-      return {noKeys: 'its on: must be equalities joined by and'};
-    }
-    const sides = [unparen(c.kids.left), unparen(c.kids.right)];
-    const j = sides.findIndex(
-      s => s.node === 'field' && s.path[0] === joinName && s.path.length > 1
-    );
-    const joined = sides[j];
-    const row = sides[1 - j];
-    if (j < 0 || joined.node !== 'field' || readsJoin(row)) {
-      return {
-        noKeys: `each equality in its on: must have a field of '${joinName}' on one side, and nothing of '${joinName}' on the other`,
-      };
-    }
-    keys.push({joined: joined.path.slice(1), row});
-  }
-  return {keys};
-}
-
-function asSource(join: SourceDef): SourceDef {
-  const {
-    join: _j,
-    matrixOperation: _m,
-    onExpression: _o,
-    accessModifier: _a,
-    refSummary: _r,
-    ...source
-  } = join as JoinFieldDef & SourceDef;
-  return source as SourceDef;
-}
-
-/**
- * The keys of `join` whose rows pass `filterList`, joined to the row on
- * them: a hidden join_one to `join -> { group_by: keys; where: having: }`.
- * It travels in the field usage (`FieldUsageEntry.join`), and a query which
- * reaches the reference joins it as it does any join.
- */
-function existsJoin(
-  join: QueriedJoin,
-  filterList: FilterCondition[]
-): ExprValue {
-  const keys = join.keys.map((k, i): FieldDef => {
-    let fields = join.source.fields;
-    let f: FieldDef | undefined;
-    for (const n of k.joined) {
-      f = fields.find(x => activeName(x) === n);
-      fields = f && 'fields' in f ? f.fields : [];
-    }
-    if (f === undefined || !isAtomic(f))
-      throw new Error(`INTERNAL ERROR: key ${k.joined.join('.')}`);
-    return {
-      ...mkFieldDef(TD.atomicDef(f), `__k${i}`),
-      e: {node: 'field', path: k.joined},
-      refSummary: {fieldUsage: [{path: k.joined}]},
-    } as FieldDef;
-  });
-  const outputStruct: SourceDef = {
-    type: 'query_result',
-    name: 'exists',
-    fields: keys.map(k => mkFieldDef(TD.atomicDef(k as never), k.name)),
-    connection: join.source.connection,
-    dialect: join.source.dialect,
-  };
-  const segment: QuerySegment = {
-    type: 'reduce',
-    queryFields: keys as never,
-    filterList,
-    outputStruct,
-    isRepeated: true,
-    refSummary: mergeRefSummaries(
-      {fieldUsage: join.keys.map(k => ({path: k.joined}))},
-      ...filterList.map(c => c.refSummary)
-    ),
-  };
-  const pipeline = expandedPipeline(join.source, [segment]);
-  const name =
-    '__exists_' +
-    makeDigest(
-      JSON.stringify([join.path, join.keys, filterList], (_k, v) =>
-        v && typeof v === 'object' && 'url' in v && 'range' in v ? undefined : v
-      )
-    ).slice(0, 8);
-  const on = join.keys
-    .map((k, i): Expr => ({
-      node: '=',
-      kids: {left: {node: 'field', path: [name, `__k${i}`]}, right: k.row},
-    }))
-    .reduce((l, r): Expr => ({node: 'and', kids: {left: l, right: r}}));
-  const rowReads = join.keys
-    .flatMap(k => [...exprWalk(k.row)])
-    .flatMap(n => (n.node === 'field' ? [{path: n.path}] : []));
-  const def: JoinFieldDef = {
-    ...outputStruct,
-    type: 'query_source',
-    name,
-    join: 'one',
-    matrixOperation: 'left',
-    query: {
-      type: 'query',
-      structRef: join.source,
-      pipeline,
-      givenUsage: computeQueryGivenUsage(pipeline),
-    } as never,
-    onExpression: on,
-    refSummary: {
-      fieldUsage: [
-        ...rowReads,
-        ...join.keys.map((_, i) => ({path: [name, `__k${i}`]})),
-      ],
-    },
-  } as JoinFieldDef;
-  return computedExprValue({
-    value: {node: 'is-not-null', e: {node: 'field', path: [name, '__k0']}},
-    dataType: {type: 'boolean'},
-    from: [
-      {
-        type: 'boolean',
-        expressionType: 'scalar',
-        evalSpace: 'input',
-        value: {node: 'true'},
-        refSummary: {fieldUsage: [{path: [name, '__k0'], join: def}]},
-      } as ExprValue,
-    ],
-  });
-}
 function fieldAt(source: SourceDef, path: string[]): FieldDef | undefined {
-  const [head, ...rest] = path;
-  const f = source.fields.find(x => activeName(x) === head);
-  if (f === undefined || rest.length === 0) return f;
-  return isSourceDef(f) ? fieldAt(f, rest) : undefined;
+  let fields = source.fields;
+  let found: FieldDef | undefined;
+  for (const name of path) {
+    found = fields.find(f => activeName(f) === name);
+    fields = found !== undefined && isJoined(found) ? found.fields : [];
+  }
+  return found;
 }

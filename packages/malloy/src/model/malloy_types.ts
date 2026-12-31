@@ -1429,8 +1429,22 @@ export interface ActiveJoin {
   unit?: true;
   /** Its own `on` reads one of the joins or arrays beneath it. */
   onReadsItsJoins?: true;
-  /** PROTOTYPE: a hidden join, added to its owner by the compiler. */
-  join?: JoinFieldDef;
+  /** No source declares this join; the compiler adds it at `path`. */
+  hiddenJoin?: HiddenJoin;
+}
+
+/**
+ * A join an expression needs which no source declares. The expression reads
+ * it by its path, and the field usage of that path carries it
+ * (`FieldUsageEntry.hiddenJoin`), so any query which reaches the expression
+ * learns of the join, and joins it as it does a declared one. It is beside
+ * the fields the expression reads, and its `on` is written in their
+ * namespace.
+ */
+export interface HiddenJoin {
+  join: QuerySourceDef & JoinBase;
+  /** The declared join it stands in for, as the expression names it. */
+  queried: string[];
 }
 
 export interface SegmentUsageSummary {
@@ -1474,8 +1488,8 @@ export interface FieldUsageEntry {
    * the row out.
    */
   inPlaceDepth?: number;
-  /** PROTOTYPE: the hidden join `path` reads, which no source declares. */
-  join?: JoinFieldDef;
+  /** `path` is a field of this join, which no source declares. */
+  hiddenJoin?: HiddenJoin;
 }
 
 /** Plural alias — most "field usage" data is a collection of entries. */

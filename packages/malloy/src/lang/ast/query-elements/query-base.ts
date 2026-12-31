@@ -31,7 +31,7 @@ export abstract class QueryBase extends MalloyElement {
     let stageInput = inputSource;
 
     for (const segment of pipeline) {
-      const newSegment = getExpandedSegment(segment, stageInput);
+      const newSegment = getExpandedSegment(segment, stageInput, this);
       ret.push(newSegment);
       // Get the output struct for the next stage
       stageInput = newSegment.outputStruct || ErrorFactory.structDef;

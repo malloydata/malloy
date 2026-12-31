@@ -51,6 +51,7 @@ import {
   TD,
   expressionIsScalar,
   activeName,
+  isJoined,
   isJoinedSource,
   isBasicArray,
   arrayQueryReturnsValue,
@@ -314,6 +315,38 @@ function stageNames(segment: PipeSegment): string[] {
   ];
 }
 
+/**
+ * `fields`, of the source `stage` reads, with the hidden joins it reads
+ * added. Each runs in the timezone of `stage`, as an `on` does.
+ */
+function withHiddenJoins(fields: FieldDef[], stage: PipeSegment): FieldDef[] {
+  if (stage.type === 'raw') return fields;
+  const queryTimezone = isQuerySegment(stage) ? stage.queryTimezone : undefined;
+  return (stage.activeJoins ?? []).reduce((into, {path, hiddenJoin}) => {
+    if (hiddenJoin === undefined) return into;
+    const {join} = hiddenJoin;
+    const pipeline = join.query.pipeline.map(s =>
+      isQuerySegment(s) ? {...s, queryTimezone} : s
+    );
+    return addFieldAt(into, path, {...join, query: {...join.query, pipeline}});
+  }, fields);
+}
+
+/** `fields` with `field` added at `path`, whose last name is its own. */
+function addFieldAt(
+  fields: FieldDef[],
+  [name, ...rest]: string[],
+  field: FieldDef
+): FieldDef[] {
+  return rest.length === 0
+    ? [...fields, field]
+    : fields.map(f =>
+        activeName(f) === name && isJoined(f)
+          ? {...f, fields: addFieldAt(f.fields, rest, field)}
+          : f
+      );
+}
+
 /** Query builder object. */
 export class QueryQuery extends QueryField {
   fieldDef: TurtleDef;
@@ -378,33 +411,37 @@ export class QueryQuery extends QueryField {
     }
 
     // if we are generating code
-    //  and have extended declaration, we need to make a new QueryStruct
+    //  and have extended declaration, or read a hidden join, we need to make a
+    //  new QueryStruct
     //  copy the definitions into a new structdef
     //  edit the declations from the pipeline
-    if (
-      stageWriter !== undefined &&
-      isQuerySegment(firstStage) &&
-      firstStage.extendSource !== undefined
-    ) {
+    // A nest is not generating code here: the query it is in makes its joins.
+    const extendSource = isQuerySegment(firstStage)
+      ? firstStage.extendSource
+      : undefined;
+    const extendedFields = withHiddenJoins(
+      extendSource ? [...sourceDef.fields, ...extendSource] : sourceDef.fields,
+      firstStage
+    );
+    if (stageWriter !== undefined && extendedFields !== sourceDef.fields) {
       parent = new QueryStruct(
-        {
-          ...sourceDef,
-          fields: [...sourceDef.fields, ...firstStage.extendSource],
-        },
+        {...sourceDef, fields: extendedFields},
         parentStruct.sourceArguments,
         parent.parent ? {struct: parent} : {model: parent.getModel()},
         parent.prepareResultOptions
       );
-      turtleWithFilters = {
-        ...turtleWithFilters,
-        pipeline: [
-          {
-            ...firstStage,
-            extendSource: undefined,
-          },
-          ...turtleWithFilters.pipeline.slice(1),
-        ],
-      };
+      if (isQuerySegment(firstStage)) {
+        turtleWithFilters = {
+          ...turtleWithFilters,
+          pipeline: [
+            {
+              ...firstStage,
+              extendSource: undefined,
+            },
+            ...turtleWithFilters.pipeline.slice(1),
+          ],
+        };
+      }
     }
 
     switch (firstStage.type) {
@@ -485,13 +522,6 @@ export class QueryQuery extends QueryField {
     }
 
     for (const joinUsage of this.firstSegment.activeJoins || []) {
-      if (joinUsage.join) {
-        const ownerPath = joinUsage.path.slice(0, -1);
-        const owner = ownerPath.length
-          ? this.parent.getStructByName(ownerPath)
-          : this.parent;
-        owner.addHiddenJoin(joinUsage.join as FieldDef);
-      }
       const join = this.addDependantPath(joinUsage.path, false);
       // A join and the records it holds are entries of their own which reach
       // one JoinInstance, so an entry sets marks and never clears them.

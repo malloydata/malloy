@@ -21,6 +21,7 @@ import type {
   FieldDef,
   FilterCondition,
   FilterExprType,
+  JoinFieldDef,
 } from '../model/malloy_types';
 import {
   expressionIsScalar,
@@ -59,6 +60,21 @@ export function markInnerJoins(
     required.has(joinKey(j.path)) && isLeftJoinedSource(lookup(j.path))
       ? {...j, inner: true}
       : j
+  );
+}
+
+/**
+ * Whether `join`, which is beneath the join at `above`, can only match where
+ * that join does.
+ */
+export function joinNeedsRowOf(
+  join: JoinFieldDef,
+  above: string[],
+  lookup: (path: string[]) => FieldDef | undefined
+): boolean {
+  return (
+    join.onExpression !== undefined &&
+    new NullWalker(lookup).rejects(join.onExpression, above).has(joinKey(above))
   );
 }
 

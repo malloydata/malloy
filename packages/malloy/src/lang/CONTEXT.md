@@ -245,6 +245,20 @@ its first stage's `refSummary` re-rooted through the array with
 the expanded query, every stage and nest (`computeQueryGivenUsage`), as for
 any query.
 
+**Hidden joins.** An expression can need a join which no source declares:
+`exists orders -> { ... }` on a `join_many` is `is not null` of a key of a
+`join_one` to `orders -> { group_by: <keys>; where: having: }` (`ExprExists`).
+The expression reads the join by its path, and the field usage of that path
+carries the definition (`FieldUsageEntry.hiddenJoin`), so it is re-rooted with
+the path and needs nothing added to a source. Expansion puts the definition in
+its namespace, where it is a join like any other: it is ordered, marked `inner`
+and written in its source's parentheses by the same rules, and its entry in
+`activeJoins` carries the definition to the compiler. Code which rebuilds a
+field usage entry must keep `hiddenJoin`.
+
+`exists` on an array has no hidden join. It is a query on the array of one
+value, as `array -> { ... }` is.
+
 What an entry means, what a path is rooted at, and what the compiler does with
 the four fields are the contract in
 [../model/CONTEXT.md](../model/CONTEXT.md#reference-summaries-and-field-usage).

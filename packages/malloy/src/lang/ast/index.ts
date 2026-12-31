@@ -67,7 +67,7 @@ export * from './expressions/grouped_by';
 export * from './expressions/pick-when';
 export * from './expressions/case';
 export * from './expressions/expr-array-literal';
-export {ExprArrayQuery} from './expressions/expr-array-query';
+export * from './expressions/expr-array-query';
 export * from './expressions/expr-exists';
 export * from './expressions/expr-record-literal';
 export * from './expressions/range';

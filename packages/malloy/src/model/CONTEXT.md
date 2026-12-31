@@ -295,6 +295,11 @@ from `prepare()`, builds the join tree and decides what each join needs:
    partitions, and registers their compute-only group sets (see "Ungrouped
    aggregates read compute-only group sets" below).
 
+A join which no source declares comes with its definition
+(`ActiveJoin.hiddenJoin`). `QueryQuery.makeQuery` adds it to a copy of the
+query's source, in the query's timezone, and from there it is a declared join.
+A nest reads the joins of the query it is in, so it adds none.
+
 It reads no field names — each entry collapses to which join it is and whether
 that join needs a key.
 
