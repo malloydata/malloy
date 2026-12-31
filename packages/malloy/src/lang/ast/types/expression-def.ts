@@ -349,9 +349,15 @@ export class ExprDuration extends ExpressionDef {
     left: ExpressionDef
   ): ExprValue {
     const lhs = left.getExpression(fs);
-    this.typeCheck(this, lhs);
+    const num = this.n.getExpression(fs);
+    if (lhs.type === 'error' || !this.typeCheck(this, lhs)) {
+      return computedErrorExprValue({
+        dataType: {type: isComparison(op) ? 'boolean' : 'error'},
+        error: 'no time for duration',
+        from: [lhs, num],
+      });
+    }
     if (isTemporalType(lhs.type) && (op === '+' || op === '-')) {
-      const num = this.n.getExpression(fs);
       if (!TDU.typeEq(num, TDU.numberT)) {
         this.logError(
           'invalid-duration-quantity',
@@ -384,6 +390,7 @@ export class ExprDuration extends ExpressionDef {
 
   protected computeExpression(fs: FieldSpace): ExprValue {
     const num = this.n.getExpression(fs);
+    this.logError('duration-as-value', 'Duration is not a value');
     return computedErrorExprValue({
       dataType: {type: 'duration'},
       error: 'Duration is not a value',

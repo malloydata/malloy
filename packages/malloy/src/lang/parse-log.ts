@@ -207,6 +207,7 @@ type MessageParameterTypes = {
   'ungroup-field-not-in-output': string;
   'ungroup-with-non-scalar': string;
   'invalid-duration-quantity': string;
+  'duration-as-value': string;
   'range-as-value': string;
   'analytic-order-by-missing-field': string;
   'analytic-order-by-not-output': string;

@@ -83,6 +83,31 @@ describe('expressions', () => {
     });
   });
 
+  test('a duration cannot be used as a value', () => {
+    const noValue = errorMessage('Duration is not a value');
+    expect(expr`(${'2 days'})::number`).toLog(noValue);
+    expect(expr`${'2 days'} is null`).toLog(noValue);
+    expect(expr`${'2 days'} = 2`).toLog(noValue);
+    expect(expr`2 days in (1, 2)`).toLog(warning('sql-in'), noValue);
+    expect(expr`[${'2 days'}]`).toLog(noValue);
+  });
+
+  test('an error left of a duration is not blamed on the duration', () => {
+    const noField = errorMessage("'missing' is not defined");
+    expect(expr`${'missing'} + 2 days`).toLog(noField);
+    expect(expr`${'missing'} - 2 days`).toLog(noField);
+    expect(expr`astr + ${'2 days'}`).toLog(
+      errorMessage("'duration' Can't use type string")
+    );
+    expect(expr`${'missing'} + ${'badref'} days`).toLog(
+      noField,
+      errorMessage("'badref' is not defined")
+    );
+    expect(
+      markSource`source: j is a extend { join_one: b on ${'missing'} = 2 days }`
+    ).toLog(noField);
+  });
+
   test('field name', () => {
     expect(expr`astr`).compilesTo('astr');
   });
@@ -525,7 +550,9 @@ describe('expressions', () => {
         );
       });
       test('a pick of durations cannot offset a time', () => {
-        expect(expr`ats + ${'pick 1 day when abool else 2 days'}`).toLog(
+        expect(expr`ats + pick ${'1 day'} when abool else ${'2 days'}`).toLog(
+          error('duration-as-value'),
+          error('duration-as-value'),
           error('time-offset-type-mismatch')
         );
       });
