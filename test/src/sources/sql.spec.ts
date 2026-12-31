@@ -4,6 +4,8 @@
  */
 
 import {testDatabase} from '../test_database';
+import '@malloydata/malloy/test/matchers';
+import {wrapTestModel} from '@malloydata/malloy/test';
 
 describe('turducken', () => {
   test('malloy source code is wrapped in parens', async () => {
@@ -44,6 +46,24 @@ describe('source interpolation', () => {
     const result = await q.run();
     expect(result.data.value[0]['one']).toBe(1);
   });
+});
+
+// A dialect with a final stage indents the whole query, so this holds only
+// for one without, such as DuckDB.
+test('sql source keeps a newline in a string inside a parenthesized join', async () => {
+  const model = wrapTestModel(
+    testDatabase,
+    `
+    source: c is db.sql("""SELECT 1 AS k""")
+    source: one is db.sql("""SELECT 1 AS k, 'a\nb' AS s""") extend {
+      where: k = 1
+      join_one: c on c.k = k
+    }`
+  );
+  await expect(`
+    run: c extend { join_one: one on one.k = k } -> {
+      select: n is length(one.s), ck is one.c.k
+    }`).toEqualResult(model, [{n: 3, ck: 1}]);
 });
 
 afterAll(() => testDatabase.shutdown());

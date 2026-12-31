@@ -169,7 +169,9 @@ export class MySQLDialect extends Dialect {
   supportsFullJoin = false;
   // Where the ON of a parenthesized join rejects NULLs from a join inside it,
   // MySQL makes that join inner and moves its condition out to the outer
-  // join, which leaves a cross join inside the parentheses.
+  // join, which leaves a cross join inside the parentheses. The rows are
+  // right, but the plan is slow: a query on a 60,000 row table ran past 100
+  // seconds.
   // `sqlParenthesizedJoinFilter` hides the NULL rejection of a `where:`; an
   // `on` which reads a join inside is refused.
   supportsJoinOnItsOwnJoins = false;

@@ -542,7 +542,7 @@ describe('joins below a filtered join', () => {
           )
         ).toEqual({
           code: 'compiler-unnest-in-parenthesized-join',
-          message: `${name} cannot read array 'l' inside 'one', because the on of 'one' reads its own joins or arrays; remove that on`,
+          message: `${name} cannot read array 'l' inside 'one', because the on of 'one' reads its own joins or arrays; join 'one' on its own fields`,
           atMark: true,
         });
       }
@@ -1749,9 +1749,9 @@ describe('right and full joins with a filtered source', () => {
     run: zero extend {
       join_one: one is mid extend { ${one} } on ${on}
     } -> { select: k, n is one.r.two.name }`;
-  const rightInside = (reason: string, remove: string) => ({
+  const rightInside = (reason: string, fix: string) => ({
     code: 'compiler-right-or-full-join-in-parenthesized-join',
-    message: `'two' cannot be joined right inside 'one', because ${reason}; remove the right, or ${remove}`,
+    message: `'two' cannot be joined right inside 'one', because ${reason}; remove the right, or ${fix}`,
     atMark: true,
   });
   const problemInside = (query: string) =>
@@ -1759,7 +1759,7 @@ describe('right and full joins with a filtered source', () => {
 
   test('a right join inside a filtered source', async () => {
     expect(await problemInside(inside('where: flag = 1', 'one.k = k'))).toEqual(
-      rightInside("'one' has a where:", 'the where:')
+      rightInside("'one' has a where:", 'remove the where:')
     );
   });
 
@@ -1767,7 +1767,10 @@ describe('right and full joins with a filtered source', () => {
     'a right join inside a source whose on reads its own joins',
     async () => {
       expect(await problemInside(inside('', 'one.r.k = k'))).toEqual(
-        rightInside("the on of 'one' reads its own joins or arrays", 'that on')
+        rightInside(
+          "the on of 'one' reads its own joins or arrays",
+          "join 'one' on its own fields"
+        )
       );
     }
   );

@@ -255,13 +255,13 @@ function isArrayJoin(ji: JoinInstance): boolean {
  * can't be written inside it. Where both reasons hold it names the `where:`;
  * with that removed, the error names the `on`.
  */
-function whyUnit(unit: JoinInstance): {reason: string; remove: string} {
+function whyUnit(unit: JoinInstance): {reason: string; fix: string} {
   const name = activeName(unit.queryStruct.structDef);
   return unit.joinFilterConditions?.length
-    ? {reason: `'${name}' has a where:`, remove: 'the where:'}
+    ? {reason: `'${name}' has a where:`, fix: 'remove the where:'}
     : {
         reason: `the on of '${name}' reads its own joins or arrays`,
-        remove: 'that on',
+        fix: `join '${name}' on its own fields`,
       };
 }
 
@@ -1165,9 +1165,9 @@ export class QueryQuery extends QueryField {
         // Its unmatched rows would be lost where the unit doesn't match.
         if (enclosing !== undefined) {
           const unitName = activeName(enclosing.queryStruct.structDef);
-          const {reason, remove} = whyUnit(enclosing);
+          const {reason, fix} = whyUnit(enclosing);
           throw new MalloyCompileError(
-            `'${name}' cannot be joined ${kind} inside '${unitName}', because ${reason}; remove the ${kind}, or ${remove}`,
+            `'${name}' cannot be joined ${kind} inside '${unitName}', because ${reason}; remove the ${kind}, or ${fix}`,
             'compiler-right-or-full-join-in-parenthesized-join',
             def.location
           );
@@ -1186,9 +1186,9 @@ export class QueryQuery extends QueryField {
       !dialect.supportsUnnestInParenthesizedJoin
     ) {
       const unitDef = enclosing.queryStruct.structDef;
-      const {reason, remove} = whyUnit(enclosing);
+      const {reason, fix} = whyUnit(enclosing);
       throw new MalloyCompileError(
-        `${dialect.name} cannot read array '${name}' inside '${activeName(unitDef)}', because ${reason}; remove ${remove}`,
+        `${dialect.name} cannot read array '${name}' inside '${activeName(unitDef)}', because ${reason}; ${fix}`,
         'compiler-unnest-in-parenthesized-join',
         unitDef.location
       );
