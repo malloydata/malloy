@@ -14,6 +14,7 @@ import {
 } from './malloy_types';
 import type {
   ArrayQueryExpr,
+  AtomicTypeDef,
   Expr,
   FilterMatchExpr,
   FunctionCallNode,
@@ -173,6 +174,8 @@ function compileExpr<T extends Expr>(
         return Array.from(
           stringsFromSQLExpression(resultSet, context, expr, state)
         ).join('');
+      case 'sqlAvg':
+        return context.dialect.sqlAvg(expr.e.sql ?? '', expr.typeDef);
       case 'arrayQuery':
         return generateArrayQueryFragment(resultSet, context, expr);
       case 'aggregate': {
@@ -473,7 +476,8 @@ function expandFunctionCall(
   overload: FunctionOverloadDef,
   args: Expr[],
   orderBy: string | undefined,
-  limit: string | undefined
+  limit: string | undefined,
+  valueType?: AtomicTypeDef
 ) {
   function withCommas(es: Expr[]): SQLExprElement[] {
     const ret: SQLExprElement[] = [];
@@ -524,6 +528,8 @@ function expandFunctionCall(
         : {node: ''};
     } else if (fragment.node === 'aggregate_limit') {
       return limit ? composeSQLExpr([` ${limit}`]) : {node: ''};
+    } else if (fragment.node === 'sqlAvg') {
+      return {...fragment, typeDef: valueType};
     }
     return fragment;
   });
@@ -756,7 +762,8 @@ export function generateFunctionCallExpression(
           overload,
           newArgs,
           orderBySQL,
-          aggregateLimit
+          aggregateLimit,
+          frag.typeDef
         );
         return exprToSQL(resultSet, context, funcCall, state);
       }
@@ -799,7 +806,8 @@ export function generateFunctionCallExpression(
       overload,
       mappedArgs,
       orderBySql,
-      aggregateLimit
+      aggregateLimit,
+      frag.typeDef
     );
 
     if (expressionIsAnalytic(overload.returnType.expressionType)) {

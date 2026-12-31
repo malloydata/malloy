@@ -9,7 +9,12 @@ import type {
   DialectFunctionOverloadDef,
   ImplementationBlueprint,
 } from './util';
-import {expandBlueprintMap, expandOverrideMapFromBase} from './util';
+import {
+  arg,
+  expandBlueprintMap,
+  expandOverrideMapFromBase,
+  sqlAvg,
+} from './util';
 
 type D = DefinitionBlueprint;
 type I = ImplementationBlueprint;
@@ -472,7 +477,7 @@ const avg_moving: DefinitionFor<Standard['avg_moving']> = {
     },
     returns: {calculation: {generic: 'T'}},
     impl: {
-      sql: 'AVG(${value})',
+      expr: sqlAvg(arg('value')),
       needsWindowOrderBy: true,
       between: {preceding: 'preceding', following: 0},
     },
@@ -486,7 +491,7 @@ const avg_moving: DefinitionFor<Standard['avg_moving']> = {
     },
     returns: {calculation: {generic: 'T'}},
     impl: {
-      sql: 'AVG(${value})',
+      expr: sqlAvg(arg('value')),
       needsWindowOrderBy: true,
       between: {preceding: 'preceding', following: 'following'},
     },
