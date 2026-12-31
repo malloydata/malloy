@@ -165,14 +165,20 @@ function aliasedColumn(
   };
 }
 
-// Does a field's expression read any column of its source?
-function readsColumn(fieldDef: FieldDef): boolean {
+// Does a field's expression read any column of its source? A reference to
+// another field reads what that field reads.
+function readsColumn(field: QueryField): boolean {
+  const {fieldDef} = field;
   if (!hasExpression(fieldDef)) {
     return true;
   }
   for (const node of exprWalk(fieldDef.e)) {
     switch (node.node) {
       case 'field':
+        if (readsColumn(field.parent.getFieldByName(node.path, node.at))) {
+          return true;
+        }
+        break;
       case 'outputField':
       case 'source-reference':
       case 'genericSQLExpr':
@@ -1518,7 +1524,7 @@ export class QueryQuery extends QueryField {
           columns.push(
             aliasedColumn(fi.generateExpression(), sqlName, {
               isDimension: grouped && isScalarField(fi.f),
-              constant: !readsColumn(fi.f.fieldDef),
+              constant: !readsColumn(fi.f),
             })
           );
         }
@@ -1708,7 +1714,7 @@ export class QueryQuery extends QueryField {
               output.columns.push(
                 aliasedColumn(exp, outputName, {
                   isDimension: true,
-                  constant: !readsColumn(fi.f.fieldDef),
+                  constant: !readsColumn(fi.f),
                 })
               );
             }

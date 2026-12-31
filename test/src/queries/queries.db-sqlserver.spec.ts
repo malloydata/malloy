@@ -38,6 +38,52 @@ describe('SQL Server', () => {
       ]);
     });
 
+    test('a reference to a constant is a constant', async () => {
+      await expect(`
+        source: facts is db.table('malloytest.state_facts') extend {
+          dimension:
+            as_of is (@2026-01-02 - 1 day)::date
+            as_of_again is as_of
+        }
+        run: facts -> {
+          group_by: through_date is as_of, again is as_of_again
+          aggregate: n is count()
+        }
+      `).toEqualResult(tm, [
+        {through_date: '2026-01-01', again: '2026-01-01', n: 51},
+      ]);
+    });
+
+    test('a reference to a constant groups with a reference to a column', async () => {
+      await expect(`
+        source: facts is db.table('malloytest.state_facts') extend {
+          dimension:
+            as_of is (now - 1 day)::date
+            size is pick 'big' when airport_count > 500 else 'small'
+        }
+        run: facts -> {
+          group_by: through_date is as_of, how_big is size
+          aggregate: n is count()
+          order_by: how_big
+        } -> { select: how_big, n; order_by: how_big }
+      `).toEqualResult(tm, [
+        {how_big: 'big', n: 12},
+        {how_big: 'small', n: 39},
+      ]);
+    });
+
+    test('a constant from a join groups with the others', async () => {
+      await expect(`
+        source: names is db.table('malloytest.state_facts') extend {
+          dimension: tag is 'names'
+        }
+        source: facts is db.table('malloytest.state_facts') extend {
+          join_one: names on state = names.state
+        }
+        run: facts -> { group_by: t is names.tag; aggregate: n is count() }
+      `).toEqualResult(tm, [{t: 'names', n: 51}]);
+    });
+
     test('groups by a column', async () => {
       await expect(`
         run: db.table('malloytest.state_facts') -> {
