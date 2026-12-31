@@ -24,6 +24,7 @@ export const RESERVED_WORDS = [
   'else',
   'end',
   'exclude',
+  'exists',
   'export',
   'extend',
   'false',

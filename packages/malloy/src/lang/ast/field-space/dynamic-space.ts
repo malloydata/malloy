@@ -154,7 +154,7 @@ export abstract class DynamicSpace
             }
             fieldIndices.set(name, this.sourceDef.fields.length);
             this.sourceDef.fields.push(joinStruct);
-            field.join.fixupJoinOn(this, joinStruct);
+            field.join.translateOn(this, joinStruct);
           }
         } else {
           const fieldDef = field.fieldDef();

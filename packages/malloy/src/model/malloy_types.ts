@@ -1429,6 +1429,8 @@ export interface ActiveJoin {
   unit?: true;
   /** Its own `on` reads one of the joins or arrays beneath it. */
   onReadsItsJoins?: true;
+  /** PROTOTYPE: a hidden join, added to its owner by the compiler. */
+  join?: JoinFieldDef;
 }
 
 export interface SegmentUsageSummary {
@@ -1472,6 +1474,8 @@ export interface FieldUsageEntry {
    * the row out.
    */
   inPlaceDepth?: number;
+  /** PROTOTYPE: the hidden join `path` reads, which no source declares. */
+  join?: JoinFieldDef;
 }
 
 /** Plural alias — most "field usage" data is a collection of entries. */

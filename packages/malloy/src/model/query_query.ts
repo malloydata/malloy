@@ -485,6 +485,13 @@ export class QueryQuery extends QueryField {
     }
 
     for (const joinUsage of this.firstSegment.activeJoins || []) {
+      if (joinUsage.join) {
+        const ownerPath = joinUsage.path.slice(0, -1);
+        const owner = ownerPath.length
+          ? this.parent.getStructByName(ownerPath)
+          : this.parent;
+        owner.addHiddenJoin(joinUsage.join as FieldDef);
+      }
       const join = this.addDependantPath(joinUsage.path, false);
       // A join and the records it holds are entries of their own which reach
       // one JoinInstance, so an entry sets marks and never clears them.

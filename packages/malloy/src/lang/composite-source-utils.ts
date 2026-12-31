@@ -21,6 +21,7 @@ import type {
   FieldUsage,
   FieldUsageEntry,
   FieldDef,
+  JoinFieldDef,
   GivenID,
   GivenUsage,
   PipeSegment,
@@ -723,6 +724,7 @@ function expandRefUsage(
   const toProcess: FieldUsage = [];
   const activeJoinGraph: Record<string, JoinDependency> = {};
   const fieldReads: Record<string, ReadKeys> = {};
+  const hidden = new Map<string, JoinFieldDef>();
   const ungroupings: AggregateUngrouping[] = [];
   const givenUsage: GivenUsage = [];
   const seenGivens = new Set<GivenID>();
@@ -830,6 +832,17 @@ function expandRefUsage(
     const reference = toProcess[i];
     if (reference.path.length === 0) continue;
 
+    if (reference.join !== undefined) {
+      addJoinToNamespace(
+        reference.path.slice(0, -1),
+        reference.join,
+        fieldNameSpace
+      );
+      hidden.set(
+        pathToKey('join', reference.path.slice(0, -1)),
+        reference.join
+      );
+    }
     const def = inNamespace(reference.path, fieldNameSpace);
     if (!def) {
       missingFields.push(reference);
@@ -898,10 +911,13 @@ function expandRefUsage(
     ),
     filters,
     lookupDef
-  );
+  ).map(j => {
+    const join = hidden.get(pathToKey('join', j.path));
+    return join ? {...j, join} : j;
+  });
 
   return {
-    fieldUsage: Object.values(seen),
+    fieldUsage: Object.values(seen).map(({join: _join, ...u}) => u),
     givenUsage,
     missingFields,
     activeJoins,
@@ -1960,6 +1976,18 @@ function buildNamespace(fields: FieldDef[]): Namespace {
   }
 
   return namespace;
+}
+
+function addJoinToNamespace(
+  path: string[],
+  join: JoinFieldDef,
+  space: Namespace
+) {
+  let at = space;
+  for (const n of path.slice(0, -1)) at = at.nested[n];
+  const name = path[path.length - 1];
+  at.fields[name] = join as FieldDef;
+  at.nested[name] = buildNamespace(join.fields);
 }
 
 function inNamespace(path: string[], space: Namespace): FieldDef | undefined {

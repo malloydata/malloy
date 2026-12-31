@@ -401,6 +401,12 @@ export class QueryStruct {
     return this._arguments;
   }
 
+  /** PROTOTYPE: a join a query reads which the source does not declare. */
+  addHiddenJoin(join: FieldDef) {
+    if (!this.nameMap.has(activeName(join)))
+      this.addFieldsFromFieldList([join]);
+  }
+
   private addFieldsFromFieldList(fields: FieldDef[]) {
     for (const field of fields) {
       const as = activeName(field);

@@ -194,11 +194,12 @@ export class ExprArrayQuery extends ExpressionDef {
  * that is not one of them but is a field or parameter of the row is
  * reported as such, since the query after `->` sees only the elements.
  */
-class ArrayElementSpace extends StaticSourceSpace {
+export class ArrayElementSpace extends StaticSourceSpace {
   constructor(
-    elements: NestSourceDef,
+    elements: SourceDef,
     private readonly row: FieldSpace,
-    private readonly arrayName: string
+    private readonly arrayName: string,
+    private readonly sees = 'the fields of its elements'
   ) {
     super(elements, 'public');
   }
@@ -218,7 +219,7 @@ class ArrayElementSpace extends StaticSourceSpace {
         : 'a field of the row';
     return {
       error: {
-        message: `'${head.refString}' is ${what}; the query after '${this.arrayName} ->' sees only the fields of its elements`,
+        message: `'${head.refString}' is ${what}; the query after '${this.arrayName} ->' sees only ${this.sees}`,
         code: 'field-not-found',
         at: head,
       },
@@ -228,8 +229,8 @@ class ArrayElementSpace extends StaticSourceSpace {
 }
 
 /** The pipeline with each stage's usage expanded against its input. */
-function expandedPipeline(
-  elements: NestSourceDef,
+export function expandedPipeline(
+  elements: SourceDef,
   pipeline: PipeSegment[]
 ): PipeSegment[] {
   const expanded: PipeSegment[] = [];
@@ -258,7 +259,7 @@ function expandedPipeline(
  * elements; those entries are dropped here rather than left to resolve to
  * nothing.
  */
-function readsThroughArray(
+export function readsThroughArray(
   arrayPath: string[],
   elementFields: FieldDef[],
   firstStage: PipeSegment | undefined
