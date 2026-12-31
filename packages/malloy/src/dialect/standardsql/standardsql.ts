@@ -215,12 +215,8 @@ export class StandardSQLDialect extends Dialect {
     return `ANY_VALUE(CASE WHEN group_set=${groupSet} THEN STRUCT(${fields}) END)`;
   }
 
-  sqlAnyValueLastTurtle(
-    name: string,
-    groupSet: number,
-    sqlName: string
-  ): string {
-    return `ANY_VALUE(CASE WHEN group_set=${groupSet} THEN ${name} END) as ${sqlName}`;
+  sqlAnyValueLastTurtle(name: string, groupSet: number): string {
+    return `ANY_VALUE(CASE WHEN group_set=${groupSet} THEN ${name} END)`;
   }
 
   sqlCoaleseMeasuresInline(

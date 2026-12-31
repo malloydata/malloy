@@ -96,7 +96,10 @@ export const databases: Record<string, DatabaseEntry> = {
     dialect: 'sqlserver',
     canStream: true,
     connectionTests: 'packages/malloy-db-sqlserver/**',
-    dbAllPassing: ['filters/having.db-all.spec.ts'],
+    dbAllPassing: [
+      'filters/having.db-all.spec.ts',
+      'ordering/ordering.db-all.spec.ts',
+    ],
   },
   // The shared suite through DuckDB, against the test data loaded into SQL
   // Server.

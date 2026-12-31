@@ -177,12 +177,8 @@ export class DuckDBDialect extends PostgresBase {
     return `ANY_VALUE(CASE WHEN group_set=${groupSet} THEN STRUCT_PACK(${fields}) END)`;
   }
 
-  sqlAnyValueLastTurtle(
-    name: string,
-    groupSet: number,
-    sqlName: string
-  ): string {
-    return `MAX(CASE WHEN group_set=${groupSet} THEN ${name} END) as ${sqlName}`;
+  sqlAnyValueLastTurtle(name: string, groupSet: number): string {
+    return `MAX(CASE WHEN group_set=${groupSet} THEN ${name} END)`;
   }
 
   sqlCoaleseMeasuresInline(

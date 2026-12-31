@@ -254,12 +254,8 @@ export class TrinoDialect extends PostgresBase {
     return `ANY_VALUE(CASE WHEN group_set=${groupSet} THEN CAST(ROW(${expressions}) AS ROW(${definitions})) END)`;
   }
 
-  sqlAnyValueLastTurtle(
-    name: string,
-    groupSet: number,
-    sqlName: string
-  ): string {
-    return `ANY_VALUE(CASE WHEN group_set=${groupSet} THEN ${name} END) as ${sqlName}`;
+  sqlAnyValueLastTurtle(name: string, groupSet: number): string {
+    return `ANY_VALUE(CASE WHEN group_set=${groupSet} THEN ${name} END)`;
   }
 
   sqlCoaleseMeasuresInline(

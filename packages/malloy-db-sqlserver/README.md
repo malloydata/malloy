@@ -70,7 +70,6 @@ Each of these is a later change, not a promise.
 | `greatest`, `least`, `ltrim`/`rtrim` with a character set | Server error before SQL Server 2022, which has `GREATEST`, `LEAST` and the two-argument `LTRIM`/`RTRIM` |
 | `string_agg_distinct`, `byte_length` | Server error: `STRING_AGG` has no `DISTINCT`; a UTF-8 byte count needs the UTF-8 collations of SQL Server 2019 |
 | Materialized tables, `#@ persist`, the search index | Not available: the connection is read-only |
-| NULL ordering | SQL Server's default, NULL first in ascending order; other dialects sort NULL last |
 
 ## What the server sees
 

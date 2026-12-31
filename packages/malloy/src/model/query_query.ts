@@ -10,7 +10,7 @@ import type {
   LateralJoinExpression,
   Dialect,
 } from '../dialect';
-import {exprToSQL} from './expression_compiler';
+import {exprToSQL, pushNullsLastTerm} from './expression_compiler';
 import type {
   DocumentLocation,
   Expr,
@@ -141,7 +141,7 @@ type StageGroupMaping = {fromGroup: number; toGroup: number};
 // none of them can drift from the columns the stage actually emitted.
 interface StageOutputColumn {
   sql: string; // full SELECT-list item, e.g. `<expr> as "f1__0"` or `group_set`
-  expr: string; // the value expression alone, for a GROUP BY that repeats it
+  expr: string; // the value expression alone, for a GROUP BY or ORDER BY that repeats it
   name: string; // quoted identifier this item produces in the stage output
   isDimension: boolean; // is this column part of the GROUP BY?
   // A dimension whose expression reads no column. An engine may refuse a
@@ -1391,7 +1391,8 @@ export class QueryQuery extends QueryField {
 
   genereateSQLOrderBy(
     queryDef: QuerySegment,
-    resultStruct: FieldInstanceResult
+    resultStruct: FieldInstanceResult,
+    columns: StageOutputColumn[]
   ): string[] {
     // Collect array joins for dialects that need explicit ordering.
     // Only for project queries - reduce queries aggregate rows so individual
@@ -1434,11 +1435,19 @@ export class QueryQuery extends QueryField {
 
     const orderBy = queryDef.orderBy || resultStruct.calculateDefaultOrderBy();
     const o: string[] = [];
+    const pushNullsLast = (
+      resultIndex: number,
+      dir: 'asc' | 'desc' | undefined
+    ) => {
+      const {expr} = columns[resultIndex - 1];
+      pushNullsLastTerm(this.parent.dialect, o, expr, dir);
+    };
     for (const f of orderBy) {
       if (typeof f.field === 'string') {
         // convert name to an index
         const fi = resultStruct.getField(f.field);
         if (fi && fi.fieldUsage.type === 'result') {
+          pushNullsLast(fi.fieldUsage.resultIndex, f.dir);
           if (this.parent.dialect.orderByClause === 'ordinal') {
             o.push(`${fi.fieldUsage.resultIndex} ${f.dir || 'ASC'}`);
           } else if (this.parent.dialect.orderByClause === 'output_name') {
@@ -1459,6 +1468,7 @@ export class QueryQuery extends QueryField {
           );
         }
       } else {
+        pushNullsLast(f.field, f.dir);
         if (this.parent.dialect.orderByClause === 'ordinal') {
           o.push(`${f.field} ${f.dir || 'ASC'}`);
         } else if (this.parent.dialect.orderByClause === 'output_name') {
@@ -1549,7 +1559,8 @@ export class QueryQuery extends QueryField {
     s += this.parent.dialect.sqlOrderByLimit(
       this.genereateSQLOrderBy(
         this.firstSegment as QuerySegment,
-        this.rootResult
+        this.rootResult,
+        columns
       ),
       limit
     );
@@ -1933,13 +1944,16 @@ export class QueryQuery extends QueryField {
             } else {
               orderingField = result.getFieldByNumber(ordering.field);
             }
-            obSQL.push(
-              ' ' +
-                this.parent.dialect.sqlQuoteIdentifier(
-                  `${orderingField.name}__${result.groupSet}`
-                ) +
-                ` ${ordering.dir || 'ASC'}`
+            const orderSQL = this.parent.dialect.sqlQuoteIdentifier(
+              `${orderingField.name}__${result.groupSet}`
             );
+            pushNullsLastTerm(
+              this.parent.dialect,
+              obSQL,
+              orderSQL,
+              ordering.dir
+            );
+            obSQL.push(` ${orderSQL} ${ordering.dir || 'ASC'}`);
           }
 
           // partition for a row number is the parent if it exists.
@@ -2281,19 +2295,18 @@ export class QueryQuery extends QueryField {
               )
             );
           } else if (isBasicCalculation(fi.f)) {
-            const lastTurtle = this.parent.dialect.sqlAnyValueLastTurtle(
-              this.parent.dialect.sqlQuoteIdentifier(
-                `${name}__${this.rootResult.groupSet}`
-              ),
-              this.rootResult.groupSet,
-              sqlName
+            columns.push(
+              aliasedColumn(
+                this.parent.dialect.sqlAnyValueLastTurtle(
+                  this.parent.dialect.sqlQuoteIdentifier(
+                    `${name}__${this.rootResult.groupSet}`
+                  ),
+                  this.rootResult.groupSet
+                ),
+                sqlName,
+                {isDimension: false}
+              )
             );
-            columns.push({
-              sql: lastTurtle,
-              expr: lastTurtle,
-              name: sqlName,
-              isDimension: false,
-            });
           }
         }
       } else if (fi instanceof FieldInstanceResult) {
@@ -2311,19 +2324,18 @@ export class QueryQuery extends QueryField {
             )
           );
         } else if (fi.firstSegment.type === 'project') {
-          const lastTurtle = this.parent.dialect.sqlAnyValueLastTurtle(
-            this.parent.dialect.sqlQuoteIdentifier(
-              `${name}__${this.rootResult.groupSet}`
-            ),
-            this.rootResult.groupSet,
-            sqlName
+          columns.push(
+            aliasedColumn(
+              this.parent.dialect.sqlAnyValueLastTurtle(
+                this.parent.dialect.sqlQuoteIdentifier(
+                  `${name}__${this.rootResult.groupSet}`
+                ),
+                this.rootResult.groupSet
+              ),
+              sqlName,
+              {isDimension: false}
+            )
           );
-          columns.push({
-            sql: lastTurtle,
-            expr: lastTurtle,
-            name: sqlName,
-            isDimension: false,
-          });
         }
       }
     }
@@ -2339,7 +2351,8 @@ export class QueryQuery extends QueryField {
     // order by, limit
     const orderTerms = this.genereateSQLOrderBy(
       this.firstSegment as QuerySegment,
-      this.rootResult
+      this.rootResult,
+      columns
     );
     s += this.parent.dialect.sqlOrderByLimit(orderTerms, limit);
 
