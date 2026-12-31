@@ -1364,6 +1364,52 @@ describe('ungrouped aggregates in a nest', () => {
   );
 });
 
+describe('ungrouped aggregates over an empty source', () => {
+  const source = "db.table('malloytest.airports')";
+  const emptyWhere = "where: state = 'NOPE'";
+
+  it('count() is 0 without all()', async () => {
+    await expect(`run: ${source} -> {
+      ${emptyWhere}
+      aggregate: c is count()
+    }`).toMatchResult(emptyModel, {c: 0});
+  });
+
+  it('count() and all(count()) are 0, not null', async () => {
+    await expect(`run: ${source} -> {
+      ${emptyWhere}
+      aggregate:
+        c is count()
+        a is all(count())
+    }`).toMatchResult(emptyModel, {c: 0, a: 0});
+  });
+
+  it('count(elevation) and all(count(elevation)) are 0 over an empty source', async () => {
+    await expect(`run: ${source} -> {
+      ${emptyWhere}
+      aggregate:
+        d is count(elevation)
+        a is all(count(elevation))
+    }`).toMatchResult(emptyModel, {d: 0, a: 0});
+  });
+
+  it('exclude(count()) is 0 over an empty source', async () => {
+    await expect(`run: ${source} -> {
+      ${emptyWhere}
+      aggregate: x is exclude(count())
+    }`).toMatchResult(emptyModel, {x: 0});
+  });
+
+  it('sum() stays null with all() over an empty source', async () => {
+    await expect(`run: ${source} -> {
+      ${emptyWhere}
+      aggregate:
+        s is sum(elevation)
+        a is all(sum(elevation))
+    }`).toMatchResult(emptyModel, {s: null, a: null});
+  });
+});
+
 test.when(testDatabase.dialect.supportsNesting)(
   'ungrouped nested',
   async () => {
