@@ -1123,6 +1123,8 @@ describe('Malloy to Stable Query', () => {
       '#|\n   ',
       '#|\n\t\n  \n',
       '#|\n  \na\n    ',
+      '# carriage\rreturn\n',
+      '#| carriage\rreturn\na\rb',
     ];
 
     function groupBys(
@@ -1212,7 +1214,6 @@ describe('Malloy to Stable Query', () => {
       '##| model block',
       'group_by: x',
       '# two\nlines\n',
-      '# carriage\rreturn\n',
     ])('annotation %j that is not an object annotation is an error', value => {
       expect(() => Malloy.queryToMalloy(groupBys([{value}]))).toThrow(
         'cannot be written as an object annotation'

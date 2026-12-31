@@ -12,7 +12,10 @@ import {MalloyParser} from './lib/Malloy/MalloyParser';
 import {MalloyErrorStrategy} from './syntax-errors/malloy-error-strategy';
 import type {MessageLogger} from './parse-log';
 import type {ParseInfo, SourceInfo} from './utils';
-import {MalloyParserErrorListener} from './syntax-errors/malloy-parser-error-listener';
+import {
+  MalloyLexerErrorListener,
+  MalloyParserErrorListener,
+} from './syntax-errors/malloy-parser-error-listener';
 
 /**
  * This ignores a -> popMode when the mode stack is empty, which is a hack,
@@ -149,6 +152,7 @@ export function runMalloyParser(
   grammarRule = 'malloyDocument'
 ): ParseInfo {
   const {inputStream, tokenStream, parser} = makeMalloyParser(code, {
+    lexerErrorListener: new MalloyLexerErrorListener(logger, sourceURL),
     parserErrorListener: new MalloyParserErrorListener(
       logger,
       sourceURL,
