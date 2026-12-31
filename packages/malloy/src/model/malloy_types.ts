@@ -343,6 +343,9 @@ export function isRawCast(te: TypecastExpr): te is RawTypeCastExpr {
 export interface RegexMatchExpr extends ExprWithKids {
   node: 'regexpMatch';
   kids: {expr: Expr; regex: Expr};
+  // How the match was written, for the error a dialect without regular
+  // expressions gives when a query uses it. Absent where the dialect has them.
+  written?: {op: '~' | '!~'; at?: DocumentLocation};
 }
 
 export type FilterExprType =

@@ -496,6 +496,11 @@ export abstract class Dialect {
 
   booleanType: BooleanTypeSupport = 'supported';
 
+  // Can `~` match a string against a regular expression? When false the
+  // translator warns where the match is written, the compiler refuses a query
+  // that uses it, and sqlRegexpMatch is never reached.
+  supportsRegexpMatch = true;
+
   // Like characters are escaped with ESCAPE clause
   likeEscape = true;
   // Characters LIKE reads as wildcards beyond % and _, escaped like them

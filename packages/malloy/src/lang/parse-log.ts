@@ -7,6 +7,7 @@ import type {
   DocumentLocation,
   ExpressionValueType,
 } from '../model/malloy_types';
+import {regexpMatchUnsupportedMessage} from '../model/regexp-capability';
 import type {EventStream} from '../runtime_types';
 import type {Tag} from '@malloydata/malloy-tag';
 
@@ -133,6 +134,7 @@ type MessageParameterTypes = {
   'array-query-not-in-place': string;
   'experimental-dialect-not-enabled': {dialect: string};
   'nesting-unsupported': {dialect: string};
+  'regexp-match-unsupported': {dialect: string; op: string};
   'boolean-value-unsupported': {dialect: string; where: string; hint: string};
   'wildcard-omits-boolean': {
     dialect: string;
@@ -278,7 +280,7 @@ type MessageParameterTypes = {
   'group-by-view': string;
   'group-by-analytic': string;
   'group-by-aggregate': string;
-  'non-boolean-filter': string;
+  'non-boolean-filter': {filterType: string; field?: string};
   'analytic-in-having': string;
   'source-field-in-having': string;
   'output-field-in-aggregate': string;
@@ -523,7 +525,10 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
   }),
   'experimental-dialect-not-enabled': e =>
     `Requires compiler flag '##! experimental.dialect.${e.dialect}'`,
-  'nesting-unsupported': e => `'${e.dialect}' does not support nested queries`,
+  'nesting-unsupported': e =>
+    `'${e.dialect}' does not support nested queries; run each nest as its own query, with the outer 'group_by:' fields added to it`,
+  'regexp-match-unsupported': e =>
+    regexpMatchUnsupportedMessage(e.dialect, e.op),
   'boolean-value-unsupported': e =>
     `'${e.dialect}' does not support a boolean ${e.where}; ${e.hint}`,
   'wildcard-omits-boolean': e =>
@@ -573,6 +578,16 @@ export const MESSAGE_FORMATTERS: PartialErrorCodeMessageMap = {
     `Case then type ${e.thenType} does not match return type ${e.returnType}`,
   'case-else-type-does-not-match': e =>
     `Case else type ${e.elseType} does not match return type ${e.returnType}`,
+  'non-boolean-filter': e => {
+    // The internal names of a view and a join
+    const typeName =
+      {turtle: 'view', table: 'join'}[e.filterType] ?? e.filterType;
+    const message = `Filter expression must have boolean value, not ${typeName}`;
+    const example = {number: '1', string: "'value'"}[e.filterType];
+    return e.field && example
+      ? `${message}; compare the field to a value, as in ${e.field} = ${example}`
+      : message;
+  },
   'case-when-must-be-boolean': e =>
     `Case when expression must be boolean, not ${e.whenType}`,
   'case-when-type-does-not-match': e =>

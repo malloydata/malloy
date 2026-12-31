@@ -75,10 +75,12 @@ export class FilterElement extends MalloyElement {
     const exprVal = this.expr.getExpression(fs);
     if (exprVal.type !== 'boolean') {
       if (exprVal.type !== 'error') {
-        this.expr.logError(
-          'non-boolean-filter',
-          'Filter expression must have boolean value'
-        );
+        this.expr.logError('non-boolean-filter', {
+          filterType: exprVal.type,
+          // As written, so a quoted name stays quoted
+          field:
+            this.expr instanceof ExprIdReference ? this.exprSrc : undefined,
+        });
       }
       return {
         node: 'filterCondition',

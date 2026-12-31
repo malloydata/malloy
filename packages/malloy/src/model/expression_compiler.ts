@@ -66,6 +66,7 @@ import type {JoinInstance} from './join_instance';
 import type {QueryInfo} from '../dialect';
 import {MalloyCompileError} from './malloy_compile_error';
 import {lookupGivenValue} from './given_binding';
+import {regexpMatchUnsupportedMessage} from './regexp-capability';
 
 /**
  * Deep copies an expression tree, preserving structure and types.
@@ -143,6 +144,19 @@ function compileExpr<T extends Expr>(
         compileExpr(resultSet, context, kidExpr, state);
       }
     }
+  }
+
+  // Refused here and not in the translator, so that only a query which uses
+  // the match fails
+  if (expr.node === 'regexpMatch' && !context.dialect.supportsRegexpMatch) {
+    throw new MalloyCompileError(
+      regexpMatchUnsupportedMessage(
+        context.dialect.name,
+        expr.written?.op ?? '~'
+      ),
+      'compiler-regexp-match-unsupported',
+      expr.written?.at
+    );
   }
 
   /*
