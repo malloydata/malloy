@@ -29,6 +29,13 @@ const numeric = `
   order_by: astr
 `;
 
+const numericFollowing = `
+  group_by: astr
+  aggregate: c is count()
+  calculate: m is avg_moving(c, 1, 2)
+  order_by: astr
+`;
+
 function nonNumeric(value: string): string {
   return `
     group_by: v is ${value}
@@ -39,9 +46,17 @@ function nonNumeric(value: string): string {
 
 describe('sqlserver avg_moving', () => {
   test('casts a numeric value to FLOAT(53) so the average is fractional', () => {
-    expect(averageSQL('_mssql_', numeric)).toMatch(
-      /AVG\(CAST\(.* AS FLOAT\(53\)\)\) OVER\(/
-    );
+    const sql = averageSQL('_mssql_', numeric);
+    expect(sql).toMatch(/AVG\(CAST\(.* AS FLOAT\(53\)\)\) OVER\(/);
+    expect(sql).toContain('ORDER BY');
+    expect(sql).toContain('ROWS BETWEEN 1 PRECEDING AND 0 FOLLOWING');
+  });
+
+  test('keeps the following window frame and casts the numeric value', () => {
+    const sql = averageSQL('_mssql_', numericFollowing);
+    expect(sql).toMatch(/AVG\(CAST\(.* AS FLOAT\(53\)\)\) OVER\(/);
+    expect(sql).toContain('ORDER BY');
+    expect(sql).toContain('ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING');
   });
 
   test.each(['astr', 'ad', 'ats'])(
