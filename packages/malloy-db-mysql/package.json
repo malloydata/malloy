@@ -27,7 +27,7 @@
     "@types/node": "^24.19.2",
     "fastestsmallesttextencoderdecoder": "^1.0.22",
     "luxon": "^3.7.2",
-    "mysql2": "^3.24.6"
+    "mysql2": "^3.27.0"
   },
   "devDependencies": {
     "@types/luxon": "^3.7.6"
