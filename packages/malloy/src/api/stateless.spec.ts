@@ -827,6 +827,74 @@ LIMIT 101
       expect(result).toMatchObject(expected);
     });
     describe('drilling', () => {
+      const drillQuery = (view: string) =>
+        compileQuery({
+          model_url: 'file://test.malloy',
+          query_malloy: `run: orders -> ${view}`,
+          compiler_needs: {
+            table_schemas: [
+              {
+                connection_name: 'connection',
+                name: 'orders',
+                schema: {
+                  fields: [
+                    {
+                      kind: 'dimension',
+                      name: 'created_at',
+                      type: {kind: 'timestamp_type'},
+                    },
+                  ],
+                },
+              },
+            ],
+            files: [
+              {
+                url: 'file://test.malloy',
+                contents: `
+                  source: users is connection.table('orders') extend {
+                    dimension: signup_year is created_at.year
+                    dimension: \`signup month\` is created_at.month
+                  }
+                  source: orders is connection.table('orders') extend {
+                    join_one: users is users on created_at = users.created_at
+                    join_one: \`date\` is users on created_at = \`date\`.created_at
+                    view: by_month is { group_by: created_at.month }
+                    view: by_signup is { group_by: \`date\`.signup_year }
+                    view: staged is by_month -> { select: created_at }
+                  }
+                `,
+              },
+            ],
+            connections: [{name: 'connection', dialect: 'duckdb'}],
+          },
+        }).result;
+
+      test('a multi-stage root cannot drill into the source', () => {
+        const staged = drillQuery('staged');
+        expect(staged).toBeDefined();
+        expect(tagFor(staged).has('drillable')).toBe(false);
+      });
+
+      test('a joined wildcard quotes each part of the drill path', () => {
+        const field = drillQuery('{ select: `date`.* }')?.schema.fields.find(
+          f => f.name === 'signup month'
+        );
+        expect(tagFor(field).text('drill_expression', 'code')).toBe(
+          '`date`.`signup month`'
+        );
+      });
+
+      test.each([
+        ['{ group_by: users.signup_year }', 'users.signup_year'],
+        ['by_month', 'created_at.month'],
+        ['{ group_by: users.created_at.year }', 'users.created_at.year'],
+        ['by_signup + { limit: 1 }', '`date`.signup_year'],
+        ['{ group_by: `date`.created_at.year }', '`date`.created_at.year'],
+      ])('%s drills with the source expression', (view, code) => {
+        const field = drillQuery(view)?.schema.fields[0];
+        expect(tagFor(field).text('drill_expression', 'code')).toBe(code);
+      });
+
       test('has enough info to produce valid drill', () => {
         const result = compileQuery({
           model_url: 'file://test.malloy',

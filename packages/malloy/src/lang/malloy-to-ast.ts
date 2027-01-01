@@ -1240,11 +1240,18 @@ export class MalloyToAST
           return ref;
         }
       }
-      const def = new makeFieldDef(expr, ref.outputName);
+      const def = new makeFieldDef(
+        expr,
+        ref.outputName,
+        timeframe ? pcx.fieldPath().text + refExpr.text : undefined
+      );
       extendOwnAnnotation(def, {notes: this.getNotes(pcx.tags())});
       return def;
     }
     const ref = this.getFieldPath(pcx.fieldPath(), makeFieldRef);
+    if (ref.list.length > 1) {
+      ref.exprSrc = pcx.fieldPath().text;
+    }
     extendOwnAnnotation(ref, {notes: this.getNotes(pcx.tags())});
     return ref;
   }

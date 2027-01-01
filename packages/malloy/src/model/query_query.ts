@@ -106,6 +106,12 @@ function pathToCol(path: string[]): string {
   return path.map(el => encodeURIComponent(el)).join('/');
 }
 
+function quoteMalloyIdentifier(name: string): string {
+  // Malloy identifiers use JSON escapes with a backtick delimiter.
+  const escaped = JSON.stringify(name).slice(1, -1).replace(/`/g, '\\`');
+  return `\`${escaped}\``;
+}
+
 /**
  * Is this result's row limit applied by the ROW_NUMBER "shave" in
  * generateSQLHavingLimit? A nested projection's is not: its limit slices its
@@ -783,6 +789,14 @@ export class QueryQuery extends QueryField {
           };
         }
         if (isBasicScalar(fi.f)) {
+          const ref = this.getSegmentFields(fi.parent)[
+            fi.fieldUsage.resultIndex - 1
+          ];
+          // A joined dimension's declaration is relative to the joined source.
+          if (ref?.type === 'fieldref' && ref.path.length > 1) {
+            base.sourceExpression =
+              ref.code ?? ref.path.map(quoteMalloyIdentifier).join('.');
+          }
           return {
             ...base,
             filterList,
@@ -803,7 +817,9 @@ export class QueryQuery extends QueryField {
       const limit = isRawSegment(lastSegment) ? undefined : lastSegment.limit;
       let orderBy: OrderBy[] | undefined = undefined;
       const drillable: boolean =
-        isQuerySegment(lastSegment) && fi.turtleDef.pipeline.length === 1;
+        isQuerySegment(lastSegment) &&
+        fi.turtleDef.pipeline.length === 1 &&
+        !(fi === this.rootResult && this.parent.structDef.type === 'finalize');
       if (isQuerySegment(lastSegment)) {
         orderBy = lastSegment.orderBy;
       }

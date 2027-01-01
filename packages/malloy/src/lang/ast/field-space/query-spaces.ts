@@ -304,6 +304,7 @@ export abstract class QuerySpace extends QueryOperationSpace {
           field.path.map(f => new FieldName(f))
         );
         fieldReference.ownAnnotation = field.annotations;
+        fieldReference.exprSrc = field.code;
         this.astEl.has({fieldReference});
         const referenceField = new ReferenceField(
           fieldReference,

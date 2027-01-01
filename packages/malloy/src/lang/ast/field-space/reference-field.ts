@@ -62,6 +62,7 @@ export class ReferenceField extends SpaceField {
         this.queryFieldDef = {
           type: 'fieldref',
           path,
+          code: this.fieldRef.exprSrc,
           at: this.fieldRef.location,
           drillExpression: {
             kind: 'field_reference',
