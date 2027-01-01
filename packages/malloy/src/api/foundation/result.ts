@@ -642,6 +642,10 @@ function walkQueryRecord(
   structDef: StructDef,
   normalizers: DataNormalizers
 ): QueryRecord {
+  // A repeated record can have a null element.
+  if (row === null) {
+    return row;
+  }
   const result: QueryRecord = {};
   for (const fieldDef of structDef.fields) {
     const fieldName = activeName(fieldDef);

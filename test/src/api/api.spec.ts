@@ -32,6 +32,16 @@ describe('basic', () => {
     const oneState = await q1.loadQueryByName('v').run();
     expect(oneState.data.path(0, 'state').value).toBe('CA');
   });
+
+  test('result data keeps null elements in arrays of records', async () => {
+    const query = `
+      run: db.sql("SELECT [{'k': 'a'}, NULL, {'k': 'b'}] AS xs") -> { select: xs }
+    `;
+    const result = await testDatabase.runtime.loadQuery(query).run();
+    const expected = [{xs: [{k: 'a'}, null, {k: 'b'}]}];
+    expect(result.data.toObject()).toEqual(expected);
+    expect(result.data.toJSON()).toEqual(expected);
+  });
 });
 
 describe('extendModel', () => {

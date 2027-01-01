@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-import type {QueryData, QueryRecord, QueryValue} from '../../model';
-import {isCompoundArrayData} from '../../model';
+import type {FieldDef, QueryRecord, QueryValue} from '../../model';
+import {activeName, isRepeatedRecord} from '../../model';
 import type {DataRecord} from './result';
 
 // =============================================================================
@@ -120,41 +120,31 @@ export class CSVWriter extends DataWriter {
     }
   }
 
-  // Extra weight to be added becase of nested tables inside the cells.
-  private getColWeight(jsonVal: QueryRecord | QueryData) {
-    let firstVal = jsonVal;
-    if (Array.isArray(jsonVal)) {
-      firstVal = jsonVal[0];
+  // Use the schema for column widths: every record in an array can be null.
+  private getColWeight(field: FieldDef): number {
+    if (!isRepeatedRecord(field)) {
+      return 1;
     }
-    let numKeys = 0;
-    for (const key in firstVal) {
-      numKeys = numKeys + 1;
-      const val = firstVal[key];
-      if (isCompoundArrayData(val)) {
-        const weight = this.getColWeight(val) - 1;
-        numKeys = numKeys + weight;
-      }
-    }
-    return numKeys;
+    return field.fields.reduce(
+      (width, child) => width + this.getColWeight(child),
+      0
+    );
   }
 
-  // Get header row along with extra empty spaces for nested children.
-  private getHeaderRow(row: QueryRecord): CellMatrix {
+  private getHeaderRow(fields: FieldDef[]): CellMatrix {
     const csv: string[] = [];
-    let width = 0;
-    for (const key in row) {
-      csv.push(this.escape(key));
-      const val = row[key];
-      width++;
-      if (isCompoundArrayData(val)) {
-        const numKeys = this.getColWeight(val) - 1;
-        width = width + numKeys;
-        for (let i = 0; i < numKeys; i++) {
-          csv.push(this.emptyCell);
-        }
+    for (const field of fields) {
+      csv.push(this.escape(activeName(field)));
+      const width = this.getColWeight(field);
+      for (let i = 1; i < width; i++) {
+        csv.push(this.emptyCell);
       }
     }
-    return {rows: [csv.join(this.columnSeparator)], length: 1, width: width};
+    return {
+      rows: [csv.join(this.columnSeparator)],
+      length: 1,
+      width: csv.length,
+    };
   }
 
   // Merge the child matrices i.e. merge the columns into one bigger matrix i.e. CSV.
@@ -183,46 +173,30 @@ export class CSVWriter extends DataWriter {
   }
 
   // Gets CSV for a data cell that has nested data.
-  private getChildMatrix(jsonVal: QueryData): CellMatrix {
-    // This is not expected to happen.
-    if (!Array.isArray(jsonVal)) {
-      return {
-        rows: ['Invalid data found, value is not an array'],
-        length: 1,
-        width: 1,
-      };
-    } else if (jsonVal.length === 0) {
-      return {
-        rows: [''],
-        length: 1,
-        width: 1,
-      };
-    }
-    const csvMatrix: string[] = [];
-
-    const header = this.getHeaderRow(jsonVal[0]);
-    // Header has 1 row.
-    csvMatrix.push(...header.rows);
-    const width = header.width;
-    let rowCount = 1;
-
-    for (const row of jsonVal) {
-      const rowMatrix = this.getRowMatrix(row);
-      rowCount = rowCount + rowMatrix.length;
-      csvMatrix.push(...rowMatrix.rows);
+  private getChildMatrix(values: QueryValue[], fields: FieldDef[]): CellMatrix {
+    const {rows, width} = this.getHeaderRow(fields);
+    const blank = Array(width).fill(this.emptyCell).join(this.columnSeparator);
+    if (values.length === 0) {
+      return {rows: [blank], length: 1, width};
     }
 
-    return {rows: csvMatrix, length: rowCount, width: width};
+    for (const row of values) {
+      if (row === null) {
+        rows.push(blank);
+      } else {
+        rows.push(...this.getRowMatrix(row as QueryRecord, fields).rows);
+      }
+    }
+    return {rows, length: rows.length, width};
   }
 
   // Creates CSV content for one row of data.
-  private getRowMatrix(row: QueryRecord) {
+  private getRowMatrix(row: QueryRecord, fields: FieldDef[]): CellMatrix {
     const matrices: CellMatrix[] = [];
-    for (const key in row) {
-      const val = row[key];
-      if (isCompoundArrayData(val)) {
-        const cell = this.getChildMatrix(val);
-        matrices.push(cell);
+    for (const field of fields) {
+      const val = row[activeName(field)];
+      if (isRepeatedRecord(field) && (val === null || Array.isArray(val))) {
+        matrices.push(this.getChildMatrix(val ?? [], field.fields));
       } else {
         const cell = {
           rows: [this.stringify(val)],
@@ -238,13 +212,14 @@ export class CSVWriter extends DataWriter {
   async process(data: AsyncIterableIterator<DataRecord>): Promise<void> {
     let headerDefined = false;
     for await (const row of data) {
+      const fields = row.field.structDef.fields;
+      const rowCsv = this.getRowMatrix(row.toObject(), fields);
       if (!headerDefined && this.includeHeader) {
-        const header: CellMatrix = this.getHeaderRow(row.toObject());
+        const header = this.getHeaderRow(fields);
         this.stream.write(header.rows[0]);
         this.stream.write(this.rowSeparator);
         headerDefined = true;
       }
-      const rowCsv = this.getRowMatrix(row.toObject());
       for (const line of rowCsv.rows) {
         this.stream.write(line);
         this.stream.write(this.rowSeparator);
