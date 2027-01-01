@@ -229,6 +229,8 @@ export interface FieldnameNode extends ExprLeaf {
   node: 'field';
   path: string[];
   at?: DocumentLocation;
+  /** `path` is a key of an `ExistsJoin`, so no field space has it. */
+  ofExistsJoin?: true;
 }
 
 export interface SourceReferenceNode extends ExprLeaf {
@@ -1429,7 +1431,26 @@ export interface ActiveJoin {
   unit?: true;
   /** Its own `on` reads one of the joins or arrays beneath it. */
   onReadsItsJoins?: true;
+  /** The join at `path`, when it is an exists join. */
+  existsJoin?: ExistsJoin;
 }
+
+/**
+ * `exists orders -> { where: ...; having: ... }` on a join: `filterList` on
+ * the rows of `join`, a join of the source the expression is a field of. The
+ * expression reads a key of an exists join, which expansion defines from this.
+ */
+export interface ExistsTest {
+  join: string;
+  filterList: FilterCondition[];
+  at?: DocumentLocation;
+}
+
+/**
+ * The join which makes an `ExistsTest`: to a query of the keys of the tested
+ * join whose rows pass. No source declares it.
+ */
+export type ExistsJoin = QuerySourceDef & JoinBase;
 
 export interface SegmentUsageSummary {
   activeJoins?: ActiveJoin[];
@@ -1472,6 +1493,8 @@ export interface FieldUsageEntry {
    * the row out.
    */
   inPlaceDepth?: number;
+  /** `path` is a key of the exists join which makes this test. */
+  existsTest?: ExistsTest;
 }
 
 /** Plural alias — most "field usage" data is a collection of entries. */

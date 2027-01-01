@@ -4,6 +4,8 @@
  */
 
 import type {
+  AccessModifierLabel,
+  ArrayDef,
   ArrayQueryExpr,
   FieldDef,
   FieldUsage,
@@ -33,8 +35,9 @@ import {StructSpaceFieldBase} from '../field-space/struct-space-field-base';
 import type {ExprValue} from '../types/expr-value';
 import {computedExprValue} from '../types/expr-value';
 import type {FieldName, FieldSpace} from '../types/field-space';
-import type {LookupError} from '../types/lookup-result';
+import type {LookupError, LookupResult} from '../types/lookup-result';
 import {ExpressionDef} from '../types/expression-def';
+import type {MalloyElement} from '../types/malloy-element';
 import type {View} from '../view-elements/view';
 import type {ExprIdReference} from './expr-id-reference';
 
@@ -88,43 +91,17 @@ export class ExprArrayQuery extends ExpressionDef {
         `'${this.array.refString}' is not an array; only an array can be queried with ->`
       );
     }
-    const arrayValue = this.array.getExpression(fs);
-    const elements: NestSourceDef = {
-      type: 'nest_source',
-      name: arrayDef.name,
-      pipeSQL: '',
-      fields: arrayDef.fields,
-      connection: fs.connectionName(),
-      dialect: fs.dialectName(),
-    };
+    const elements = elementSource(arrayDef, fs);
     const {pipeline: written, outputStruct} = this.view.pipelineComp(
-      new ArrayElementSpace(elements, fs, this.array.refString)
+      new RowQuerySpace(
+        elements,
+        fs,
+        this.array.refString,
+        'the fields of its elements'
+      )
     );
-    // Each stage's usage is expanded, as a query's are, so that the query
-    // on the elements knows which joins of its own (an array inside the
-    // elements) it needs.
-    const pipeline = expandedPipeline(elements, written);
-    const value: ArrayQueryExpr = {
-      node: 'arrayQuery',
-      kids: {array: arrayValue.value},
-      pipeline,
-    };
-    // What the query reads from the elements is read in place, through the
-    // array, without fanning the row out. The query on the elements is
-    // finished IR, expanded above, so its givens are those of a query: every
-    // stage's and every nest's (`computeQueryGivenUsage`).
-    const reads = mergeRefSummaries(
-      arrayValue.refSummary,
-      mkRefSummary({
-        fieldUsage: readsThroughArray(
-          this.array.fieldReference.path,
-          arrayDef.fields,
-          written[0]
-        ),
-        givenUsage: computeQueryGivenUsage(pipeline),
-      })
-    );
-    const from: ExprValue[] = [{...arrayValue, refSummary: reads}];
+    const {value, from} = arrayQueryOn(this.array, fs, elements, written);
+    const {pipeline} = value;
 
     const [result, ...moreResults] = outputStruct.fields;
     const [segment, ...moreSegments] = pipeline;
@@ -189,18 +166,78 @@ export class ExprArrayQuery extends ExpressionDef {
   }
 }
 
+/** The elements of an array of the row, as a source to query. */
+export function elementSource(
+  arrayDef: ArrayDef,
+  fs: FieldSpace
+): NestSourceDef {
+  return {
+    type: 'nest_source',
+    name: arrayDef.name,
+    pipeSQL: '',
+    fields: arrayDef.fields,
+    connection: fs.connectionName(),
+    dialect: fs.dialectName(),
+  };
+}
+
 /**
- * The source of a query on an array: the fields of its elements. A name
- * that is not one of them but is a field or parameter of the row is
- * reported as such, since the query after `->` sees only the elements.
+ * The query `written`, on `elements`, the elements of `array`, as an
+ * expression of the row, and what an expression made from it reads.
  */
-class ArrayElementSpace extends StaticSourceSpace {
+export function arrayQueryOn(
+  array: ExprIdReference,
+  fs: FieldSpace,
+  elements: NestSourceDef,
+  written: PipeSegment[]
+): {value: ArrayQueryExpr; from: ExprValue[]} {
+  const arrayValue = array.getExpression(fs);
+  // Each stage's usage is expanded, as a query's are, so that the query
+  // on the elements knows which joins of its own (an array inside the
+  // elements) it needs.
+  const pipeline = expandedPipeline(elements, written, array);
+  // What the query reads from the elements is read in place, through the
+  // array, without fanning the row out. The query on the elements is
+  // finished IR, expanded above, so its givens are those of a query: every
+  // stage's and every nest's (`computeQueryGivenUsage`).
+  const reads = mergeRefSummaries(
+    arrayValue.refSummary,
+    mkRefSummary({
+      fieldUsage: readsThroughArray(
+        array.fieldReference.path,
+        elements.fields,
+        written[0]
+      ),
+      givenUsage: computeQueryGivenUsage(pipeline),
+    })
+  );
+  return {
+    value: {node: 'arrayQuery', kids: {array: arrayValue.value}, pipeline},
+    from: [{...arrayValue, refSummary: reads}],
+  };
+}
+
+/**
+ * The source of a query on rows which belong to the current row: the
+ * elements of an array, or the rows of a join. `sees` says what they offer.
+ * A name that is not one of their fields but is a field or parameter of the
+ * row is reported as such, since the query after `->` sees only the rows.
+ * `accessLevel` is what may be named of them.
+ */
+export class RowQuerySpace extends StaticSourceSpace {
   constructor(
-    elements: NestSourceDef,
+    rows: SourceDef,
     private readonly row: FieldSpace,
-    private readonly arrayName: string
+    private readonly queried: string,
+    private readonly sees: string,
+    accessLevel: AccessModifierLabel = 'public'
   ) {
-    super(elements, 'public');
+    super(rows, accessLevel);
+  }
+
+  lookup(path: FieldName[], accessLevel?: AccessModifierLabel): LookupResult {
+    const result = super.lookup(path, accessLevel);
+    return result.found ? result : (this.explainMissing(path) ?? result);
   }
 
   explainMissing(path: FieldName[]): LookupError | undefined {
@@ -218,7 +255,7 @@ class ArrayElementSpace extends StaticSourceSpace {
         : 'a field of the row';
     return {
       error: {
-        message: `'${head.refString}' is ${what}; the query after '${this.arrayName} ->' sees only the fields of its elements`,
+        message: `'${head.refString}' is ${what}; the query after '${this.queried} ->' sees only ${this.sees}`,
         code: 'field-not-found',
         at: head,
       },
@@ -229,13 +266,14 @@ class ArrayElementSpace extends StaticSourceSpace {
 
 /** The pipeline with each stage's usage expanded against its input. */
 function expandedPipeline(
-  elements: NestSourceDef,
-  pipeline: PipeSegment[]
+  source: SourceDef,
+  pipeline: PipeSegment[],
+  logTo: MalloyElement
 ): PipeSegment[] {
   const expanded: PipeSegment[] = [];
-  let input: SourceDef = elements;
+  let input = source;
   for (const segment of pipeline) {
-    const stage = getExpandedSegment(segment, input);
+    const stage = getExpandedSegment(segment, input, logTo);
     expanded.push(stage);
     input = stage.outputStruct ?? ErrorFactory.structDef;
   }

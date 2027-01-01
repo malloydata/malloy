@@ -51,6 +51,7 @@ import {
   TD,
   expressionIsScalar,
   activeName,
+  isJoined,
   isJoinedSource,
   isBasicArray,
   arrayQueryReturnsValue,
@@ -314,6 +315,41 @@ function stageNames(segment: PipeSegment): string[] {
   ];
 }
 
+/**
+ * `fields`, of the source `stage` reads, with the exists joins it reads
+ * added. Each runs in the timezone of `stage`, as an `on` does.
+ */
+function withExistsJoins(fields: FieldDef[], stage: PipeSegment): FieldDef[] {
+  if (stage.type === 'raw') return fields;
+  const queryTimezone = isQuerySegment(stage) ? stage.queryTimezone : undefined;
+  return (stage.activeJoins ?? []).reduce((into, {path, existsJoin}) => {
+    if (existsJoin === undefined) return into;
+    const {query} = existsJoin;
+    const pipeline = query.pipeline.map(s =>
+      isQuerySegment(s) ? {...s, queryTimezone} : s
+    );
+    return addFieldAt(into, path, {
+      ...existsJoin,
+      query: {...query, pipeline},
+    });
+  }, fields);
+}
+
+/** `fields` with `field` added at `path`, whose last name is its own. */
+function addFieldAt(
+  fields: FieldDef[],
+  [name, ...rest]: string[],
+  field: FieldDef
+): FieldDef[] {
+  return rest.length === 0
+    ? [...fields, field]
+    : fields.map(f =>
+        activeName(f) === name && isJoined(f)
+          ? {...f, fields: addFieldAt(f.fields, rest, field)}
+          : f
+      );
+}
+
 /** Query builder object. */
 export class QueryQuery extends QueryField {
   fieldDef: TurtleDef;
@@ -378,33 +414,37 @@ export class QueryQuery extends QueryField {
     }
 
     // if we are generating code
-    //  and have extended declaration, we need to make a new QueryStruct
+    //  and have extended declaration, or read an exists join, we need to make a
+    //  new QueryStruct
     //  copy the definitions into a new structdef
     //  edit the declations from the pipeline
-    if (
-      stageWriter !== undefined &&
-      isQuerySegment(firstStage) &&
-      firstStage.extendSource !== undefined
-    ) {
+    // A nest is not generating code here: the query it is in makes its joins.
+    const extendSource = isQuerySegment(firstStage)
+      ? firstStage.extendSource
+      : undefined;
+    const extendedFields = withExistsJoins(
+      extendSource ? [...sourceDef.fields, ...extendSource] : sourceDef.fields,
+      firstStage
+    );
+    if (stageWriter !== undefined && extendedFields !== sourceDef.fields) {
       parent = new QueryStruct(
-        {
-          ...sourceDef,
-          fields: [...sourceDef.fields, ...firstStage.extendSource],
-        },
+        {...sourceDef, fields: extendedFields},
         parentStruct.sourceArguments,
         parent.parent ? {struct: parent} : {model: parent.getModel()},
         parent.prepareResultOptions
       );
-      turtleWithFilters = {
-        ...turtleWithFilters,
-        pipeline: [
-          {
-            ...firstStage,
-            extendSource: undefined,
-          },
-          ...turtleWithFilters.pipeline.slice(1),
-        ],
-      };
+      if (isQuerySegment(firstStage)) {
+        turtleWithFilters = {
+          ...turtleWithFilters,
+          pipeline: [
+            {
+              ...firstStage,
+              extendSource: undefined,
+            },
+            ...turtleWithFilters.pipeline.slice(1),
+          ],
+        };
+      }
     }
 
     switch (firstStage.type) {

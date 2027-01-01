@@ -274,7 +274,15 @@ function getJoinUsage(fs: FieldSpace, expr: Expr): JoinPath[] {
     return {fs: ns.space, def, joinPath: ns.joinPath};
   };
   for (const frag of exprWalk(expr)) {
-    if (frag.node === 'field') {
+    if (frag.node === 'field' && frag.ofExistsJoin) {
+      // It is a fact about the row the exists join is beside.
+      const above = frag.path.slice(0, -2).map(n => new FieldName(n));
+      const ns = resolveNamespace(fs, above, 'private', '');
+      if (ns.error) {
+        throw new Error(ns.error.message);
+      }
+      result.push(ns.joinPath);
+    } else if (frag.node === 'field') {
       const def = lookupWithPath(fs, frag.path);
       const field = def.def;
       if (isAtomic(field) && !isJoined(field)) {

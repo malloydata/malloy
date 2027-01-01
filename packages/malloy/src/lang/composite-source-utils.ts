@@ -21,6 +21,9 @@ import type {
   FieldUsage,
   FieldUsageEntry,
   FieldDef,
+  ExistsJoin,
+  ExistsTest,
+  QuerySegment,
   GivenID,
   GivenUsage,
   PipeSegment,
@@ -52,7 +55,8 @@ import {
   mkRefSummary,
 } from '../model/malloy_types';
 import {isNotUndefined} from './utils';
-import {markInnerJoins} from './inner-joins';
+import {existsJoinDef, whyExistsRefuses} from './exists-join';
+import {joinNeedsRowOf, markInnerJoins} from './inner-joins';
 import {pathToKey} from '../model/utils';
 import {Annotations} from '../api/foundation/annotation';
 
@@ -352,7 +356,8 @@ function onlyCompositeUsage(fieldUsage: FieldUsage, fields: FieldDef[]) {
 
 export function getExpandedSegment(
   segment: PipeSegment,
-  inputSource: SourceDef
+  inputSource: SourceDef,
+  logTo?: MalloyElement
 ): PipeSegment {
   if (segment.type === 'raw') return segment;
   const sourceExtensions = isQuerySegment(segment)
@@ -375,8 +380,13 @@ export function getExpandedSegment(
         const updatedPipeline: PipeSegment[] = [];
         let turtleInput = inputSource; // First stage sees parent's input
 
-        for (const stage of field.pipeline) {
-          const processedStage = getExpandedSegment(stage, turtleInput);
+        for (const [i, stage] of field.pipeline.entries()) {
+          // What a nest's first stage reads, this segment reads.
+          const processedStage = getExpandedSegment(
+            stage,
+            turtleInput,
+            i > 0 ? logTo : undefined
+          );
           updatedPipeline.push(processedStage);
 
           if (processedStage.type === 'raw') continue;
@@ -429,18 +439,69 @@ export function getExpandedSegment(
     ...(segment.filterList ?? []),
     ...(inputSource.filterList ?? []),
   ];
-  const expanded = expandRefUsage(seed, fields, alwaysJoinNames, filters);
+  const expanded = expandRefUsage(
+    seed,
+    fields,
+    alwaysJoinNames,
+    filters,
+    logTo
+  );
+
+  if (logTo !== undefined && isQuerySegment(updatedSegment)) {
+    // A later stage computes in the timezone of the one before it, which that
+    // stage's output doesn't say.
+    const inherited = inputSource.type === 'query_result' ? undefined : 'UTC';
+    checkNestTimezones(
+      updatedSegment,
+      updatedSegment.queryTimezone ?? inputSource.queryTimezone ?? inherited,
+      fields,
+      logTo
+    );
+  }
 
   // Merge ungroupings from direct collection and field expansion
   const allUngroupings = [...collectedUngroupings, ...expanded.ungroupings];
 
   return {
     ...updatedSegment,
-    expandedFieldUsage: expanded.fieldUsage,
+    // `activeJoins` has the joins which make the tests.
+    expandedFieldUsage: expanded.fieldUsage.map(
+      ({existsTest: _existsTest, ...usage}) => usage
+    ),
     expandedGivenUsage: expanded.givenUsage,
     activeJoins: expanded.activeJoins,
     expandedUngroupings: allUngroupings,
   };
+}
+
+/**
+ * A nest computes in its own `timezone:`, but reads the joins of the query it
+ * is in, whose exists joins run in that query's: `timezone`, undefined when it
+ * isn't known. `fields` are what the query reads, and so what its nests read.
+ */
+function checkNestTimezones(
+  segment: QuerySegment,
+  timezone: string | undefined,
+  fields: FieldDef[],
+  logTo: MalloyElement
+) {
+  for (const field of segment.queryFields) {
+    if (field.type !== 'turtle') continue;
+    const [stage] = field.pipeline;
+    if (stage === undefined || !isQuerySegment(stage)) continue;
+    if (stage.queryTimezone && stage.queryTimezone !== timezone) {
+      const {activeJoins} = expandRefUsage(stage.refSummary, fields);
+      const hidden = activeJoins.find(j => j.existsJoin)?.existsJoin;
+      if (hidden) {
+        logTo.logError(
+          'exists-timezone',
+          `The nest '${activeName(field)}' has its own timezone:, and cannot use exists on a join; put the timezone: on the whole query`,
+          {at: field.location ?? hidden.location}
+        );
+      }
+    }
+    checkNestTimezones(stage, timezone, fields, logTo);
+  }
 }
 
 /** Keys of joins (`pathToKey('join', path)`) and of fields. */
@@ -643,13 +704,16 @@ function findActiveJoins(
  * Marks each active join which is a *unit*: a joined source written inside
  * parentheses with every join and array beneath it, so that they match or
  * don't as a whole. A joined source with joins or arrays beneath it is a
- * unit when either holds:
+ * unit when any of these holds:
  *
  * - It has a `where:`. The filter goes with the source and everything it
  *   joins, so nothing beneath it matches a row the filter removed.
  * - Its own `on` reads into it, through an array's `.each` or one of its own
  *   joins. SQL can't evaluate that `ON` until the array is unnested or the
  *   join is made.
+ * - It has an exists join which could match where the source itself doesn't,
+ *   since its `on` reads a constant, or a `??`, of the row. The expression
+ *   which reads it is about a row which isn't there.
  *
  * Every other join is written flat, after the join above it. Units nest. The
  * query's own source is not an active join, so it is never a unit: its
@@ -682,11 +746,52 @@ function markJoinUnits(
       lookup
     ).some(isBeneath);
     const hasWhere = (def.filterList ?? []).length > 0;
-    if (!hasWhere && !onReadsItsJoins) return join;
+    const existsJoinCanMatchAlone = activeJoins.some(
+      j =>
+        j.existsJoin !== undefined &&
+        pathEq(j.path.slice(0, -1), path) &&
+        !joinNeedsRowOf(j.existsJoin, path, lookup)
+    );
+    if (!hasWhere && !onReadsItsJoins && !existsJoinCanMatchAlone) return join;
     return onReadsItsJoins
       ? {...join, unit: true, onReadsItsJoins}
       : {...join, unit: true};
   });
+}
+
+/**
+ * The first join which the `on` of the exists join at `path` reads, through
+ * computed fields and other joins, but can't: one with many rows for a row,
+ * which would repeat the row with a test for each, or the exists join itself.
+ * The joins it is inside hold the row, and are not looked at.
+ */
+function forbiddenReadOfExistsJoin(
+  path: string[],
+  dependencies: Record<string, JoinDependency>,
+  fieldReads: Record<string, ReadKeys>,
+  lookup: (path: string[]) => FieldDef | undefined
+): string[] | undefined {
+  const self = pathToKey('join', path);
+  const seen = new Set(path.map((_, i) => pathToKey('join', path.slice(0, i))));
+  const pending = [...(dependencies[self]?.dependsOn ?? [])];
+  for (let key = pending.pop(); key !== undefined; key = pending.pop()) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const join = dependencies[key];
+    if (join === undefined) {
+      pending.push(...(fieldReads[key] ?? []));
+      continue;
+    }
+    const def = lookup(join.path);
+    if (key === self || (def && isJoined(def) && def.join !== 'one')) {
+      return join.path;
+    }
+    pending.push(...join.dependsOn);
+    if (join.path.length > 1) {
+      pending.push(pathToKey('join', join.path.slice(0, -1)));
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -704,13 +809,16 @@ function markJoinUnits(
  * - `missingFields`: References to fields which could not be resolved
  * - `activeJoins`: Topologically sorted list of joins needed to resolve these
  *   uses, each marked `inner` when `filters` require it, and `unit` when it
- *   is one (`markJoinUnits`)
+ *   is one (`markJoinUnits`), with its definition when it is an exists join
+ *
+ * An exists join which can't be made is reported to `logTo`.
  */
 function expandRefUsage(
   seed: RefSummary | undefined,
   fields: FieldDef[],
   alwaysJoinNames: string[] = [],
-  filters: FilterCondition[] = []
+  filters: FilterCondition[] = [],
+  logTo?: MalloyElement
 ): {
   fieldUsage: FieldUsage;
   givenUsage: GivenUsage;
@@ -723,6 +831,8 @@ function expandRefUsage(
   const toProcess: FieldUsage = [];
   const activeJoinGraph: Record<string, JoinDependency> = {};
   const fieldReads: Record<string, ReadKeys> = {};
+  const existsJoins = new Map<string, ExistsJoin>();
+  const testedNames = new Map<string, string>();
   const ungroupings: AggregateUngrouping[] = [];
   const givenUsage: GivenUsage = [];
   const seenGivens = new Set<GivenID>();
@@ -830,9 +940,31 @@ function expandRefUsage(
     const reference = toProcess[i];
     if (reference.path.length === 0) continue;
 
+    if (reference.existsTest) {
+      const joinPath = reference.path.slice(0, -1);
+      const joinKey = pathToKey('join', joinPath);
+      const existsJoin = existsJoins.has(joinKey)
+        ? undefined
+        : defineExistsJoin(
+            joinPath,
+            reference.existsTest,
+            fieldNameSpace,
+            logTo
+          );
+      if (existsJoin) {
+        existsJoins.set(joinKey, existsJoin);
+        testedNames.set(
+          joinKey,
+          [...joinPath.slice(0, -1), reference.existsTest.join].join('.')
+        );
+      }
+    }
     const def = inNamespace(reference.path, fieldNameSpace);
     if (!def) {
-      missingFields.push(reference);
+      // The exists join of a test which can't be made is reported, not missing.
+      if (!reference.existsTest) {
+        missingFields.push(reference);
+      }
       continue;
     }
 
@@ -891,7 +1023,10 @@ function expandRefUsage(
   const lookupDef = (path: string[]) => inNamespace(path, fieldNameSpace);
   const activeJoins = markInnerJoins(
     markJoinUnits(
-      findActiveJoins(activeJoinGraph, fieldReads, lookupDef),
+      findActiveJoins(activeJoinGraph, fieldReads, lookupDef).map(j => {
+        const existsJoin = existsJoins.get(pathToKey('join', j.path));
+        return existsJoin ? {...j, existsJoin} : j;
+      }),
       activeJoinGraph,
       fieldReads,
       lookupDef
@@ -900,6 +1035,26 @@ function expandRefUsage(
     lookupDef
   );
 
+  for (const {path, existsJoin} of logTo ? activeJoins : []) {
+    if (existsJoin === undefined) continue;
+    const read = forbiddenReadOfExistsJoin(
+      path,
+      activeJoinGraph,
+      fieldReads,
+      lookupDef
+    );
+    if (read) {
+      const tested = testedNames.get(pathToKey('join', path));
+      logTo?.logError(
+        'exists-on',
+        pathEq(read, path)
+          ? `The on: of '${tested}' reads a join whose own on: tests '${tested}' with exists; write that test in the query instead`
+          : `'${tested}' cannot be tested with exists, because its on: reads '${read.join('.')}', which can have many rows for one row; compare it with fields which have one`,
+        {at: existsJoin.location}
+      );
+    }
+  }
+
   return {
     fieldUsage: Object.values(seen),
     givenUsage,
@@ -907,6 +1062,53 @@ function expandRefUsage(
     activeJoins,
     ungroupings,
   };
+}
+
+/**
+ * Defines the exists join at `path` which makes `test`, in `space`. What it
+ * tests is found by name, as whatever a field reads is, so it is the join the
+ * query's source has. Without one that can be tested, it isn't defined, and
+ * why is reported to `logTo`.
+ */
+function defineExistsJoin(
+  path: string[],
+  test: ExistsTest,
+  space: Namespace,
+  logTo: MalloyElement | undefined
+): ExistsJoin | undefined {
+  const above = path.slice(0, -1);
+  const testedName = [...above, test.join].join('.');
+  const tested = inNamespace([...above, test.join], space);
+  if (!tested || !isJoined(tested) || !isSourceDef(tested)) {
+    logTo?.logError(
+      'exists-not-rows',
+      `exists tests '${testedName}', which this source does not have as a join`,
+      {at: test.at}
+    );
+    return undefined;
+  }
+  // It may not be the join the test was written on.
+  const refused = whyExistsRefuses(tested);
+  if (refused !== undefined) {
+    logTo?.logError(
+      'exists-not-rows',
+      `'${testedName}' cannot be tested with exists, because ${refused}`,
+      {at: test.at}
+    );
+    return undefined;
+  }
+  const name = path[path.length - 1];
+  const join = existsJoinDef(name, test, tested, (structRef, stage) => {
+    const pipeline = [getExpandedSegment(stage, structRef, logTo)];
+    const givenUsage = computeQueryGivenUsage(pipeline);
+    return {type: 'query', structRef, pipeline, givenUsage};
+  });
+  if (join) {
+    const owner = above.reduce((at, hop) => at.nested[hop], space);
+    owner.fields[name] = join;
+    owner.nested[name] = buildNamespace(join.fields);
+  }
+  return join;
 }
 
 interface CategorizedFieldUsage {
@@ -922,6 +1124,9 @@ function categorizeFieldUsage(fieldUsage: FieldUsage): CategorizedFieldUsage {
   for (const usage of fieldUsage) {
     if (usage.path.length <= 1) {
       categorized.sourceUsage.push(usage);
+    } else if (usage.existsTest && usage.path.length === 2) {
+      // A field of an exists join of this source, which is never composite
+      continue;
     } else {
       const joinName = usage.path[0];
       const pathInJoin = usage.path.slice(1);
@@ -929,6 +1134,7 @@ function categorizeFieldUsage(fieldUsage: FieldUsage): CategorizedFieldUsage {
       categorized.joinUsage[joinName].push({
         path: pathInJoin,
         at: usage.at,
+        ...(usage.existsTest && {existsTest: usage.existsTest}),
       });
     }
   }
@@ -2030,18 +2236,6 @@ function sortIssuesByReferenceLocation(issues: CompositeIssue[]) {
   return issues.sort((a, b) => {
     return compareLocations(issueLocation(a), issueLocation(b));
   });
-}
-
-export function hasCompositesAnywhere(source: SourceDef): boolean {
-  if (source.type === 'composite' || source.partitionComposite !== undefined) {
-    return true;
-  }
-  for (const field of source.fields) {
-    if (isJoined(field) && isSourceDef(field) && hasCompositesAnywhere(field)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function issueFieldUsage(issue: CompositeIssue): FieldUsageEntry | undefined {

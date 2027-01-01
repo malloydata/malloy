@@ -37,6 +37,6 @@ export class DefSpace extends PassthroughSpace {
   }
 
   accessProtectionLevel(): AccessModifierLabel {
-    return 'public';
+    return this.realFS.accessProtectionLevel();
   }
 }

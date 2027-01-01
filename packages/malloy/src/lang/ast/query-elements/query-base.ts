@@ -4,7 +4,6 @@
  */
 
 import {
-  hasCompositesAnywhere,
   resolveCompositeSources,
   logCompositeError,
   getExpandedSegment,
@@ -16,6 +15,7 @@ import {
   type Query,
   type SourceDef,
 } from '../../../model/malloy_types';
+import {hasCompositesAnywhere} from '../../utils';
 import {ErrorFactory} from '../error-factory';
 import {MalloyElement} from '../types/malloy-element';
 import type {QueryComp} from '../types/query-comp';
@@ -31,7 +31,7 @@ export abstract class QueryBase extends MalloyElement {
     let stageInput = inputSource;
 
     for (const segment of pipeline) {
-      const newSegment = getExpandedSegment(segment, stageInput);
+      const newSegment = getExpandedSegment(segment, stageInput, this);
       ret.push(newSegment);
       // Get the output struct for the next stage
       stageInput = newSegment.outputStruct || ErrorFactory.structDef;
