@@ -448,9 +448,12 @@ export function getExpandedSegment(
   );
 
   if (logTo !== undefined && isQuerySegment(updatedSegment)) {
+    // A later stage computes in the timezone of the one before it, which that
+    // stage's output doesn't say.
+    const inherited = inputSource.type === 'query_result' ? undefined : 'UTC';
     checkNestTimezones(
       updatedSegment,
-      updatedSegment.queryTimezone ?? inputSource.queryTimezone ?? 'UTC',
+      updatedSegment.queryTimezone ?? inputSource.queryTimezone ?? inherited,
       fields,
       logTo
     );
@@ -473,12 +476,12 @@ export function getExpandedSegment(
 
 /**
  * A nest computes in its own `timezone:`, but reads the joins of the query it
- * is in, whose exists joins run in that query's. `fields` are what the query
- * reads, and so what its nests read.
+ * is in, whose exists joins run in that query's: `timezone`, undefined when it
+ * isn't known. `fields` are what the query reads, and so what its nests read.
  */
 function checkNestTimezones(
   segment: QuerySegment,
-  timezone: string,
+  timezone: string | undefined,
   fields: FieldDef[],
   logTo: MalloyElement
 ) {

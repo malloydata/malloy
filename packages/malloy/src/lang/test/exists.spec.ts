@@ -422,6 +422,26 @@ describe('what exists refuses', () => {
       expect(nested("timezone: 'Asia/Tokyo'", 'UTC', passes)).toLog(refused);
     });
 
+    test('is refused in a later stage which does not say its timezone', () => {
+      const later = (timezone: string) =>
+        makeModelFunc({
+          prefix: `
+          ##! experimental.row_queries
+          run: a -> { timezone: 'Asia/Tokyo'; select: astr } -> {
+            extend: { join_many: orders is ab on orders.astr = astr }
+            ${timezone}
+            nest: deep is {
+              timezone: 'UTC'
+              where: ${passes}
+              group_by: astr
+            }
+          }
+        `,
+        })``;
+      expect(later('')).toLog(refused);
+      expect(later("timezone: 'UTC'")).toTranslate();
+    });
+
     test('is not, where the timezone is the same or it has no test', () => {
       expect(nested('', 'UTC', passes)).toTranslate();
       expect(

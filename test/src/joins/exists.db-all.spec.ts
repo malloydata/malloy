@@ -91,6 +91,28 @@ it('is false where the join has no rows', async () => {
   `).toMatchRows(testModel, [{code: 'AQ'}]);
 });
 
+test.when(testDatabase.dialect.booleanType !== 'none')(
+  'is false, and not null, where there is no row to test',
+  async () => {
+    await expect(`
+      source: trips is db.table('malloytest.carriers') extend {
+        join_one: carriers on carriers.code = code and code != 'WN'
+      }
+      run: trips -> {
+        where: code = 'AQ' | 'WN'
+        group_by:
+          code
+          t is carriers.has_long
+          h is carriers.mostly_late
+        order_by: code
+      }
+    `).toMatchRows(testModel, [
+      {code: 'AQ', t: false, h: false},
+      {code: 'WN', t: false, h: false},
+    ]);
+  }
+);
+
 it('does not fan the row out', async () => {
   await expect(`
     run: carriers -> {
