@@ -1216,7 +1216,11 @@ export class QueryQuery extends QueryField {
         ? 'INNER'
         : (qsDef.matrixOperation || 'left').toUpperCase();
       if (!this.parent.dialect.supportsFullJoin && matrixOperation === 'FULL') {
-        throw new Error('FULL JOIN not supported');
+        throw new MalloyCompileError(
+          `${this.parent.dialect.name} cannot join '${activeName(qsDef)}' with a full join, because it has no FULL JOIN; use a left, right or inner join instead`,
+          'compiler-full-join-not-supported',
+          qsDef.location
+        );
       }
       if (ji.makeUniqueKey) {
         const passKeys = this.generateSQLPassthroughKeys(qs);
