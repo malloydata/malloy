@@ -78,9 +78,71 @@ function recordFieldsToString(fields: FieldDef[]): string {
 
 /** simple indent function */
 export function indent(s: string): string {
-  const re = /(^|\n)/g;
-  const lastNewline = /\n {2}$/;
-  return s.replace(re, '$1  ').replace(lastNewline, '\n');
+  // Indent each line by two spaces, but leave newlines that are inside a
+  // string literal, a quoted identifier or a comment alone, so that the
+  // value of a literal holding a newline is not changed.
+  let out = '';
+  let i = 0;
+  const n = s.length;
+  const indentLine = () => {
+    // A newline at the very end does not start a line to indent.
+    if (i < n) {
+      out += '  ';
+    }
+  };
+  if (n > 0) {
+    out += '  ';
+  }
+  while (i < n) {
+    const c = s[i];
+    const next = s[i + 1];
+    if (c === "'" || c === '"' || c === '`') {
+      // Copy the quoted text as it is.
+      out += c;
+      i++;
+      while (i < n) {
+        const q = s[i];
+        out += q;
+        i++;
+        if (q === '\\' && c !== '`' && i < n) {
+          out += s[i];
+          i++;
+        } else if (q === c) {
+          if (s[i] === c) {
+            // A doubled quote is an escaped quote.
+            out += c;
+            i++;
+          } else {
+            break;
+          }
+        }
+      }
+    } else if (c === '-' && next === '-') {
+      while (i < n && s[i] !== '\n') {
+        out += s[i];
+        i++;
+      }
+    } else if (c === '/' && next === '*') {
+      out += '/*';
+      i += 2;
+      while (i < n && !(s[i] === '*' && s[i + 1] === '/')) {
+        out += s[i];
+        i++;
+      }
+      if (i < n) {
+        out += '*/';
+        i += 2;
+      }
+    } else if (c === '\n') {
+      out += '\n';
+      i++;
+      indentLine();
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
 }
 
 /**
