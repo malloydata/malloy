@@ -25,9 +25,9 @@
   "dependencies": {
     "@malloydata/malloy": "0.0.444",
     "@types/node": "^24.19.2",
-    "mssql": "^12.8.1"
+    "mssql": "^12.8.9"
   },
   "devDependencies": {
-    "@types/mssql": "^12.3.0"
+    "@types/mssql": "^12.3.2"
   }
 }

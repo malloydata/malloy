@@ -29,6 +29,6 @@
     "@types/luxon": "^3.7.6",
     "jest-diff": "^30.4.1",
     "peggy": "^5.1.1",
-    "rimraf": "^6.1.3"
+    "rimraf": "^6.1.7"
   }
 }
