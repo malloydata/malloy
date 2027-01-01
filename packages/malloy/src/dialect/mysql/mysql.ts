@@ -436,6 +436,15 @@ export class MySQLDialect extends Dialect {
         case 'record':
         case 'array':
           return `CAST(${ret} as JSON)`;
+        case 'date':
+          return `CAST(${ret} as DATE)`;
+        case 'timestamp':
+        case 'timestamptz':
+          return `CAST(${ret} as DATETIME)`;
+        case 'boolean':
+          // MySQL stores a boolean in JSON as true/false, which
+          // JSON_UNQUOTE turns into the text 'true'/'false'.
+          return `(CASE ${ret} WHEN 'true' THEN 1 WHEN 'false' THEN 0 END)`;
       }
     }
     const child = this.sqlQuoteIdentifier(childName);
