@@ -222,15 +222,17 @@ export function arrayQueryOn(
  * elements of an array, or the rows of a join. `sees` says what they offer.
  * A name that is not one of their fields but is a field or parameter of the
  * row is reported as such, since the query after `->` sees only the rows.
+ * `accessLevel` is what may be named of them.
  */
 export class RowQuerySpace extends StaticSourceSpace {
   constructor(
     rows: SourceDef,
     private readonly row: FieldSpace,
     private readonly queried: string,
-    private readonly sees: string
+    private readonly sees: string,
+    accessLevel: AccessModifierLabel = 'public'
   ) {
-    super(rows, 'public');
+    super(rows, accessLevel);
   }
 
   lookup(path: FieldName[], accessLevel?: AccessModifierLabel): LookupResult {

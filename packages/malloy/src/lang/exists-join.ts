@@ -4,14 +4,13 @@
  */
 
 import type {
+  ExistsJoin,
   ExistsTest,
   Expr,
   FieldDef,
-  JoinBase,
   JoinFieldDef,
   Query,
   QuerySegment,
-  QuerySourceDef,
   SourceDef,
 } from '../model/malloy_types';
 import {
@@ -29,7 +28,7 @@ import {hasCompositesAnywhere} from './utils';
 
 /*
  * `exists orders -> { where: ...; having: ... }` on a join is `is not null`
- * of a key of a hidden join, a `join_one` to
+ * of a key of an *exists join*, a `join_one` to
  *
  *     orders -> { group_by: <the keys>; where: ...; having: ... }
  *
@@ -40,10 +39,10 @@ import {hasCompositesAnywhere} from './utils';
 type JoinedSource = SourceDef & JoinFieldDef;
 
 /**
- * The name of the hidden join which makes `test`. The same test of the same
+ * The name of the exists join which makes `test`. The same test of the same
  * join has the same name, wherever it is written, so a query makes it once.
  */
-export function existsJoinName({tested, filterList}: ExistsTest): string {
+export function existsJoinName({join, filterList}: ExistsTest): string {
   // Where a thing is written, and how, is no part of what it is.
   const meaning = (_key: string, value: unknown) =>
     isObject(value) && 'url' in value && 'range' in value
@@ -51,7 +50,7 @@ export function existsJoinName({tested, filterList}: ExistsTest): string {
       : isObject(value) && value['node'] === 'filterCondition'
         ? {...value, code: undefined, refSummary: undefined}
         : value;
-  const text = JSON.stringify([tested.slice(-1), filterList], meaning);
+  const text = JSON.stringify([join, filterList], meaning);
   return `__exists_${makeDigest(text).slice(0, 12)}`;
 }
 
@@ -59,7 +58,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-/** The key of a hidden join which its `is not null` reads. */
+/** The key of an exists join which its `is not null` reads. */
 export const EXISTS_KEY = keyName(0);
 
 function keyName(i: number): string {
@@ -115,7 +114,7 @@ function joinKeys(join: JoinedSource): JoinKey[] | undefined {
 }
 
 /** Why `join` can't be tested with exists, if it can't. */
-export function whyNotTested(join: JoinedSource): string | undefined {
+export function whyExistsRefuses(join: JoinedSource): string | undefined {
   if (join.join !== 'many') {
     return `it is a join_${join.join}, not a join_many`;
   }
@@ -163,16 +162,16 @@ export function fieldAt(
 }
 
 /**
- * The hidden join named `name` which makes `test` on `join`. `asQuery` makes
+ * The exists join named `name` which makes `test` on `join`. `asQuery` makes
  * the finished query of a source which is one stage. Undefined when `join` has
  * no such keys.
  */
-export function existsJoin(
+export function existsJoinDef(
   name: string,
   test: ExistsTest,
   join: JoinedSource,
   asQuery: (source: SourceDef, stage: QuerySegment) => Query
-): (QuerySourceDef & JoinBase) | undefined {
+): ExistsJoin | undefined {
   const source = sourceOfJoin(join);
   const keys = joinKeys(join);
   if (keys === undefined) return undefined;

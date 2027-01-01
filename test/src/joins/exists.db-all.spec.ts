@@ -113,7 +113,6 @@ it('in the value of an aggregate', async () => {
       dimension: score is pick 1 when has_long else 0
     }
     source: trips is flights extend { join_one: scored on scored.code = carrier }
-    run: scored -> { aggregate: n is score.sum() }
     run: trips -> {
       aggregate:
         n is scored.score.sum()
@@ -225,25 +224,19 @@ it('a key of two columns, one an expression which reads a join', async () => {
 });
 
 it('inside another exists', async () => {
-  // Carriers with a flight from an airport which has a 2500 mile flight
+  // 9 carriers fly from an airport which has under 20 flights in all
   await expect(`
     source: from_airports is flights extend {
       join_many: same_origin is flights on same_origin.origin = origin
     }
     source: nested is db.table('malloytest.carriers') extend {
       join_many: f is from_airports on f.carrier = code
-      join_many: plain is flights on plain.carrier = code
     }
     run: nested -> {
-      aggregate:
-        far is count() {
-          where: exists f -> {
-            where: exists same_origin -> { where: distance > 2500 }
-          }
-        }
-        any is count() { where: exists plain -> {} }
-    } -> { select: ok is ${yes('far > 0 and far <= any')} }
-  `).toMatchResult(testModel, {ok: 'yes'});
+      where: exists f -> { where: exists same_origin -> { having: count() < 20 } }
+      aggregate: n is count()
+    }
+  `).toMatchResult(testModel, {n: 9});
 });
 
 test.when(testDatabase.dialect.supportsNesting)('in a nest', async () => {

@@ -4,6 +4,7 @@
  */
 
 import type {
+  AccessModifierLabel,
   ArrayDef,
   ExistsTest,
   Expr,
@@ -12,12 +13,10 @@ import type {
   SourceDef,
 } from '../../../model/malloy_types';
 import {
-  arrayValueNotOneAggregate,
   expressionIsAggregate,
   givenUsageFrom,
   hasExpression,
   isJoined,
-  isQuerySegment,
   isSourceDef,
   mkRefSummary,
 } from '../../../model/malloy_types';
@@ -28,7 +27,7 @@ import {
   existsJoinName,
   fieldAt,
   sourceOfJoin,
-  whyNotTested,
+  whyExistsRefuses,
 } from '../../exists-join';
 import {errorFor} from '../ast-utils';
 import {ErrorFactory} from '../error-factory';
@@ -42,6 +41,8 @@ import type {ExprValue} from '../types/expr-value';
 import {computedExprValue} from '../types/expr-value';
 import {ExpressionDef} from '../types/expression-def';
 import type {FieldSpace} from '../types/field-space';
+import {FieldName} from '../types/field-space';
+import {resolveNamespace} from '../field-space/static-space';
 import {SourceDesc} from '../types/source-desc';
 import type {SpaceEntry} from '../types/space-entry';
 import {RowQuerySpace, arrayQueryOn, elementSource} from './expr-array-query';
@@ -87,7 +88,7 @@ export class ExprExists extends ExpressionDef {
   }
 
   /**
-   * On a join: `is not null` of a key of a hidden join (`existsJoin`). The
+   * On a join: `is not null` of a key of an exists join (`existsJoin`). The
    * test travels with the use of that key, and a query which reaches it makes
    * the join.
    */
@@ -102,7 +103,7 @@ export class ExprExists extends ExpressionDef {
           : undefined;
     if (join === undefined) {
       return this.loggedErrorExpr(
-        'exists-key',
+        'exists-on',
         `'${name}' cannot be tested with exists in its own on:`
       );
     }
@@ -120,7 +121,7 @@ export class ExprExists extends ExpressionDef {
     ) {
       return errorFor(`the on: of '${name}'`);
     }
-    const refused = whyNotTested(join);
+    const refused = whyExistsRefuses(join);
     if (refused !== undefined) {
       return this.loggedErrorExpr(
         'exists-not-rows',
@@ -130,12 +131,18 @@ export class ExprExists extends ExpressionDef {
 
     const source = sourceOfJoin(join);
     const {where, having} = this.conditions(
-      new RowQuerySpace(source, fs, name, `the fields of '${name}'`),
+      new RowQuerySpace(
+        source,
+        fs,
+        name,
+        `the fields of '${name}'`,
+        this.levelThroughJoin(fs)
+      ),
       source
     );
     this.warnInSource(name);
     const existsTest: ExistsTest = {
-      tested: path,
+      join: path[path.length - 1],
       filterList: [...where, ...having],
       at: this.location,
     };
@@ -146,7 +153,7 @@ export class ExprExists extends ExpressionDef {
       evalSpace: 'input',
       value: {
         node: 'is-not-null',
-        e: {node: 'field', path: key, ofHiddenJoin: true},
+        e: {node: 'field', path: key, ofExistsJoin: true},
       },
       refSummary: mkRefSummary({
         fieldUsage: [{path: key, at: this.location, existsTest}],
@@ -156,6 +163,20 @@ export class ExprExists extends ExpressionDef {
         ],
       }),
     };
+  }
+
+  /** The access level `fs` has in the join: what the test may name there. */
+  private levelThroughJoin(fs: FieldSpace): AccessModifierLabel {
+    const join = resolveNamespace(
+      fs,
+      this.rows.fieldReference.path.map(hop => new FieldName(hop)),
+      fs.accessProtectionLevel(),
+      '*'
+    );
+    if (join.error) {
+      throw this.internalError(join.error.message);
+    }
+    return join.accessLevel;
   }
 
   /**
@@ -178,12 +199,18 @@ export class ExprExists extends ExpressionDef {
       new RowQuerySpace(elements, fs, name, 'the fields of its elements'),
       elements
     );
+    const hasHaving = having.length > 0;
+    if (hasHaving && dialect && !dialect.arrayQueryHasSubquery()) {
+      return this.loggedErrorExpr(
+        'array-query-not-in-place',
+        `The ${dialect.name} dialect cannot test an array with a \`having:\` after \`exists\`; test a value of the array, such as \`${name} -> { aggregate: n is count() } > 2\``
+      );
+    }
     const count: Expr = {node: 'aggregate', function: 'count', e: {node: ''}};
     const isPositive = (left: Expr): Expr => ({
       node: '>',
       kids: {left, right: {node: 'numberLiteral', literal: '0'}},
     });
-    const hasHaving = having.length > 0;
     const field: FieldDef = hasHaving
       ? {
           type: 'boolean',
@@ -227,21 +254,6 @@ export class ExprExists extends ExpressionDef {
         ),
       },
     ]);
-    const [stage] = value.pipeline;
-    const notOneAggregate =
-      dialect !== undefined &&
-      !dialect.arrayQueryHasSubquery() &&
-      isQuerySegment(stage)
-        ? arrayValueNotOneAggregate(stage)
-        : undefined;
-    if (notOneAggregate !== undefined) {
-      return this.loggedErrorExpr(
-        'array-query-not-in-place',
-        hasHaving
-          ? `The ${dialect?.name} dialect cannot test an array with a \`having:\` after \`exists\`; test a value of the array, such as \`${name} -> { aggregate: n is count() } > 2\``
-          : `The ${dialect?.name} dialect cannot test this array with exists: ${notOneAggregate}`
-      );
-    }
     return computedExprValue({
       value: hasHaving ? value : isPositive(value),
       dataType: {type: 'boolean'},
@@ -342,6 +354,7 @@ function fieldOutsideAggregate(e: Expr, rows: SourceDef): string | undefined {
     return undefined;
   }
   if (e.node === 'field') {
+    if (e.ofExistsJoin) return 'exists';
     const f = fieldAt(rows, e.path);
     const isMeasure =
       f !== undefined &&

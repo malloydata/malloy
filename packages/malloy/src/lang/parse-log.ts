@@ -132,7 +132,7 @@ type MessageParameterTypes = {
   'array-query-not-supported': string;
   'array-query-not-in-place': string;
   'exists-not-rows': string;
-  'exists-key': string;
+  'exists-on': string;
   'exists-test': string;
   'exists-timezone': string;
   'join-query-cost': string;

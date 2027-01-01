@@ -214,6 +214,7 @@ interface FieldUsageEntry {
   uniqueKeyRequirement?: boolean;            // asymmetric aggregate needs a distinct key
   analyticFunctionUse?: boolean;             // this is a window function
   inPlaceDepth?: number;                     // a weak reference through an array query; see its doc comment
+  existsTest?: ExistsTest;                   // the path is a key of an exists join; only before expansion
 }
 ```
 
@@ -265,7 +266,7 @@ stage's input source. Three consequences, and one exception:
 
 ### A path tail is not always a column
 
-Three kinds of entry share one list:
+Four kinds of entry share one list:
 
 - **a physical column** — `['one','two','three','ai']`.
 - **a computed field** — `['one','two','three','hidden_sum']`, a measure. Its
@@ -275,6 +276,9 @@ Three kinds of entry share one list:
   `uniqueKeyRequirement`. This is how "this join needs a distinct key" is
   recorded. The empty path `[]` is the same statement about the query's own
   source.
+- **a key of an exists join** — `['one','__exists_…','__k0']`, a join found in
+  `activeJoins` and in no source. What its test reads of the tested join is in
+  the summary of the exists join's own query, not in this one.
 
 ### What the compiler does with it
 
@@ -295,13 +299,14 @@ from `prepare()`, builds the join tree and decides what each join needs:
    partitions, and registers their compute-only group sets (see "Ungrouped
    aggregates read compute-only group sets" below).
 
-A join which no source declares comes with its definition
-(`ActiveJoin.hiddenJoin`). `QueryQuery.makeQuery` adds it to a copy of the
-query's source, in the query's timezone, and from there it is a declared join.
-A nest reads the joins of the query it is in, so it adds none.
-
 It reads no field names — each entry collapses to which join it is and whether
 that join needs a key.
+
+A join which no source declares, an exists join (`../lang/CONTEXT.md`), has its
+definition in its entry (`ActiveJoin.existsJoin`). `QueryQuery.makeQuery` adds
+it to a copy of the query's source, in the query's timezone, and from there it
+is as a declared join. A nest reads the joins of the query it is in, so it adds
+none.
 
 **What the compiler reaches for that no entry names** is a join's distinct key
 (see "Distinct keys", below), so the SQL can read `two_0."ai"` with no

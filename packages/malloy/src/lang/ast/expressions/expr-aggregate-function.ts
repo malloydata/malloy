@@ -274,8 +274,8 @@ function getJoinUsage(fs: FieldSpace, expr: Expr): JoinPath[] {
     return {fs: ns.space, def, joinPath: ns.joinPath};
   };
   for (const frag of exprWalk(expr)) {
-    if (frag.node === 'field' && frag.ofHiddenJoin) {
-      // It is a fact about the row the hidden join is beside.
+    if (frag.node === 'field' && frag.ofExistsJoin) {
+      // It is a fact about the row the exists join is beside.
       const above = frag.path.slice(0, -2).map(n => new FieldName(n));
       const ns = resolveNamespace(fs, above, 'private', '');
       if (ns.error) {

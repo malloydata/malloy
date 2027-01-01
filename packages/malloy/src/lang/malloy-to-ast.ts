@@ -90,9 +90,6 @@ type AnnotatedCtx = ParserRuleContext & {
   annotation: () => parse.AnnotationContext[];
 };
 
-// `array -> { ... }` and queries on a join; `row_queries` turns it on too.
-const ARRAY_QUERIES = ['array_queries', 'row_queries'];
-
 /**
  * ANTLR visitor pattern parse tree traversal. Generates a Malloy
  * AST from an ANTLR parse tree.
@@ -1653,7 +1650,7 @@ export class MalloyToAST
   }
 
   visitExprArrayQuery(pcx: parse.ExprArrayQueryContext): ast.ExpressionDef {
-    this.inExperiment(ARRAY_QUERIES, pcx);
+    this.inExperiment(['array_queries', 'row_queries'], pcx);
     const array = this.astAt(
       new ast.ExprIdReference(
         this.getFieldPath(pcx.fieldPath(), ast.ExpressionFieldReference)
@@ -1676,7 +1673,7 @@ export class MalloyToAST
   }
 
   visitExprExists(pcx: parse.ExprExistsContext): ast.ExpressionDef {
-    this.inExperiment(ARRAY_QUERIES, pcx);
+    this.inExperiment(['row_queries', 'array_queries'], pcx);
     const join = this.astAt(
       new ast.ExprIdReference(
         this.getFieldPath(pcx.fieldPath(), ast.ExpressionFieldReference)

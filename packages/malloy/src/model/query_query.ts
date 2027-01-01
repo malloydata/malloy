@@ -316,20 +316,20 @@ function stageNames(segment: PipeSegment): string[] {
 }
 
 /**
- * `fields`, of the source `stage` reads, with the hidden joins it reads
+ * `fields`, of the source `stage` reads, with the exists joins it reads
  * added. Each runs in the timezone of `stage`, as an `on` does.
  */
-function withHiddenJoins(fields: FieldDef[], stage: PipeSegment): FieldDef[] {
+function withExistsJoins(fields: FieldDef[], stage: PipeSegment): FieldDef[] {
   if (stage.type === 'raw') return fields;
   const queryTimezone = isQuerySegment(stage) ? stage.queryTimezone : undefined;
-  return (stage.activeJoins ?? []).reduce((into, {path, hiddenJoin}) => {
-    if (hiddenJoin === undefined) return into;
-    const {query} = hiddenJoin;
+  return (stage.activeJoins ?? []).reduce((into, {path, existsJoin}) => {
+    if (existsJoin === undefined) return into;
+    const {query} = existsJoin;
     const pipeline = query.pipeline.map(s =>
       isQuerySegment(s) ? {...s, queryTimezone} : s
     );
     return addFieldAt(into, path, {
-      ...hiddenJoin,
+      ...existsJoin,
       query: {...query, pipeline},
     });
   }, fields);
@@ -414,7 +414,7 @@ export class QueryQuery extends QueryField {
     }
 
     // if we are generating code
-    //  and have extended declaration, or read a hidden join, we need to make a
+    //  and have extended declaration, or read an exists join, we need to make a
     //  new QueryStruct
     //  copy the definitions into a new structdef
     //  edit the declations from the pipeline
@@ -422,7 +422,7 @@ export class QueryQuery extends QueryField {
     const extendSource = isQuerySegment(firstStage)
       ? firstStage.extendSource
       : undefined;
-    const extendedFields = withHiddenJoins(
+    const extendedFields = withExistsJoins(
       extendSource ? [...sourceDef.fields, ...extendSource] : sourceDef.fields,
       firstStage
     );

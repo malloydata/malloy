@@ -245,20 +245,27 @@ its first stage's `refSummary` re-rooted through the array with
 the expanded query, every stage and nest (`computeQueryGivenUsage`), as for
 any query.
 
-**Hidden joins.** An expression can need a join which no source declares:
-`exists orders -> { ... }` on a `join_many` is `is not null` of a key of a
-`join_one` to `orders -> { group_by: <keys>; where: having: }` (`ExprExists`).
-The expression reads the join by its path, and the field usage of that path
-carries the test (`FieldUsageEntry.existsTest`), so it is re-rooted with the
-path and needs nothing added to a source. Expansion finds the tested join by
-name, defines the hidden join (`exists-join.ts`) and puts it in its namespace,
-where it is a join like any other: it is ordered, marked `inner` and written in
-its source's parentheses by the same rules. Its entry in `activeJoins` carries
-the definition to the compiler. Code which rebuilds a field usage entry must
-keep `existsTest`, and no field space has the path.
+**Exists joins.** `exists orders -> { ... }` on a `join_many` needs a join which
+no source declares: it is `is not null` of a key of a `join_one` to
+`orders -> { group_by: <keys>; where: having: }` (`exists-join.ts`). The
+expression reads the join by its path, and the field usage of that path carries
+the test (`FieldUsageEntry.existsTest`), re-rooted with it. Expansion finds the
+tested join by name, defines the exists join and puts it in its namespace. It is
+then ordered, marked `inner` and written in its source's parentheses as a
+declared join is, and `activeJoins` carries its definition to the compiler.
+What holds only for an exists join:
 
-`exists` on an array has no hidden join. It is a query on the array of one
-value, as `array -> { ... }` is.
+- No field space has its path. Code which resolves the field nodes of an
+  expression in a field space must handle `ofExistsJoin`, and code which
+  rebuilds a field usage entry must keep `existsTest`.
+- Its source is a unit when its `on` could match where the source doesn't
+  (`markJoinUnits`).
+- Its `on` may read nothing which has many rows for a row
+  (`forbiddenReadOfExistsJoin`), and a nest with another `timezone:` may not
+  read it (`checkNestTimezones`).
+
+`exists` on an array has no such join. It is a query on the array of one value,
+as `array -> { ... }` is.
 
 What an entry means, what a path is rooted at, and what the compiler does with
 the four fields are the contract in

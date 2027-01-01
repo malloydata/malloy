@@ -191,13 +191,16 @@ describe('exists on a join_many', () => {
   });
 
   test('reads a join written in the query', () => {
-    expect(model`
-      ##! experimental.row_queries
-      run: a -> {
-        extend: { join_many: orders is ab on orders.astr = astr }
-        group_by: e is exists orders -> { where: ai > 1 }
-      }
-    `).toTranslate();
+    expect(
+      sqlOf(model`
+        ##! experimental.row_queries
+        run: a -> {
+          extend: { join_many: orders is ab on orders.astr = k
+            dimension: k is astr }
+          group_by: e is exists orders -> { where: ai > 1 }
+        }
+      `)
+    ).toMatch(/LEFT JOIN __stage0 AS \w+\s+ON \w+."__k0"=\(base."astr"\)/);
   });
 
   test('passes on the givens of its test and its keys', () => {
@@ -229,6 +232,36 @@ describe('exists on a join_many', () => {
       run: over -> { group_by: users.e, z }
     `).toTranslate();
   });
+});
+
+test('exists needs its flag', () => {
+  expect(model`
+    run: a -> { where: exists astruct -> { where: column > 1 }; select: ai }
+  `).toLog(
+    errorMessage(
+      'Experimental flag `row_queries` is not set, feature not available'
+    )
+  );
+});
+
+test('a test may name what a definition in the source may', () => {
+  const m = (use: string) =>
+    makeModelFunc({
+      prefix: `
+      ##! experimental { row_queries access_modifiers }
+      ##! suppress { join_query_cost }
+      source: hides is ab include { public: *; internal: ai }
+      source: users is a extend { join_many: o is hides on o.astr = astr }
+      ${use}
+    `,
+    })``;
+  const test = 'exists o -> { where: ai > 1 }';
+  expect(
+    m(`source: more is users extend { dimension: e is ${test} }`)
+  ).toTranslate();
+  expect(m(`run: users -> { where: ${test}; group_by: astr }`)).toLog(
+    errorMessage("'ai' is internal")
+  );
 });
 
 describe('what exists refuses', () => {
@@ -309,7 +342,7 @@ describe('what exists refuses', () => {
       })`run: users -> { where: ${'exists o -> { where: ai > 1 }'}; group_by: ai }`
     ).toLog(
       errorMessage(
-        `The on: of a join tested with exists reads '${reads}', which can have many rows for one row; compare it with fields which have one`
+        `'o' cannot be tested with exists, because its on: reads '${reads}', which can have many rows for one row; compare it with fields which have one`
       )
     );
   });
@@ -322,7 +355,7 @@ describe('what exists refuses', () => {
       run: users -> { group_by: j.ai }
     `).toLog(
       errorMessage(
-        'exists is read in the on: of a join which its own join reads; test it in the query instead'
+        "The on: of 'o' reads a join whose own on: tests 'o' with exists; write that test in the query instead"
       )
     );
   });
@@ -339,6 +372,11 @@ describe('what exists refuses', () => {
       "'ai' is read outside an aggregate in the `having:` after `exists orders ->`; put it inside an aggregate, or test each row with `where:`",
     ],
     [
+      'another exists in a having:',
+      'having: exists b2 -> { where: ai > 1 }',
+      "'exists' is read outside an aggregate in the `having:` after `exists orders ->`; put it inside an aggregate, or test each row with `where:`",
+    ],
+    [
       'all()',
       'having: count() > all(count())',
       'all() and exclude() have nothing to ungroup after `exists orders ->`; use the aggregate itself',
@@ -348,7 +386,8 @@ describe('what exists refuses', () => {
       makeModelFunc({
         prefix: `
         ##! experimental.row_queries
-        source: users is a extend { join_many: orders is ab on orders.astr = astr }
+        source: some is ab extend { join_many: b2 is b on b2.astr = astr }
+        source: users is a extend { join_many: orders is some on orders.astr = astr }
         run: users -> { group_by: ai; where: exists orders -> { ${test} } }
       `,
       })``
@@ -396,14 +435,9 @@ describe('what exists refuses', () => {
   test.each([
     ['is not there', '', /tests 'orders', which this source does not have/],
     [
-      'has no keys',
-      'extend { join_many: orders is ab on orders.ai > ai }',
-      /because its on: must be equalities/,
-    ],
-    [
-      'is composite',
-      'extend { join_many: orders is compose(b, b extend { dimension: z is 1 }) on orders.astr = astr }',
-      /because it is, or joins, a composite source/,
+      'is not a join_many',
+      'extend { join_one: orders is ab on orders.astr = astr }',
+      /because it is a join_one, not a join_many/,
     ],
   ])('a join redefined where it %s', (_name, redefined, message) => {
     expect(
