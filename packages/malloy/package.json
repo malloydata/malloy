@@ -54,7 +54,7 @@
     "@malloydata/malloy-filter": "0.0.444",
     "@malloydata/malloy-interfaces": "0.0.444",
     "@malloydata/malloy-tag": "0.0.444",
-    "@noble/hashes": "^1.8.0",
+    "@noble/hashes": "^1.8.2",
     "antlr4ts": "^0.5.0-alpha.4",
     "assert": "^2.0.0",
     "jaro-winkler": "^0.2.8",
@@ -64,11 +64,11 @@
   },
   "devDependencies": {
     "@types/jaro-winkler": "^0.2.3",
-    "@types/lodash": "^4.17.27",
+    "@types/lodash": "^4.17.28",
     "@types/luxon": "^3.7.6",
     "antlr4ts-cli": "^0.5.0-alpha.4",
-    "cldr-bcp47": "^49.0.0",
-    "cldr-core": "^49.0.0",
+    "cldr-bcp47": "^49.1.0",
+    "cldr-core": "^49.1.0",
     "jest-diff": "^30.4.1"
   }
 }
